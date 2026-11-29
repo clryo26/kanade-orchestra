@@ -384,6 +384,75 @@ describe('workspace views follow their attached root', () => {
     expect(h.factory).toHaveBeenCalledTimes(1);
   });
 
+  it('uses only the latest panel when several roots share the launcher loading promise', async () => {
+    const ready = deferred();
+    const sharedLoad = ready.promise.then(() => {
+      h.lib.viewAnalyzer = { createAnalyzerView: h.factory };
+    });
+    const h = harness((lib, group) => {
+      expect(group).toBe('analysis');
+      return sharedLoad; // The real launcher shares a group promise across hosts.
+    });
+    const roots = [h.attach()];
+    roots[0].select('analyzer');
+    await flush();
+    roots.push(h.attach());
+    roots[1].select('analyzer');
+    await flush();
+    roots.push(h.attach());
+    roots[2].select('analyzer');
+    await flush();
+    expect(h.lib.viewAnalyzer).toBeUndefined();
+    expect(h.factory).not.toHaveBeenCalled();
+    expect(h.load.mock.results.map(({ value }) => value)).toEqual([sharedLoad, sharedLoad, sharedLoad]);
+    ready.resolve();
+    await flush();
+    expect(h.factory).toHaveBeenCalledExactlyOnceWith(roots[2].panel('analyzer'), expect.any(Object));
+    expect(roots[2].panel('analyzer').children).toHaveLength(1);
+    expect(roots[2].panel('analyzer').querySelector('[data-tuner-loading]')).toBeNull();
+    for (const old of roots.slice(0, 2)) {
+      expect(old.panel('analyzer').children).toHaveLength(1);
+      expect(old.panel('analyzer').children[0].dataset.tunerLoading).toBe('true');
+    }
+    roots[2].select('measure');
+    roots[2].select('analyzer');
+    expect(h.factory).toHaveBeenCalledTimes(1);
+    expect(h.load).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps other cached views through analysis failure and clears every view only on root replacement', async () => {
+    const h = harness();
+    // Some existing views have no destroy hook. They still must not cross roots.
+    const sound = vi.fn((panel) => { panel.appendChild(new Element()); return { show: vi.fn() }; });
+    h.lib.viewSound = { createSoundView: sound };
+    const first = h.attach();
+    expect(h.load).not.toHaveBeenCalled(); // Measuring does not load an advanced group.
+    first.select('sound');
+    await flush();
+    const soundView = sound.mock.results[0].value;
+    first.select('analyzer'); // Missing factory: failure must not evict sound.
+    await flush();
+    expect(first.panel('analyzer').children[0].textContent).toBe(failure);
+    first.select('sound');
+    expect(sound).toHaveBeenCalledTimes(1);
+    expect(soundView.show).toHaveBeenCalledTimes(2);
+    h.load.mockImplementation(async () => { h.lib.viewAnalyzer = { createAnalyzerView: h.factory }; });
+    first.select('analyzer');
+    await flush();
+    const analyzerView = h.factory.mock.results[0].value;
+    const second = h.attach();
+    expect(analyzerView.destroy).toHaveBeenCalledTimes(1);
+    second.select('sound');
+    await flush();
+    expect(sound).toHaveBeenCalledTimes(2);
+    expect(sound.mock.calls[1][0]).toBe(second.panel('sound'));
+    h.attach(); // A further replacement must not destroy an already retired view twice.
+    expect(analyzerView.destroy).toHaveBeenCalledTimes(1);
+    expect(h.opened).toEqual([]);
+    expect(h.requests).toEqual([]);
+    expect(h.playbackStates).toEqual([]);
+  });
+
   it.each([
     ['sound', 'sound', 'viewSound', 'createSoundView'],
     ['analyzer', 'analysis', 'viewAnalyzer', 'createAnalyzerView'],

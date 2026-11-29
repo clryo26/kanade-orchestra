@@ -1,5 +1,43 @@
 const { test, expect } = require('@playwright/test');
 const { installPortalApiMocks } = require('./fixtures/mockApi');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+// Only the tuner layout cases use this continuous tone. Chromium's default
+// fake audio changes pitch/confidence, so its warning can add a line between
+// the bottom snapshot and pointerdown. Keep real capture/analysis running,
+// using the same deterministic input as tuner.spec.js rather than hiding UI.
+function stickyTunerTone() {
+  const sampleRate = 48000;
+  const data = Buffer.alloc(sampleRate * 4 * 2);
+  for (let i = 0; i < data.length / 2; i += 1) {
+    data.writeInt16LE(Math.round(0.25 * 32767 * Math.sin(2 * Math.PI * 440 * i / sampleRate)), i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM, mono, 16 bit
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(data.length, 40);
+  // Keep generated audio outside the repository; publish it atomically because
+  // Playwright evaluates specs in multiple processes.
+  const directory = path.join(os.tmpdir(), 'portal-metronome-tuner-e2e');
+  fs.mkdirSync(directory, { recursive: true });
+  const destination = path.join(directory, 'a440.wav');
+  const temporary = `${destination}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, Buffer.concat([header, data]));
+  fs.renameSync(temporary, destination);
+  return destination;
+}
 
 // Kept local to each spec: no test-only layout or tab API overrides.
 async function settleStickyTuner(page, root) {
@@ -17,18 +55,23 @@ async function settleStickyTuner(page, root) {
     await Promise.all(animations.map((a) => a.finished));
   });
   let previous;
-  let stable = 0;
+  let stableSince = Date.now();
+  // Pitch-quality hints use a one-second window. Two equal size samples can
+  // precede their first update (CI C1: the page grew 20px before pointerdown).
+  // Observe a full window of real layout/content stability; do not hide hints.
   await expect.poll(async () => {
     const shape = await root.evaluate((element) => {
       const panel = element.querySelector('[data-tuner-panel]:not([hidden])');
       const nav = document.querySelector('nav.navbar.sticky-top');
+      const hint = element.querySelector('[data-tuner-confidence-note]');
       return [element.offsetWidth, element.offsetHeight, element.scrollHeight, panel.offsetHeight,
-        document.scrollingElement.scrollHeight, nav?.getBoundingClientRect().height || 0].join(',');
+        document.scrollingElement.scrollHeight, nav?.getBoundingClientRect().height || 0,
+        hint?.hidden, hint?.textContent].join(',');
     });
-    stable = shape === previous ? stable + 1 : 0;
+    if (shape !== previous) stableSince = Date.now();
     previous = shape;
-    return stable;
-  }).toBeGreaterThanOrEqual(2);
+    return Date.now() - stableSince;
+  }, { timeout: 10000, intervals: [100, 200, 200] }).toBeGreaterThanOrEqual(1000);
 }
 
 async function stickyTunerSnapshot(root, id) {
@@ -82,6 +125,7 @@ async function stickyTunerSnapshot(root, id) {
       bottomStableFrames, scrollBehavior: getComputedStyle(scroller).scrollBehavior,
       ancestors, navbar: rect(navbar), navbarVisible: Boolean(navbarVisible), root: rect(element), bar: r,
       analyzer: Boolean(element.querySelector('[data-tuner-analyzer]')),
+      confidenceHint: [...element.querySelectorAll('[data-tuner-confidence-note]')].map((node) => ({ hidden: node.hidden, text: node.textContent })),
       loading: [...element.querySelectorAll('[data-tuner-loading]')].map((node) => ({ state: node.dataset.tunerLoading, text: node.textContent })),
       following, pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       barOverflowX: getComputedStyle(bar).overflowX, barFlexShrink: getComputedStyle(bar).flexShrink,
@@ -99,6 +143,10 @@ async function checkStickyTuner(page, root, testInfo, label) {
   const captureBefore = await probe(page);
   // Reopening can retain ended streams in the probe; the current run must be live.
   expect(captureBefore.tracks.some((state) => state === 'live')).toBe(true);
+  // A live track alone does not mean the Worker has supplied its first pitch.
+  // Wait for the real tone reading before measuring the initial layout.
+  await expect.poll(async () => Number.parseFloat(await root.locator('[data-tuner-frequency]').textContent()))
+    .toBeCloseTo(440, 0);
   const record = async (id, phase) => {
     await settleStickyTuner(page, root);
     const sample = await stickyTunerSnapshot(root, id);
@@ -387,6 +435,12 @@ test.describe('metronome for system administrators', () => {
   });
 });
 
+test.describe('tuner layout with continuous microphone input', () => {
+  test.use({
+    launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+      '--autoplay-policy=no-user-gesture-required', `--use-file-for-fake-audio-capture=${stickyTunerTone()}`] },
+  });
+
 for (const width of [390, 1280]) {
   test(`analysis tuner ${width}px: bottom tabs, maximization, close and reopen`, async ({ page, context }, testInfo) => {
     test.setTimeout(240000);
@@ -445,6 +499,7 @@ for (const width of [390, 1280]) {
     expect(errors).toEqual([]);
   });
 }
+});
 
 test('members without the system administrator permission do not get the metronome', async ({ page }) => {
   await installPortalApiMocks(page, { permission: '団員' });

@@ -20,18 +20,23 @@ async function settleStickyTuner(page, root) {
     await Promise.all(animations.map((a) => a.finished));
   });
   let previous;
-  let stable = 0;
+  let stableSince = Date.now();
+  // Pitch-quality hints use a one-second window. Two equal size samples can
+  // precede their first update (CI C1: the page grew 20px before pointerdown).
+  // Observe a full window of real layout/content stability; do not hide hints.
   await expect.poll(async () => {
     const shape = await root.evaluate((element) => {
       const panel = element.querySelector('[data-tuner-panel]:not([hidden])');
       const nav = document.querySelector('nav.navbar.sticky-top');
+      const hint = element.querySelector('[data-tuner-confidence-note]');
       return [element.offsetWidth, element.offsetHeight, element.scrollHeight, panel.offsetHeight,
-        document.scrollingElement.scrollHeight, nav?.getBoundingClientRect().height || 0].join(',');
+        document.scrollingElement.scrollHeight, nav?.getBoundingClientRect().height || 0,
+        hint?.hidden, hint?.textContent].join(',');
     });
-    stable = shape === previous ? stable + 1 : 0;
+    if (shape !== previous) stableSince = Date.now();
     previous = shape;
-    return stable;
-  }).toBeGreaterThanOrEqual(2);
+    return Date.now() - stableSince;
+  }, { timeout: 10000, intervals: [100, 200, 200] }).toBeGreaterThanOrEqual(1000);
 }
 
 async function stickyTunerSnapshot(root, id) {
@@ -85,6 +90,7 @@ async function stickyTunerSnapshot(root, id) {
       bottomStableFrames, scrollBehavior: getComputedStyle(scroller).scrollBehavior,
       ancestors, navbar: rect(navbar), navbarVisible: Boolean(navbarVisible), root: rect(element), bar: r,
       analyzer: Boolean(element.querySelector('[data-tuner-analyzer]')),
+      confidenceHint: [...element.querySelectorAll('[data-tuner-confidence-note]')].map((node) => ({ hidden: node.hidden, text: node.textContent })),
       loading: [...element.querySelectorAll('[data-tuner-loading]')].map((node) => ({ state: node.dataset.tunerLoading, text: node.textContent })),
       following, pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       barOverflowX: getComputedStyle(bar).overflowX, barFlexShrink: getComputedStyle(bar).flexShrink,
@@ -102,6 +108,9 @@ async function checkStickyTuner(page, root, testInfo, label) {
   const captureBefore = await probe(page);
   // Reopening can retain ended streams in the probe; the current run must be live.
   expect(captureBefore.tracks.some((state) => state === 'live')).toBe(true);
+  // Match the embedded host: wait for the real Worker reading, not just a track.
+  await expect.poll(async () => Number.parseFloat(await root.locator('[data-tuner-frequency]').textContent()))
+    .toBeCloseTo(440, 0);
   const record = async (id, phase) => {
     await settleStickyTuner(page, root);
     const sample = await stickyTunerSnapshot(root, id);
