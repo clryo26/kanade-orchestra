@@ -157,6 +157,33 @@ describe('tuner navbar offset', () => {
       expect(s.offset()).toBe('90px');
     }
   });
+
+  for (const entry of ['create', 'resize', 'observer']) {
+    it(`clears a previous positive offset and restores it through ${entry} without changing the selected tab`, () => {
+      const s = setup();
+      const nav = s.doc.navbar = s.navbar(83.25);
+      const root = s.root();
+      const onTab = vi.fn();
+      const api = s.create(root, { onTab });
+      api.select('analyzer');
+      onTab.mockClear();
+      const update = () => entry === 'create' ? s.create(root) : entry === 'resize' ? s.listeners.resize() : s.observers[0].notify();
+      for (const patch of [{ height: NaN }, { height: -1 }, { rects: 0 }, { width: 0 }, { style: { visibility: 'hidden' } }]) {
+        Object.assign(nav, patch);
+        update();
+        expect(s.offset()).toBe('0px');
+        Object.assign(nav, s.navbar(91.75));
+        update();
+        expect(s.offset()).toBe('91.75px');
+        expect(api.current()).toBe('analyzer');
+        expect(api.panel('analyzer').hidden).toBe(false);
+        expect(onTab).not.toHaveBeenCalled();
+      }
+      expect(s.observers).toHaveLength(1);
+      expect(s.observers[0].observe).toHaveBeenCalledTimes(1);
+      expect(s.window.addEventListener).toHaveBeenCalledTimes(1);
+    });
+  }
 });
 
 describe('existing tuner tab contract', () => {

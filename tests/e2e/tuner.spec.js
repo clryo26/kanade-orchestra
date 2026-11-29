@@ -84,6 +84,8 @@ async function stickyTunerSnapshot(root, id) {
       scroll: scroller.scrollTop, maxScroll: scroller.scrollHeight - scroller.clientHeight,
       bottomStableFrames, scrollBehavior: getComputedStyle(scroller).scrollBehavior,
       ancestors, navbar: rect(navbar), navbarVisible: Boolean(navbarVisible), root: rect(element), bar: r,
+      analyzer: Boolean(element.querySelector('[data-tuner-analyzer]')),
+      loading: [...element.querySelectorAll('[data-tuner-loading]')].map((node) => ({ state: node.dataset.tunerLoading, text: node.textContent })),
       following, pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       barOverflowX: getComputedStyle(bar).overflowX, barFlexShrink: getComputedStyle(bar).flexShrink,
       transport: rect(document.querySelector('[data-metronome-transport]')),
@@ -119,7 +121,9 @@ async function checkStickyTuner(page, root, testInfo, label) {
     } else {
       expect(sample.bar.top, detail).toBeGreaterThanOrEqual((sample.navbarVisible ? sample.navbar.bottom : 0) - 1);
       expect(parseFloat(sample.top), detail).toBeCloseTo(sample.navbarVisible ? sample.navbar.height : 0, 1);
-      expect(sample.ancestors.filter((a) => !['HTML', 'BODY'].includes(a.tag) && /auto|scroll|hidden|clip/.test(a.overflowY)), detail).toEqual([]);
+      // overflow: clip alone creates no scroll container; keep its diagnostic
+      // value above and judge sticky containment by actual geometry/hit testing.
+      expect(sample.ancestors.filter((a) => !['HTML', 'BODY'].includes(a.tag) && /^(auto|scroll|hidden)$/.test(a.overflowY)), detail).toEqual([]);
       expect(sample.ancestors.filter((a) => a.transform !== 'none'), detail).toEqual([]);
     }
     expect(sample.pageOverflow, detail).toBeLessThanOrEqual(1);
@@ -143,10 +147,41 @@ async function checkStickyTuner(page, root, testInfo, label) {
   for (const id of ['sound', 'analyzer', 'trainer', 'diagnosis', 'menu', 'measure']) {
     const before = await record(id, 'before');
     const button = root.locator(`[data-tuner-tab="${id}"]`);
+    // Observe the trusted pointer before tab selection/lazy content changes.
+    // Locator.click may scroll automatically: that must never rescue a tab
+    // which was inaccessible at the actual bottom.
+    await button.evaluate((element) => {
+      element._stickyPointer = null;
+      element.addEventListener('pointerdown', (event) => {
+        const root = element.closest('[data-tuner-root]');
+        const scroller = root.classList.contains('tuner-maximized') ? root : document.scrollingElement;
+        element._stickyPointer = {
+          trusted: event.isTrusted, x: event.clientX, y: event.clientY,
+          scroll: scroller.scrollTop, maxScroll: scroller.scrollHeight - scroller.clientHeight,
+        };
+      }, { once: true });
+    });
     await button.click({ position: before.clickPosition });
+    const pointer = await button.evaluate((element) => element._stickyPointer);
+    const clickDetail = JSON.stringify({ before, pointer });
+    expect(pointer, clickDetail).not.toBeNull();
+    expect(pointer.trusted, clickDetail).toBe(true);
+    expect(Math.abs(pointer.scroll - before.scroll), clickDetail).toBeLessThanOrEqual(1);
+    expect(Math.abs(pointer.scroll - pointer.maxScroll), clickDetail).toBeLessThanOrEqual(1);
+    expect(Math.abs(pointer.x - before.point.x), clickDetail).toBeLessThanOrEqual(1);
+    expect(Math.abs(pointer.y - before.point.y), clickDetail).toBeLessThanOrEqual(1);
     await expect(button).toHaveAttribute('aria-selected', 'true');
     await expect(root).toHaveAttribute('data-tab', id);
     await expect(root.locator(`[data-tuner-panel="${id}"]`)).toBeVisible();
+    if (id === 'analyzer') {
+      const analyzer = root.locator('[data-tuner-panel="analyzer"] [data-tuner-analyzer]');
+      await expect(analyzer).toHaveCount(1);
+      await expect(analyzer).toBeVisible();
+      for (const selector of ['[data-tuner-graph-mode="cents"]', '[data-tuner-history-canvas]', '[data-tuner-analyse]', '[data-tuner-save-analysis]']) {
+        await expect(analyzer.locator(selector)).toBeVisible();
+      }
+      await expect(root.locator('[data-tuner-loading]')).toHaveCount(0);
+    }
     await record(id, 'after');
     await expect(root.locator('[data-tuner-chip-mic]')).toBeVisible();
     const captureAfter = await probe(page);
