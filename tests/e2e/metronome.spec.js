@@ -1,5 +1,244 @@
-const { test, expect } = require('@playwright/test');
+const { test: base, expect } = require('@playwright/test');
+const test = base.extend({
+  launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] },
+});
 const { installPortalApiMocks } = require('./fixtures/mockApi');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+// Only the tuner layout cases use this continuous tone. Chromium's default
+// fake audio changes pitch/confidence, so its warning can add a line between
+// the bottom snapshot and pointerdown. Keep real capture/analysis running,
+// using the same deterministic input as tuner.spec.js rather than hiding UI.
+function stickyTunerTone() {
+  const sampleRate = 48000;
+  const data = Buffer.alloc(sampleRate * 4 * 2);
+  for (let i = 0; i < data.length / 2; i += 1) {
+    data.writeInt16LE(Math.round(0.25 * 32767 * Math.sin(2 * Math.PI * 440 * i / sampleRate)), i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM, mono, 16 bit
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(data.length, 40);
+  // Keep generated audio outside the repository; publish it atomically because
+  // Playwright evaluates specs in multiple processes.
+  const directory = path.join(os.tmpdir(), 'portal-metronome-tuner-e2e');
+  fs.mkdirSync(directory, { recursive: true });
+  const destination = path.join(directory, 'a440.wav');
+  const temporary = `${destination}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, Buffer.concat([header, data]));
+  fs.renameSync(temporary, destination);
+  return destination;
+}
+
+// Kept local to each spec: no test-only layout or tab API overrides.
+async function settleStickyTuner(page, root) {
+  await expect(root).toBeVisible();
+  await expect(root.locator('[data-tuner-panel]:not([hidden]) [data-tuner-loading]')).toHaveCount(0);
+  await expect(page.locator('#portalLoadingBar')).toBeHidden();
+  await expect(page.locator('#portalDrawer')).toBeHidden();
+  await expect(page.locator('#portalDrawerBackdrop')).toBeHidden();
+  await root.evaluate(async (element) => {
+    await document.fonts.ready;
+    const animations = [];
+    for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
+      animations.push(...ancestor.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity));
+    }
+    await Promise.all(animations.map((a) => a.finished));
+  });
+  let previous;
+  let stableSince = Date.now();
+  // Pitch-quality hints use a one-second window. Two equal size samples can
+  // precede their first update (CI C1: the page grew 20px before pointerdown).
+  // Observe a full window of real layout/content stability; do not hide hints.
+  await expect.poll(async () => {
+    const shape = await root.evaluate((element) => {
+      const panel = element.querySelector('[data-tuner-panel]:not([hidden])');
+      const nav = document.querySelector('nav.navbar.sticky-top');
+      const hint = element.querySelector('[data-tuner-confidence-note]');
+      return [element.offsetWidth, element.offsetHeight, element.scrollHeight, panel.offsetHeight,
+        document.scrollingElement.scrollHeight, nav?.getBoundingClientRect().height || 0,
+        hint?.hidden, hint?.textContent].join(',');
+    });
+    if (shape !== previous) stableSince = Date.now();
+    previous = shape;
+    return Date.now() - stableSince;
+  }, { timeout: 10000, intervals: [100, 200, 200] }).toBeGreaterThanOrEqual(1000);
+}
+
+async function stickyTunerSnapshot(root, id) {
+  return root.evaluate(async (element, id) => {
+    const bar = element.querySelector('[data-tuner-tabbar]');
+    const button = id && bar.querySelector(`[data-tuner-tab="${id}"]`);
+    const rect = (node) => node ? node.getBoundingClientRect().toJSON() : null;
+    if (button) {
+      const b = rect(button), r = rect(bar);
+      if (b.left < r.left) bar.scrollLeft += b.left - r.left;
+      else if (b.right > r.right) bar.scrollLeft += b.right - r.right;
+    }
+    const maximized = element.classList.contains('tuner-maximized');
+    const scroller = maximized ? element : document.scrollingElement;
+    // Always reach the current true bottom, including after lazy panel creation.
+    // scrollTop assignment inherits CSS scroll-behavior (Bootstrap enables smooth
+    // page scrolling). Move instantly so the snapshot cannot sample its animation.
+    let bottomStableFrames = 0;
+    let previousBottom;
+    // Lazy content can change the bottom between frames. Keep targeting the
+    // actual bottom, never a navbar-adjusted position, and retain the strict
+    // assertion below if the bounded wait cannot reach a stable bottom.
+    for (let i = 0; i < 120 && bottomStableFrames < 3; i += 1) {
+      scroller.scrollTo({ top: scroller.scrollHeight - scroller.clientHeight, behavior: 'instant' });
+      await new Promise(requestAnimationFrame);
+      const bottom = scroller.scrollHeight - scroller.clientHeight;
+      bottomStableFrames = bottom === previousBottom && Math.abs(scroller.scrollTop - bottom) <= 1
+        ? bottomStableFrames + 1 : 0;
+      previousBottom = bottom;
+    }
+    const ancestors = [];
+    const following = [];
+    for (let node = element; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      for (let sibling = node.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+        if (sibling.getClientRects().length) following.push({ tag: sibling.tagName, id: sibling.id, className: sibling.className, rect: rect(sibling) });
+      }
+      ancestors.push({ tag: node.tagName, id: node.id, overflowX: style.overflowX, overflowY: style.overflowY, transform: style.transform, rect: rect(node) });
+    }
+    const navbar = document.querySelector('nav.navbar.sticky-top');
+    const navbarVisible = navbar && navbar.getClientRects().length && getComputedStyle(navbar).visibility === 'visible';
+    const b = rect(button), r = rect(bar);
+    const point = button ? {
+      x: (Math.max(b.left, r.left, 0) + Math.min(b.right, r.right, innerWidth)) / 2,
+      y: (b.top + b.bottom) / 2,
+    } : null;
+    const front = point ? document.elementFromPoint(point.x, point.y) : null;
+    return {
+      width: innerWidth, height: innerHeight, maximized,
+      scroll: scroller.scrollTop, maxScroll: scroller.scrollHeight - scroller.clientHeight,
+      bottomStableFrames, scrollBehavior: getComputedStyle(scroller).scrollBehavior,
+      ancestors, navbar: rect(navbar), navbarVisible: Boolean(navbarVisible), root: rect(element), bar: r,
+      analyzer: Boolean(element.querySelector('[data-tuner-analyzer]')),
+      confidenceHint: [...element.querySelectorAll('[data-tuner-confidence-note]')].map((node) => ({ hidden: node.hidden, text: node.textContent })),
+      loading: [...element.querySelectorAll('[data-tuner-loading]')].map((node) => ({ state: node.dataset.tunerLoading, text: node.textContent })),
+      following, pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      barOverflowX: getComputedStyle(bar).overflowX, barFlexShrink: getComputedStyle(bar).flexShrink,
+      transport: rect(document.querySelector('[data-metronome-transport]')),
+      top: getComputedStyle(bar).top, paddingTop: getComputedStyle(element).paddingTop,
+      offset: document.documentElement.style.getPropertyValue('--tuner-tabbar-top'),
+      button: b, point, front: front ? { tag: front.tagName, id: front.id, className: front.className } : null,
+      hit: Boolean(button && (front === button || button.contains(front))),
+      clickPosition: button ? { x: point.x - b.left, y: point.y - b.top } : null,
+    };
+  }, id);
+}
+
+async function checkStickyTuner(page, root, testInfo, label) {
+  const captureBefore = await probe(page);
+  // Reopening can retain ended streams in the probe; the current run must be live.
+  expect(captureBefore.tracks.some((state) => state === 'live')).toBe(true);
+  // A live track alone does not mean the Worker has supplied its first pitch.
+  // Wait for the real tone reading before measuring the initial layout.
+  await expect.poll(async () => Number.parseFloat(await root.locator('[data-tuner-frequency]').textContent()))
+    .toBeCloseTo(440, 0);
+  const record = async (id, phase) => {
+    await settleStickyTuner(page, root);
+    const sample = await stickyTunerSnapshot(root, id);
+    await testInfo.attach(`${label}-${id}-${phase}`, { body: JSON.stringify(sample, null, 2), contentType: 'application/json' });
+    const detail = JSON.stringify(sample);
+    expect(Math.abs(sample.scroll - sample.maxScroll), detail).toBeLessThanOrEqual(1);
+    expect(sample.bottomStableFrames, detail).toBeGreaterThanOrEqual(3);
+    expect(sample.maxScroll, detail).toBeGreaterThanOrEqual(0);
+    if (sample.maximized) {
+      expect(sample.top, detail).toBe('0px');
+      expect(sample.barFlexShrink, detail).toBe('0');
+      // The existing 44px touch targets must not collapse in the flex scroller.
+      expect(sample.bar.height, detail).toBeGreaterThanOrEqual(44);
+      expect(sample.bar.top, detail).toBeGreaterThanOrEqual(sample.root.top - 1);
+      // Padding and safe-area stay in the existing maximized scroll container.
+      expect(sample.bar.top, detail).toBeLessThanOrEqual(sample.root.top + parseFloat(sample.paddingTop) + 1);
+    } else {
+      expect(sample.bar.top, detail).toBeGreaterThanOrEqual((sample.navbarVisible ? sample.navbar.bottom : 0) - 1);
+      expect(parseFloat(sample.top), detail).toBeCloseTo(sample.navbarVisible ? sample.navbar.height : 0, 1);
+      // overflow: clip alone creates no scroll container; keep its diagnostic
+      // value above and judge sticky containment by actual geometry/hit testing.
+      expect(sample.ancestors.filter((a) => !['HTML', 'BODY'].includes(a.tag) && /^(auto|scroll|hidden)$/.test(a.overflowY)), detail).toEqual([]);
+      expect(sample.ancestors.filter((a) => a.transform !== 'none'), detail).toEqual([]);
+    }
+    expect(sample.pageOverflow, detail).toBeLessThanOrEqual(1);
+    expect(sample.barOverflowX, detail).toBe('auto');
+    // A scrollable flex item can collapse while its 44px buttons overflow it.
+    // Keep the whole existing touch target inside the bar's vertical clip.
+    expect(sample.button.height, detail).toBeGreaterThanOrEqual(44);
+    expect(sample.bar.top, detail).toBeLessThanOrEqual(sample.button.top + 1);
+    expect(sample.bar.bottom, detail).toBeGreaterThanOrEqual(sample.button.bottom - 1);
+    expect(sample.point.x, detail).toBeGreaterThanOrEqual(sample.button.left);
+    expect(sample.point.x, detail).toBeLessThan(sample.button.right);
+    expect(sample.point.x, detail).toBeGreaterThanOrEqual(0);
+    expect(sample.point.x, detail).toBeLessThan(sample.width);
+    expect(sample.point.y, detail).toBeGreaterThanOrEqual(0);
+    expect(sample.point.y, detail).toBeLessThan(sample.height);
+    expect(sample.hit, detail).toBe(true); // also catches the metronome transport covering a tab
+    expect(sample.root.bottom, detail).toBeGreaterThanOrEqual(sample.bar.bottom - 1);
+    return sample;
+  };
+  // Finish on measure so the existing maximize control is available to callers.
+  for (const id of ['sound', 'analyzer', 'trainer', 'diagnosis', 'menu', 'measure']) {
+    const before = await record(id, 'before');
+    const button = root.locator(`[data-tuner-tab="${id}"]`);
+    // Observe the trusted pointer before tab selection/lazy content changes.
+    // Locator.click may scroll automatically: that must never rescue a tab
+    // which was inaccessible at the actual bottom.
+    await button.evaluate((element) => {
+      element._stickyPointer = null;
+      element.addEventListener('pointerdown', (event) => {
+        const root = element.closest('[data-tuner-root]');
+        const scroller = root.classList.contains('tuner-maximized') ? root : document.scrollingElement;
+        element._stickyPointer = {
+          trusted: event.isTrusted, x: event.clientX, y: event.clientY,
+          scroll: scroller.scrollTop, maxScroll: scroller.scrollHeight - scroller.clientHeight,
+        };
+      }, { once: true });
+    });
+    await button.click({ position: before.clickPosition });
+    const pointer = await button.evaluate((element) => element._stickyPointer);
+    const clickDetail = JSON.stringify({ before, pointer });
+    expect(pointer, clickDetail).not.toBeNull();
+    expect(pointer.trusted, clickDetail).toBe(true);
+    expect(Math.abs(pointer.scroll - before.scroll), clickDetail).toBeLessThanOrEqual(1);
+    expect(Math.abs(pointer.scroll - pointer.maxScroll), clickDetail).toBeLessThanOrEqual(1);
+    expect(Math.abs(pointer.x - before.point.x), clickDetail).toBeLessThanOrEqual(1);
+    expect(Math.abs(pointer.y - before.point.y), clickDetail).toBeLessThanOrEqual(1);
+    await expect(button).toHaveAttribute('aria-selected', 'true');
+    await expect(root).toHaveAttribute('data-tab', id);
+    await expect(root.locator(`[data-tuner-panel="${id}"]`)).toBeVisible();
+    if (id === 'analyzer') {
+      const analyzer = root.locator('[data-tuner-panel="analyzer"] [data-tuner-analyzer]');
+      await expect(analyzer).toHaveCount(1);
+      await expect(analyzer).toBeVisible();
+      for (const selector of ['[data-tuner-graph-mode="cents"]', '[data-tuner-history-canvas]', '[data-tuner-analyse]', '[data-tuner-save-analysis]']) {
+        await expect(analyzer.locator(selector)).toBeVisible();
+      }
+      await expect(root.locator('[data-tuner-loading]')).toHaveCount(0);
+    }
+    await record(id, 'after');
+    await expect(root.locator('[data-tuner-chip-mic]')).toBeVisible();
+    const captureAfter = await probe(page);
+    expect(captureAfter.gum).toBe(captureBefore.gum);
+    expect(captureAfter.tracks).toEqual(captureBefore.tracks);
+    expect(captureAfter.tracks.some((state) => state === 'live')).toBe(true);
+  }
+}
+
 
 // Metronome in the laboratory (MT-10 / MT-18 / MT-19 / MT-20 in a headless
 // browser). Audible accuracy, iOS, Bluetooth and real instruments are device
@@ -8,7 +247,6 @@ const { installPortalApiMocks } = require('./fixtures/mockApi');
 // The full Chromium build: the headless shell has no fake microphone.
 test.use({
   channel: 'chromium',
-  launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] },
 });
 
 async function instrument(page) {
@@ -197,6 +435,84 @@ test.describe('metronome for system administrators', () => {
     const tabBox = await host(page).getByRole('tab', { name: '基本', exact: true }).boundingBox();
     expect(tabBox.height).toBeGreaterThanOrEqual(44);
   });
+});
+
+// launchOptions is worker-scoped: specialize the test fixture at file scope,
+// keeping continuous input limited to tuner layout cases without describe.use().
+const tunerLayoutTest = test.extend({
+  launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+    '--autoplay-policy=no-user-gesture-required', `--use-file-for-fake-audio-capture=${stickyTunerTone()}`] },
+});
+
+tunerLayoutTest.describe('tuner layout with continuous microphone input', () => {
+
+for (const width of [390, 1280]) {
+  tunerLayoutTest(`analysis tuner ${width}px: bottom tabs, maximization, close and reopen`, async ({ page, context }, testInfo) => {
+    tunerLayoutTest.setTimeout(240000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.setViewportSize({ width, height: 844 });
+    await context.grantPermissions(['microphone']);
+    await page.addInitScript(() => {
+      Object.defineProperty(Element.prototype, 'requestFullscreen', { configurable: true, value: undefined });
+    });
+    await instrument(page);
+    await installPortalApiMocks(page, { permission: 'システム管理者' });
+    await login(page);
+    await openMetronome(page);
+    await showTab(page, '演奏解析');
+    const root = host(page).locator('[data-tuner-root]');
+    for (let opening = 0; opening < 2; opening += 1) {
+      await host(page).getByRole('button', { name: 'チューナーを表示する', exact: true }).click();
+      const start = host(page).getByRole('button', { name: 'チューナーで測定を始める', exact: true });
+      await start.click();
+      // The first tap may load the launcher. Follow the production retry prompt.
+      await page.waitForFunction(() => Boolean(window.PortalTunerLauncher));
+      // Wait for either a mounted view or the real retry state; avoid racing enter().
+      await expect.poll(async () => (await root.count()) > 0 ||
+        ((await start.isVisible()) && (await start.isEnabled()))).toBe(true);
+      if (await start.isVisible() && await start.isEnabled()) {
+        await expect(host(page)).toContainText('チューナーを準備しています。もう一度押してください。');
+        await start.click();
+      }
+      await expect(root).toHaveCount(1);
+      await expect(root.locator('[data-tuner-tabbar]')).toHaveCount(1);
+      await expect(root.locator('[data-tuner-chip-mic]')).toContainText('使用中');
+      await checkStickyTuner(page, root, testInfo, `${width}-${opening}-normal`);
+      const analyzer = await root.locator('[data-tuner-analyzer]').elementHandle();
+      expect(analyzer).not.toBeNull();
+      await root.locator('[data-tuner-maximize]').click();
+      await expect(root).toHaveClass(/tuner-maximized/);
+      await checkStickyTuner(page, root, testInfo, `${width}-${opening}-maximized`);
+      // Maximizing changes presentation, not the root or its generated view.
+      expect(await analyzer.evaluate((node) => node.isConnected &&
+        node === node.closest('[data-tuner-root]').querySelector('[data-tuner-analyzer]'))).toBe(true);
+      await root.locator('[data-tuner-maximize]').click();
+      await expect(root).not.toHaveClass(/tuner-maximized/);
+      await checkStickyTuner(page, root, testInfo, `${width}-${opening}-restored`);
+      expect(await analyzer.evaluate((node) => node.isConnected &&
+        node === node.closest('[data-tuner-root]').querySelector('[data-tuner-analyzer]'))).toBe(true);
+      await host(page).getByRole('button', { name: 'チューナーを閉じる', exact: true }).click();
+      await expect(root).toHaveCount(0);
+      expect(await analyzer.evaluate((node) => node.isConnected)).toBe(false);
+      await analyzer.dispose();
+      await expect.poll(async () => (await probe(page)).tracks.every((state) => state === 'ended')).toBe(true);
+      await expect.poll(async () => (await probe(page)).contexts.every((state) => state === 'closed')).toBe(true);
+      if (opening === 0) {
+        // Use the same launcher/workspace in the other real host before reopening.
+        await openLaboratory(page);
+        await page.locator('#system-laboratoryTab').getByRole('button', { name: 'チューナー', exact: true }).click();
+        await expect(page.locator('#system-tunerTab')).toBeVisible();
+        const laboratoryRoot = page.locator('#systemTunerHost [data-tuner-root]');
+        await expect(laboratoryRoot.locator('[data-tuner-chip-mic]')).toContainText('使用中');
+        await checkStickyTuner(page, laboratoryRoot, testInfo, `${width}-laboratory-host`);
+        await openMetronome(page);
+        await showTab(page, '演奏解析');
+      }
+    }
+    expect(errors).toEqual([]);
+  });
+}
 });
 
 test('members without the system administrator permission do not get the metronome', async ({ page }) => {

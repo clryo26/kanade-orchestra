@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const { IDBFactory } = require('fake-indexeddb');
@@ -29,7 +29,7 @@ function setup(options = {}) {
   let perf = 1000;
   const storage = options.storage || memoryStorage();
   const ws = L.workspace.createWorkspace({
-    lib: L,
+    lib: options.lib || L,
     release: 'test',
     body: {
       coordinator,
@@ -47,7 +47,7 @@ function setup(options = {}) {
     utcNow: () => 1_800_000_000_000 + perf,
     setTimeout: (fn) => setTimeout(fn, 0),
     clearTimeout: (id) => clearTimeout(id),
-    ensureGroup: () => Promise.resolve(),
+    ensureGroup: options.ensureGroup || (() => Promise.resolve()),
     isDocumentHidden: () => false,
   });
   return { ws, coordinator, opened, requests, playbackStates, storage, advance: (ms) => { perf += ms; } };
@@ -233,5 +233,438 @@ describe('statistics client', () => {
     expect(posted.type).toBe('hello');
     expect(res.notes).toEqual({});
     expect(client.usesWorker()).toBe(false);
+  });
+});
+
+// Only the DOM operations used by workspace are modeled; the production tab
+// API, ARIA and keyboard behavior have their own view_tabs regression suite.
+describe('workspace views follow their attached root', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  class Element {
+    constructor() { this.children = []; this.dataset = {}; this.parent = null; }
+    appendChild(node) { node.remove(); this.children.push(node); node.parent = this; return node; }
+    remove() {
+      if (this.parent) this.parent.children = this.parent.children.filter((node) => node !== this);
+      this.parent = null;
+    }
+    contains(node) { return this.children.includes(node); }
+    querySelector() { return this.children.find((node) => node.dataset.tunerLoading) || null; }
+  }
+  const deferred = () => {
+    let resolve, reject;
+    const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+    return { promise, resolve, reject };
+  };
+  const flush = async () => { for (let i = 0; i < 12; i += 1) await Promise.resolve(); };
+  const failure = 'この画面を読み込めませんでした。通信状態を確認してから、もう一度タブを選んでください。';
+
+  function harness(ensureGroup) {
+    vi.stubGlobal('document', { createElement: () => new Element() });
+    const lib = { ...L, viewAnalyzer: undefined };
+    const createTabs = vi.fn((root, handlers) => {
+      if (root.tabs) return root.tabs;
+      let current = 'measure';
+      const panels = Object.fromEntries(['measure', 'analyzer', 'sound', 'trainer', 'diagnosis', 'menu'].map((id) => [id, new Element()]));
+      root.tabs = {
+        panel: (id) => panels[id], current: () => current,
+        select: (id) => { current = id; handlers.onTab(id); },
+      };
+      handlers.onTab('measure');
+      return root.tabs;
+    });
+    lib.viewTabs = { createTabs };
+    const load = vi.fn((group) => ensureGroup ? ensureGroup(lib, group) : Promise.resolve());
+    const state = setup({ lib, ensureGroup: load });
+    const factory = vi.fn((panel) => {
+      panel.appendChild(new Element());
+      return { show: vi.fn(), destroy: vi.fn() };
+    });
+    const attach = () => state.ws.attach(new Element());
+    return { ...state, lib, load, factory, attach };
+  }
+
+  it('loads analysis lazily, reuses the same root, and rebuilds all cached views after close/reopen', async () => {
+    const ready = deferred();
+    const h = harness(async (lib) => { await ready.promise; lib.viewAnalyzer = { createAnalyzerView: h.factory }; });
+    const root = new Element();
+    const tabs = h.ws.attach(root);
+    h.ws.onSession({ captureEpoch: 1, sampleRate: 48000 });
+    h.ws.onPitch(frame(10000));
+    h.ws.store.flush();
+    const snapshot = h.ws.store.snapshot();
+    const coordinator = h.ws.api().coordinator;
+    tabs.select('analyzer');
+    tabs.select('analyzer');
+    expect(h.lib.viewAnalyzer).toBeUndefined();
+    expect(h.factory).not.toHaveBeenCalled();
+    await flush();
+    expect(h.load).toHaveBeenCalledTimes(1);
+    expect(h.load).toHaveBeenCalledWith('analysis');
+    ready.resolve();
+    await flush();
+    expect(h.factory).toHaveBeenCalledTimes(1);
+    const oldView = h.factory.mock.results[0].value;
+    const soundFactory = vi.fn(() => ({ destroy: vi.fn() }));
+    h.lib.viewSound = { createSoundView: soundFactory };
+    tabs.select('sound');
+    await flush();
+    expect(h.ws.attach(root)).toBe(tabs);
+    tabs.select('analyzer');
+    await flush();
+    expect(h.factory).toHaveBeenCalledTimes(1);
+    expect(oldView.destroy).not.toHaveBeenCalled();
+    h.ws.onLeave('hidden');
+    const next = h.attach();
+    expect(oldView.destroy).toHaveBeenCalledTimes(1);
+    expect(soundFactory.mock.results[0].value.destroy).toHaveBeenCalledTimes(1);
+    expect(h.ws.api().coordinator).toBe(coordinator);
+    expect(h.ws.store.snapshot()).toEqual(snapshot);
+    next.select('analyzer');
+    await flush();
+    expect(h.factory).toHaveBeenCalledTimes(2);
+    expect(h.factory.mock.calls[1][0]).toBe(next.panel('analyzer'));
+    expect(next.panel('analyzer').children).toHaveLength(1);
+    next.select('sound');
+    await flush();
+    expect(soundFactory).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['success', 'failure'])('ignores an old root loading %s while the new root is loading', async (result) => {
+    const old = deferred(), fresh = deferred();
+    const h = harness(() => h.load.mock.calls.length === 1 ? old.promise : fresh.promise);
+    const first = h.attach();
+    first.select('analyzer');
+    await flush();
+    const next = h.attach();
+    next.select('sound');
+    next.select('analyzer');
+    await flush();
+    // Sound also loads; all new loads share this gate.
+    h.lib.viewAnalyzer = { createAnalyzerView: h.factory };
+    if (result === 'success') old.resolve();
+    else old.reject(new Error('old load failed'));
+    await flush();
+    expect(h.factory).not.toHaveBeenCalled();
+    expect(next.current()).toBe('analyzer');
+    expect(next.panel('analyzer').children).toHaveLength(1);
+    expect(next.panel('analyzer').children[0].dataset.tunerLoading).toBe('true');
+    expect(first.panel('analyzer').children[0].dataset.tunerLoading).toBe('true');
+    fresh.resolve();
+    await flush();
+    expect(h.factory).toHaveBeenCalledTimes(1);
+    expect(h.factory.mock.calls[0][0]).toBe(next.panel('analyzer'));
+  });
+
+  it('keeps a pending load across same-root attach and only shows it when selected', async () => {
+    const ready = deferred();
+    const h = harness(async (lib, group) => {
+      expect(group).toBe('analysis');
+      await ready.promise;
+      lib.viewAnalyzer = { createAnalyzerView: h.factory };
+    });
+    const root = new Element();
+    const tabs = h.ws.attach(root);
+    tabs.select('analyzer');
+    await flush();
+    expect(h.ws.attach(root)).toBe(tabs);
+    tabs.select('analyzer');
+    tabs.select('measure');
+    expect(h.lib.viewAnalyzer).toBeUndefined();
+    ready.resolve();
+    await flush();
+    expect(h.load).toHaveBeenCalledExactlyOnceWith('analysis');
+    expect(h.factory).toHaveBeenCalledExactlyOnceWith(tabs.panel('analyzer'), expect.any(Object));
+    const view = h.factory.mock.results[0].value;
+    expect(view.show).not.toHaveBeenCalled();
+    expect(view.destroy).not.toHaveBeenCalled();
+    expect(tabs.current()).toBe('measure');
+    tabs.select('analyzer');
+    expect(view.show).toHaveBeenCalledTimes(1);
+    expect(h.factory).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses only the latest panel when several roots share the launcher loading promise', async () => {
+    const ready = deferred();
+    const sharedLoad = ready.promise.then(() => {
+      h.lib.viewAnalyzer = { createAnalyzerView: h.factory };
+    });
+    const h = harness((lib, group) => {
+      expect(group).toBe('analysis');
+      return sharedLoad; // The real launcher shares a group promise across hosts.
+    });
+    const roots = [h.attach()];
+    roots[0].select('analyzer');
+    await flush();
+    roots.push(h.attach());
+    roots[1].select('analyzer');
+    await flush();
+    roots.push(h.attach());
+    roots[2].select('analyzer');
+    await flush();
+    expect(h.lib.viewAnalyzer).toBeUndefined();
+    expect(h.factory).not.toHaveBeenCalled();
+    expect(h.load.mock.results.map(({ value }) => value)).toEqual([sharedLoad, sharedLoad, sharedLoad]);
+    ready.resolve();
+    await flush();
+    expect(h.factory).toHaveBeenCalledExactlyOnceWith(roots[2].panel('analyzer'), expect.any(Object));
+    expect(roots[2].panel('analyzer').children).toHaveLength(1);
+    expect(roots[2].panel('analyzer').querySelector('[data-tuner-loading]')).toBeNull();
+    for (const old of roots.slice(0, 2)) {
+      expect(old.panel('analyzer').children).toHaveLength(1);
+      expect(old.panel('analyzer').children[0].dataset.tunerLoading).toBe('true');
+    }
+    roots[2].select('measure');
+    roots[2].select('analyzer');
+    expect(h.factory).toHaveBeenCalledTimes(1);
+    expect(h.load).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps other cached views through analysis failure and clears every view only on root replacement', async () => {
+    const h = harness();
+    // Some existing views have no destroy hook. They still must not cross roots.
+    const sound = vi.fn((panel) => { panel.appendChild(new Element()); return { show: vi.fn() }; });
+    h.lib.viewSound = { createSoundView: sound };
+    const first = h.attach();
+    expect(h.load).not.toHaveBeenCalled(); // Measuring does not load an advanced group.
+    first.select('sound');
+    await flush();
+    const soundView = sound.mock.results[0].value;
+    first.select('analyzer'); // Missing factory: failure must not evict sound.
+    await flush();
+    expect(first.panel('analyzer').children[0].textContent).toBe(failure);
+    first.select('sound');
+    expect(sound).toHaveBeenCalledTimes(1);
+    expect(soundView.show).toHaveBeenCalledTimes(2);
+    h.load.mockImplementation(async () => { h.lib.viewAnalyzer = { createAnalyzerView: h.factory }; });
+    first.select('analyzer');
+    await flush();
+    const analyzerView = h.factory.mock.results[0].value;
+    const second = h.attach();
+    expect(analyzerView.destroy).toHaveBeenCalledTimes(1);
+    second.select('sound');
+    await flush();
+    expect(sound).toHaveBeenCalledTimes(2);
+    expect(sound.mock.calls[1][0]).toBe(second.panel('sound'));
+    h.attach(); // A further replacement must not destroy an already retired view twice.
+    expect(analyzerView.destroy).toHaveBeenCalledTimes(1);
+    expect(h.opened).toEqual([]);
+    expect(h.requests).toEqual([]);
+    expect(h.playbackStates).toEqual([]);
+  });
+
+  it.each([
+    ['sound', 'sound', 'viewSound', 'createSoundView'],
+    ['analyzer', 'analysis', 'viewAnalyzer', 'createAnalyzerView'],
+    ['trainer', 'practice', 'viewTrainer', 'createTrainerView'],
+    ['diagnosis', 'history', 'viewDiagnosis', 'createDiagnosisView'],
+    ['menu', 'history', 'viewHistory', 'createHistoryView'],
+  ])('reuses %s on the same root, destroys it on direct host replacement and renders only the selected view', async (id, group, module, name) => {
+    const h = harness(async (lib) => { lib[module] = { [name]: factory }; });
+    const factory = vi.fn((panel) => {
+      panel.appendChild(new Element());
+      return { show: vi.fn(), render: vi.fn(), destroy: vi.fn() };
+    });
+    const root = new Element();
+    const tabs = h.ws.attach(root);
+    tabs.select(id);
+    await flush();
+    expect(h.load).toHaveBeenCalledExactlyOnceWith(group);
+    const oldView = factory.mock.results[0].value;
+    h.ws.render(10);
+    expect(oldView.render).toHaveBeenCalledExactlyOnceWith(10);
+    tabs.select('measure');
+    h.ws.render(20);
+    expect(oldView.render).toHaveBeenCalledTimes(1);
+    tabs.select(id);
+    expect(h.ws.attach(root)).toBe(tabs);
+    expect(tabs.current()).toBe(id);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(oldView.show).toHaveBeenCalledTimes(2);
+    expect(oldView.destroy).not.toHaveBeenCalled();
+    const next = h.attach(); // Host switch, without onLeave / close.
+    expect(oldView.destroy).toHaveBeenCalledTimes(1);
+    expect(factory).toHaveBeenCalledTimes(1); // New root stays lazy.
+    next.select(id);
+    await flush();
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect(factory.mock.calls[1][0]).toBe(next.panel(id));
+    expect(factory.mock.calls[1][0]).not.toBe(tabs.panel(id));
+    h.ws.render(30);
+    expect(oldView.render).toHaveBeenCalledTimes(1);
+    expect(factory.mock.results[1].value.render).toHaveBeenCalledExactlyOnceWith(30);
+  });
+
+  it('preserves measurements, capture state, conditions and history preferences on direct root replacement', async () => {
+    const h = harness();
+    const api = h.ws.api();
+    h.attach();
+    api.setHistoryPrefs({ frequency: 'manual' });
+    api.setEnvironment({ temperatureC: 24, humidityPct: 65, warmup: 'done' });
+    h.coordinator.setCapture('running');
+    h.ws.onSession({ captureEpoch: 1, sampleRate: 48000 });
+    h.ws.onPitch(frame(10000));
+    h.ws.store.flush();
+    const store = h.ws.store;
+    const snapshot = store.snapshot();
+    const capture = h.coordinator.get();
+    const conditions = api.conditionsSnapshot();
+    const preferences = api.historyPrefs();
+    const storedPreferences = [...h.storage.map];
+    const next = h.attach();
+    expect(h.ws.store).toBe(store);
+    expect(h.ws.store.snapshot()).toEqual(snapshot);
+    expect(h.ws.api().coordinator).toBe(h.coordinator);
+    expect(h.coordinator.get()).toEqual(capture);
+    expect(api.conditionsSnapshot()).toEqual(conditions);
+    expect(api.historyPrefs()).toEqual(preferences);
+    expect([...h.storage.map]).toEqual(storedPreferences);
+    next.select('measure');
+    h.ws.onPitch(frame(12400));
+    h.ws.store.flush();
+    expect(h.ws.store.frameCount()).toBe(2);
+    expect(h.opened).toEqual([]);
+    expect(h.requests).toEqual([]);
+  });
+
+  it.each(['success', 'failure'])('ignores old-root %s after the new analyzer is already ready', async (result) => {
+    const old = deferred();
+    const h = harness(async (lib) => {
+      if (h.load.mock.calls.length === 1) await old.promise;
+      lib.viewAnalyzer = { createAnalyzerView: h.factory };
+    });
+    const first = h.attach();
+    first.select('analyzer');
+    await flush();
+    const next = h.attach();
+    next.select('analyzer');
+    await flush();
+    const content = [...next.panel('analyzer').children];
+    const view = h.factory.mock.results[0].value;
+    next.select('measure');
+    if (result === 'success') old.resolve();
+    else old.reject(new Error('stale failure'));
+    await flush();
+    expect(next.current()).toBe('measure');
+    expect(next.panel('analyzer').children).toEqual(content);
+    expect(next.panel('analyzer').querySelector('[data-tuner-loading]')).toBeNull();
+    expect(h.factory).toHaveBeenCalledTimes(1);
+    expect(view.show).toHaveBeenCalledTimes(1);
+    expect(view.destroy).not.toHaveBeenCalled();
+    next.select('analyzer');
+    expect(view.show).toHaveBeenCalledTimes(2);
+    expect(h.load).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['success', 'failure'])('keeps the new root retry independent of an old-root %s', async (result) => {
+    const old = deferred();
+    const retry = deferred();
+    const h = harness();
+    h.load.mockImplementationOnce(() => old.promise);
+    const first = h.attach();
+    first.select('analyzer');
+    await flush();
+    const next = h.attach();
+    next.select('analyzer');
+    await flush(); // The new root has no factory yet and must display failure.
+    const panel = next.panel('analyzer');
+    const notice = panel.children[0];
+    expect(notice.dataset.tunerLoading).toBe('failed');
+    expect(notice.textContent).toBe(failure);
+    if (result === 'success') old.resolve();
+    else old.reject(new Error('retired root'));
+    await flush();
+    expect(panel.children).toEqual([notice]);
+    expect(notice.dataset.tunerLoading).toBe('failed');
+    expect(next.current()).toBe('analyzer');
+    expect(h.factory).not.toHaveBeenCalled();
+    h.load.mockImplementation(async (group) => {
+      expect(group).toBe('analysis');
+      await retry.promise;
+      h.lib.viewAnalyzer = { createAnalyzerView: h.factory };
+    });
+    next.select('measure');
+    next.select('analyzer');
+    next.select('analyzer');
+    await flush();
+    expect(h.load).toHaveBeenCalledTimes(3); // Retired, failed, then one pending retry.
+    expect(panel.children).toEqual([notice]);
+    expect(notice.dataset.tunerLoading).toBe('true');
+    expect(h.lib.viewAnalyzer).toBeUndefined();
+    retry.resolve();
+    await flush();
+    expect(h.factory).toHaveBeenCalledExactlyOnceWith(panel, expect.any(Object));
+    expect(panel.children).toHaveLength(1);
+    expect(panel.querySelector('[data-tuner-loading]')).toBeNull();
+    expect(first.panel('analyzer').children[0].dataset.tunerLoading).toBe('true');
+  });
+
+  it('continues measurements and preserves settings while switching tabs on the same root', async () => {
+    const h = harness(async (lib) => { lib.viewAnalyzer = { createAnalyzerView: h.factory }; });
+    const root = new Element();
+    const tabs = h.ws.attach(root);
+    const api = h.ws.api();
+    api.setHistoryPrefs({ frequency: 'manual' });
+    api.setEnvironment({ temperatureC: 24, humidityPct: 65, warmup: 'done' });
+    h.coordinator.setCapture('running');
+    h.ws.onSession({ captureEpoch: 1, sampleRate: 48000 });
+    const capture = h.coordinator.get();
+    const conditions = api.conditionsSnapshot();
+    const preferences = api.historyPrefs();
+    const persisted = [...h.storage.map];
+    const store = h.ws.store;
+    for (const [index, id] of ['analyzer', 'measure', 'analyzer', 'measure'].entries()) {
+      tabs.select(id);
+      await flush();
+      expect(h.ws.attach(root)).toBe(tabs);
+      h.ws.onPitch(frame(10000 + index * 2400));
+      store.flush();
+      expect(store.frameCount()).toBe(index + 1);
+      expect(api.isTabVisible('analyzer')).toBe(id === 'analyzer');
+      expect(h.ws.store).toBe(store);
+      expect(h.coordinator.get()).toEqual(capture);
+      expect(api.conditionsSnapshot()).toEqual(conditions);
+      expect(api.historyPrefs()).toEqual(preferences);
+      expect([...h.storage.map]).toEqual(persisted);
+    }
+    expect(h.load).toHaveBeenCalledExactlyOnceWith('analysis');
+    expect(h.factory).toHaveBeenCalledTimes(1);
+    expect(h.factory.mock.results[0].value.show).toHaveBeenCalledTimes(2);
+    expect(h.factory.mock.results[0].value.destroy).not.toHaveBeenCalled();
+    expect(h.opened).toEqual([]);
+    expect(h.requests).toEqual([]);
+    expect(h.playbackStates).toEqual([]);
+  });
+
+  it.each(['missing', 'non-function', 'load rejection', 'factory exception', 'synchronous load exception'])('shows one failure message for %s and recovers on reselection', async (reason) => {
+    const h = harness();
+    const tabs = h.attach();
+    if (reason === 'non-function') h.lib.viewAnalyzer = { createAnalyzerView: {} };
+    if (reason === 'load rejection') h.load.mockRejectedValueOnce(new Error('offline'));
+    if (reason === 'factory exception') h.lib.viewAnalyzer = { createAnalyzerView: () => { throw new Error('render'); } };
+    if (reason === 'synchronous load exception') h.load.mockImplementation(() => { throw new Error('load'); });
+    tabs.select('analyzer');
+    await flush();
+    const panel = tabs.panel('analyzer');
+    expect(panel.children).toHaveLength(1);
+    expect(panel.children[0].dataset.tunerLoading).toBe('failed');
+    expect(panel.children[0].textContent).toBe(failure);
+    // A repeated failure reuses the notice instead of stacking messages.
+    if (reason === 'load rejection') h.load.mockRejectedValueOnce(new Error('offline'));
+    tabs.select('analyzer');
+    await flush();
+    expect(panel.children).toHaveLength(1);
+    expect(panel.children[0].dataset.tunerLoading).toBe('failed');
+    // Recovery also follows the real order: the factory arrives during loading.
+    h.load.mockImplementation(async (group) => {
+      expect(group).toBe('analysis');
+      h.lib.viewAnalyzer = { createAnalyzerView: h.factory };
+    });
+    tabs.select('measure');
+    tabs.select('analyzer');
+    await flush();
+    expect(h.factory).toHaveBeenCalledTimes(1);
+    expect(panel.children).toHaveLength(1);
+    expect(panel.querySelector('[data-tuner-loading]')).toBeNull();
   });
 });
