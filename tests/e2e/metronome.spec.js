@@ -1,4 +1,7 @@
-const { test, expect } = require('@playwright/test');
+const { test: base, expect } = require('@playwright/test');
+const test = base.extend({
+  launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] },
+});
 const { installPortalApiMocks } = require('./fixtures/mockApi');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -244,7 +247,6 @@ async function checkStickyTuner(page, root, testInfo, label) {
 // The full Chromium build: the headless shell has no fake microphone.
 test.use({
   channel: 'chromium',
-  launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] },
 });
 
 async function instrument(page) {
@@ -435,15 +437,18 @@ test.describe('metronome for system administrators', () => {
   });
 });
 
-test.describe('tuner layout with continuous microphone input', () => {
-  test.use({
-    launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
-      '--autoplay-policy=no-user-gesture-required', `--use-file-for-fake-audio-capture=${stickyTunerTone()}`] },
-  });
+// launchOptions is worker-scoped: specialize the test fixture at file scope,
+// keeping continuous input limited to tuner layout cases without describe.use().
+const tunerLayoutTest = test.extend({
+  launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+    '--autoplay-policy=no-user-gesture-required', `--use-file-for-fake-audio-capture=${stickyTunerTone()}`] },
+});
+
+tunerLayoutTest.describe('tuner layout with continuous microphone input', () => {
 
 for (const width of [390, 1280]) {
-  test(`analysis tuner ${width}px: bottom tabs, maximization, close and reopen`, async ({ page, context }, testInfo) => {
-    test.setTimeout(240000);
+  tunerLayoutTest(`analysis tuner ${width}px: bottom tabs, maximization, close and reopen`, async ({ page, context }, testInfo) => {
+    tunerLayoutTest.setTimeout(240000);
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.setViewportSize({ width, height: 844 });
@@ -474,14 +479,23 @@ for (const width of [390, 1280]) {
       await expect(root.locator('[data-tuner-tabbar]')).toHaveCount(1);
       await expect(root.locator('[data-tuner-chip-mic]')).toContainText('使用中');
       await checkStickyTuner(page, root, testInfo, `${width}-${opening}-normal`);
+      const analyzer = await root.locator('[data-tuner-analyzer]').elementHandle();
+      expect(analyzer).not.toBeNull();
       await root.locator('[data-tuner-maximize]').click();
       await expect(root).toHaveClass(/tuner-maximized/);
       await checkStickyTuner(page, root, testInfo, `${width}-${opening}-maximized`);
+      // Maximizing changes presentation, not the root or its generated view.
+      expect(await analyzer.evaluate((node) => node.isConnected &&
+        node === node.closest('[data-tuner-root]').querySelector('[data-tuner-analyzer]'))).toBe(true);
       await root.locator('[data-tuner-maximize]').click();
       await expect(root).not.toHaveClass(/tuner-maximized/);
       await checkStickyTuner(page, root, testInfo, `${width}-${opening}-restored`);
+      expect(await analyzer.evaluate((node) => node.isConnected &&
+        node === node.closest('[data-tuner-root]').querySelector('[data-tuner-analyzer]'))).toBe(true);
       await host(page).getByRole('button', { name: 'チューナーを閉じる', exact: true }).click();
       await expect(root).toHaveCount(0);
+      expect(await analyzer.evaluate((node) => node.isConnected)).toBe(false);
+      await analyzer.dispose();
       await expect.poll(async () => (await probe(page)).tracks.every((state) => state === 'ended')).toBe(true);
       await expect.poll(async () => (await probe(page)).contexts.every((state) => state === 'closed')).toBe(true);
       if (opening === 0) {

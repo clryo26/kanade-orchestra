@@ -556,6 +556,86 @@ describe('workspace views follow their attached root', () => {
     expect(h.load).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['success', 'failure'])('keeps the new root retry independent of an old-root %s', async (result) => {
+    const old = deferred();
+    const retry = deferred();
+    const h = harness();
+    h.load.mockImplementationOnce(() => old.promise);
+    const first = h.attach();
+    first.select('analyzer');
+    await flush();
+    const next = h.attach();
+    next.select('analyzer');
+    await flush(); // The new root has no factory yet and must display failure.
+    const panel = next.panel('analyzer');
+    const notice = panel.children[0];
+    expect(notice.dataset.tunerLoading).toBe('failed');
+    expect(notice.textContent).toBe(failure);
+    if (result === 'success') old.resolve();
+    else old.reject(new Error('retired root'));
+    await flush();
+    expect(panel.children).toEqual([notice]);
+    expect(notice.dataset.tunerLoading).toBe('failed');
+    expect(next.current()).toBe('analyzer');
+    expect(h.factory).not.toHaveBeenCalled();
+    h.load.mockImplementation(async (group) => {
+      expect(group).toBe('analysis');
+      await retry.promise;
+      h.lib.viewAnalyzer = { createAnalyzerView: h.factory };
+    });
+    next.select('measure');
+    next.select('analyzer');
+    next.select('analyzer');
+    await flush();
+    expect(h.load).toHaveBeenCalledTimes(3); // Retired, failed, then one pending retry.
+    expect(panel.children).toEqual([notice]);
+    expect(notice.dataset.tunerLoading).toBe('true');
+    expect(h.lib.viewAnalyzer).toBeUndefined();
+    retry.resolve();
+    await flush();
+    expect(h.factory).toHaveBeenCalledExactlyOnceWith(panel, expect.any(Object));
+    expect(panel.children).toHaveLength(1);
+    expect(panel.querySelector('[data-tuner-loading]')).toBeNull();
+    expect(first.panel('analyzer').children[0].dataset.tunerLoading).toBe('true');
+  });
+
+  it('continues measurements and preserves settings while switching tabs on the same root', async () => {
+    const h = harness(async (lib) => { lib.viewAnalyzer = { createAnalyzerView: h.factory }; });
+    const root = new Element();
+    const tabs = h.ws.attach(root);
+    const api = h.ws.api();
+    api.setHistoryPrefs({ frequency: 'manual' });
+    api.setEnvironment({ temperatureC: 24, humidityPct: 65, warmup: 'done' });
+    h.coordinator.setCapture('running');
+    h.ws.onSession({ captureEpoch: 1, sampleRate: 48000 });
+    const capture = h.coordinator.get();
+    const conditions = api.conditionsSnapshot();
+    const preferences = api.historyPrefs();
+    const persisted = [...h.storage.map];
+    const store = h.ws.store;
+    for (const [index, id] of ['analyzer', 'measure', 'analyzer', 'measure'].entries()) {
+      tabs.select(id);
+      await flush();
+      expect(h.ws.attach(root)).toBe(tabs);
+      h.ws.onPitch(frame(10000 + index * 2400));
+      store.flush();
+      expect(store.frameCount()).toBe(index + 1);
+      expect(api.isTabVisible('analyzer')).toBe(id === 'analyzer');
+      expect(h.ws.store).toBe(store);
+      expect(h.coordinator.get()).toEqual(capture);
+      expect(api.conditionsSnapshot()).toEqual(conditions);
+      expect(api.historyPrefs()).toEqual(preferences);
+      expect([...h.storage.map]).toEqual(persisted);
+    }
+    expect(h.load).toHaveBeenCalledExactlyOnceWith('analysis');
+    expect(h.factory).toHaveBeenCalledTimes(1);
+    expect(h.factory.mock.results[0].value.show).toHaveBeenCalledTimes(2);
+    expect(h.factory.mock.results[0].value.destroy).not.toHaveBeenCalled();
+    expect(h.opened).toEqual([]);
+    expect(h.requests).toEqual([]);
+    expect(h.playbackStates).toEqual([]);
+  });
+
   it.each(['missing', 'non-function', 'load rejection', 'factory exception', 'synchronous load exception'])('shows one failure message for %s and recovers on reselection', async (reason) => {
     const h = harness();
     const tabs = h.attach();
