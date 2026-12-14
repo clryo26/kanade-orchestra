@@ -56,11 +56,11 @@ def transaction(read_only_snapshot: bool = False):
             conn.execute("BEGIN" if read_only_snapshot else "BEGIN IMMEDIATE")
             yield LocalCursor(conn)
         return
-    with psycopg.connect(db_connection_string(), autocommit=False, connect_timeout=10) as conn:
+    with psycopg.connect(db_connection_string(), autocommit=False, connect_timeout=10) as pg_conn:
         if read_only_snapshot:
-            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        with conn.cursor(row_factory=dict_row) as cur:
-            yield cur
+            pg_conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        with pg_conn.cursor(row_factory=dict_row) as pg_cur:
+            yield pg_cur
 
 
 def row(cur, bowing_id: int, lock: bool = False) -> dict[str, Any] | None:

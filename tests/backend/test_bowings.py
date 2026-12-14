@@ -138,11 +138,12 @@ def test_bowings_leave_bootstrap_payload_and_etag_unchanged(api, route):
     assert cached.status_code == 304
 
 
-def test_sheet_listing_and_delivery_are_independent_of_bowings(api, seed_device_fn):
-    seed_device_fn(device_id="sheet-admin", permission="システム管理者")
+def test_sheet_listing_and_delivery_are_independent_of_bowings(api, backend_env):
+    # Sheet operations identify the actor by member ID and creation time.
+    member(backend_env, is_sheet_manager=True, created_at="2026-01-01T00:00:00+09:00")
     sheet = api.post(
         "/api/sheets/upload",
-        headers={"X-Device-Id": "sheet-admin", "Idempotency-Key": str(uuid4())},
+        headers={**HEADERS, "Idempotency-Key": str(uuid4())},
         data={"performance_id": 1, "performance_title": "Concert", "piece": "Sym"},
         files={"file": ("sheet.pdf", PDF, "application/pdf")},
     )
@@ -153,8 +154,12 @@ def test_sheet_listing_and_delivery_are_independent_of_bowings(api, seed_device_
     bowing = public_only(change(api, content=image_bytes(), name="bow.jpg"))["file"]
     after = api.get("/api/sheets", headers=HEADERS)
     assert after.status_code == 200 and after.json() == before.json()
-    assert api.get(sheet_file["view_url"], headers=HEADERS).content == PDF
-    assert api.get(sheet_file["download_url"], headers=HEADERS).content == PDF
+    for field, disposition in (("view_url", "inline"), ("download_url", "attachment")):
+        served = api.get(sheet_file[field], headers=HEADERS)
+        assert served.status_code == 200, served.text
+        assert served.content == PDF
+        assert served.headers["content-type"] == "application/pdf"
+        assert served.headers["content-disposition"].startswith(disposition)
     row = stored(bowing["id"])
     for name in (row["object_name"], row["thumb_object_name"]):
         for action in ("view", "download", "cloud/view", "cloud/download"):
@@ -179,7 +184,7 @@ def test_authentication_required(api, method, path):
     ("Violin", ["1st Violin", "2nd Violin"]), (" ＶｉＯｌｉｎ ", ["1st Violin", "2nd Violin"]), ("Viola", ["Viola"]),
     ("Cello", ["Cello"]), ("Contrabass", ["Contrabass"]), ("Violin I", []), ("Flute", [])])
 def test_current_part_only(api, backend_env, part, editable):
-    member(backend_env, part, permission="管理者", is_sheet_manager=True)
+    member(backend_env, part)
     assert api.get(BASE, headers=HEADERS).json()["editable_parts"] == editable
     for target in ["1st Violin", "2nd Violin", "Viola", "Cello", "Contrabass"]:
         created = change(api, part=target)
@@ -247,9 +252,11 @@ def test_normalized_images(api, fmt):
 def test_file_limits_and_busy_converter(api, monkeypatch):
     from src.backend.services import member_photo_service
     data = PDF.ljust(30 * 1024 * 1024, b" ")
-    assert change(api, content=data).status_code == 200
+    row = public_only(change(api, content=data))["file"]
+    assert row["size_bytes"] == len(data)
     assert change(api, content=data + b"x").status_code == 413
     assert change(api, content=b"not PDF").status_code == 415
+    assert public_only(api.get(BASE, headers=HEADERS))["files"] == [row]
     key = str(uuid4())
     img = image_bytes()
     with monkeypatch.context() as patch:
