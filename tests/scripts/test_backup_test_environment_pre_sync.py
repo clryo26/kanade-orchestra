@@ -663,3 +663,18 @@ def test_execute_cli_redacts_database_url_from_failure_log(monkeypatch, capsys, 
     assert password not in captured.out
     assert password not in captured.err
     assert "***" in captured.err
+
+
+def test_bowing_image_in_backup_manifest(tmp_path):
+    module = _load_backup_module()
+    base = "sheets/bowings/v1/org/6f7b1afa-5b48-4905-b2f9-58dafbe57eee"
+    names = [base + ".webp", base + "_thumb.webp"]
+    bucket = _FakeBucket()
+    client = _FakeStorageClient([_FakeSourceBlob(name) for name in names], bucket)
+    result = module.run_backup(
+        _config(module), execute=True, dependencies=_dependencies(module, tmp_path, client, _FakeRunner())
+    )
+    assert [event[1] for event in bucket.events if event[0] == "copy"] == names
+    assert result["gcs_object_count"] == 2
+    manifest = json.loads(bucket.objects[result["manifest_object_path"]])
+    assert [item["source_object_path"] for item in manifest["gcs_backup"]["objects"]] == names

@@ -18,6 +18,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from ..core.runtime_paths import UPLOAD_DIR
 from ..core.tenant_context import get_current_tenant_id
 from ..drive_storage import get_storage_bucket, storage_enabled
+from .bowing_storage_paths import protected_name, protected_path
 from .file_service import safe_upload_name
 from ..utils.datetime_utils import jst_today
 from ..repositories.album_repository import AlbumRepository
@@ -64,8 +65,15 @@ def _write_new_object(object_name: str, content: bytes, content_type: str) -> No
         target.write(content)
 
 
+def _protected_photo(photo: dict[str, Any]) -> bool:
+    return (protected_name(str(photo.get("object_name") or "").strip())
+            or protected_path(UPLOAD_DIR, str(photo.get("path") or "").strip()))
+
+
 def _delete_unreferenced(photo: dict[str, Any]) -> None:
     """After COMMIT: delete exactly this photo's object, unless another photo row still uses it."""
+    if _protected_photo(photo):
+        return
     object_name = str(photo.get("object_name") or "").strip()
     rel_path = str(photo.get("path") or "").strip()
     for album in _store().list("albums"):
@@ -163,6 +171,8 @@ def _make_thumbnail(content: bytes) -> bytes:
 
 
 def _thumbnail_response(photo: dict[str, Any]) -> Response:
+    if _protected_photo(photo):
+        raise HTTPException(404, detail="Photo file not found")
     key = _thumbnail_key(photo)
     # Bound simultaneous decodes of old high-resolution images. The second
     # cache read after entering this section also coalesces queued requests.
@@ -206,6 +216,8 @@ def get_album_photo_response(album_id: int, photo_id: int, *, thumbnail: bool = 
 
 
 def _original_response(photo: dict[str, Any]) -> Response:
+    if _protected_photo(photo):
+        raise HTTPException(404, detail="Photo file not found")
     filename = str(photo.get("filename") or "photo")
     content_type, _ = mimetypes.guess_type(filename)
     media_type = content_type or "application/octet-stream"

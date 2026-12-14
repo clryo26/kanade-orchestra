@@ -535,6 +535,8 @@ def test_environment_status_reports_actual_gcs_sync_policy(client, monkeypatch):
 
     assert response.status_code == 200
     rules = response.json().get("sync_rules") or {}
+    assert "bowings" in rules["db_sync_targets"]
+    assert {"bowing_objects", "bowing_operations"}.isdisjoint(rules["db_sync_targets"])
     assert rules.get("gcs_sync_target_prefixes") == ["sheets/", "albums/"]
     assert rules.get("gcs_sync_dynamic_prefix_policies") == [
         {

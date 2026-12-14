@@ -423,6 +423,7 @@ def environment_status() -> dict[str, Any]:
                 "drive_files",
                 "recording_metadata",
                 "sheet_library",
+                "bowings",
             ],
             "db_sync_excluded": [
                 "auth_devices",

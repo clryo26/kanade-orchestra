@@ -7,6 +7,7 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from .bowing_storage_paths import protected_name
 from ..drive_storage import get_storage_bucket, storage_enabled
 
 STREAM_CHUNK_SIZE = 1024 * 1024
@@ -40,6 +41,8 @@ def parse_range_header(range_header: str, total_size: int) -> tuple[int, int] | 
 
 def stream_storage_blob(object_name: str, download: bool, request: Request):
     """Stream a Google Cloud Storage object with optional Range support."""
+    if protected_name(object_name):
+        raise HTTPException(404, detail="File not found")
     if not storage_enabled():
         raise HTTPException(status_code=503, detail="Google Cloud Storage is not configured")
     if not object_name:

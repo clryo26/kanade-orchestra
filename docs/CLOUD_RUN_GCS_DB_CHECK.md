@@ -141,3 +141,10 @@ npm run test:e2e
 隔離TESTでは、DB時計/接続TimeZone/列精度/旧期限/採番/旧ファイルの根拠を確認したうえで、GCSのcreate-onlyアップロード、記録したgenerationだけの削除、応答喪失、古いattemptの遅延アップロード、参照取得と回収の競合、回収失敗の再試行を確認する。現在のGCS保存先や秘密値は報告へ記載しない。
 
 `migrate_reference_assets.py` のplan/マニフェスト照合、`migrate_base64_images.py` の既定ドライラン、`cleanup_portal_file_assets.py` のドライランを先に確認する。候補が1件という理由では旧参照を確定しない。実行は環境別の反映指示に従い、移行完了まではメンテナンスを維持する。ローカル実装段階では実環境の各操作は未実施。
+
+## ボウイング指定ファイル
+
+- [ ] 本番とテストの両方で 024_bowing_files.sql の適用を確認してから、本番→テスト同期を実行する。
+- [ ] パート管理の Violin・Viola・Cello・Contrabass の名称を変更する場合は、ボウイング編集権限の対応表も更新する。
+- [ ] 本番→テスト同期の実行中は、テスト環境で cleanup_sheet_storage.py を実行しない。
+- [ ] 回収スクリプトの bowings.pending が 0 であることを確認する。残っていれば、再試行時刻以降に同じ環境・組織を指定して --execute で再実行する。

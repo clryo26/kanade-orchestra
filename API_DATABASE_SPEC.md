@@ -405,3 +405,21 @@ detail フィールドでメッセージを返す。
 
 
 第3段階レビュー補正（2026-10-23）: Web lifespanと読取スコープだけでプールを必須とし、単独保守のDB Only直接接続を維持する。版のない空団体は同じRRで空と確認して版0とし、初回書込で正の版へ移る。非空の版欠落は異常のまま。入場待ちはスレッドを使わず、41/80同時投入を検証する。詳細は[第3段階実装記録](docs/PERF_STAGE3_IMPLEMENTATION.md)の8924a59レビュー修正節を参照。
+
+## 弦のボウイング指定ファイル
+
+全経路で `X-Device-Id` と最新の団員登録を確認する。期限内のエキストラを含む団員は閲覧できる。編集は Violin が 1st Violin・2nd Violin、Viola・Cello・Contrabass が同名パートに限る。エキストラは閲覧専用。管理者権限による例外はない。
+
+| メソッドと経路 | 入出力 |
+|---|---|
+| GET /api/bowings | performance_id、piece、part で絞り込み可。files、parts、editable_parts を返す |
+| GET /api/bowings/{id}/file | 本体。download=1 でダウンロード |
+| GET /api/bowings/{id}/thumbnail | 画像の一覧用 WebP。PDF は 404 |
+| GET /api/bowings/operations/{operation_id} | 自分の操作の状態、結果、現在の cleanup |
+| POST /api/bowings | multipart の file、performance_id、performance_title、piece、part。heading、sort_order は任意 |
+| PUT /api/bowings/{id} | multipart の file、expected_revision。heading、sort_order を省略すると元の値を維持 |
+| DELETE /api/bowings/{id} | JSON の expected_revision |
+
+変更には UUID の Idempotency-Key が必要。キー・必要な版の欠落は 428、異なる内容での再送・版競合は 409。画像・PDF は各30MiBまで。画像は向き・色を補正し、メタデータを除いた長辺2400pxと400px以内のWebPを保存する。差し替え・削除確定後の cleanup は completed（古い実体はすべて削除済み）または pending（未完了）。同一操作の再送、別の変更、一覧取得後、回収スクリプトで回収を再試行する。
+
+保存名は試行ごとにサーバーが生成する UUIDv4 を含む。API は保存名・file_id・保存先を返さない。録音の再生・ダウンロード・削除・ZIP・変換・アップロード・直接アップロードの開始と完了登録、およびアルバム写真の表示・縮小・削除では、正規化後の sheets/bowings/v1 自体とその配下を読み取り・照会・書き込み・削除できない。DB 内の録音・写真参照にも適用する。他の汎用経路の網羅的な検証は今回の対象外。旧形式の宣伝画像のローカル参照は別件として残る。
