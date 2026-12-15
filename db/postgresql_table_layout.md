@@ -121,7 +121,7 @@ erDiagram
 
 `tuner_owners` は団員ごとの所有者（UUID）で、`member_birth`（団員の作成時刻）と照合して同じ member_id の別人に履歴を渡さない。ほかの `tuner_*` 表は owner_id で所有者を参照し、要約だけを保存する。`members` のトリガーで団員の削除・ID再利用時に失効する。DDLは `migrations/017_tuner_practice.sql`、仕様は `../docs/TUNER_ADVANCED_DATA_API_DESIGN.md` を参照。
 
-## ボウイング指定ファイル（024）
+## ボウイング指定ファイル（034）
 
 | 表 | 主キー・制約 | 用途 |
 |---|---|---|

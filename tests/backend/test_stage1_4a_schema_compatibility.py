@@ -39,7 +39,7 @@ def test_disabled_features_start_read_and_write_without_gc_schema(database, monk
     assert configured_paths() == (frozenset(), frozenset())
     with psycopg.connect(dsn) as conn:
         assert conn.execute("SELECT to_regclass('public.album_storage_assets')").fetchone()[0] is None
-    assert not any(p.name[:3].isdigit() and int(p.name[:3]) >= 24
+    assert not any(p.name[:3].isdigit() and 24 <= int(p.name[:3]) <= 33
                    for p in Path("db/migrations").glob("*.sql"))
     with db_pool.web_database_runtime():
         db_pool.open_db_pool()

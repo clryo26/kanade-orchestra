@@ -38,7 +38,7 @@ def pg(monkeypatch, backend_env):
                          "CREATE TABLE members(id bigint,organization_id text,part text,permission text,"
                          "system_access_until date,created_at timestamptz);"
                          "INSERT INTO members VALUES (1,'default','Viola','member',NULL,CURRENT_TIMESTAMP)")
-            migration = Path(__file__).resolve().parents[2] / "db/migrations/024_bowing_files.sql"
+            migration = Path(__file__).resolve().parents[2] / "db/migrations/034_bowing_files.sql"
             conn.execute(migration.read_text(encoding="utf-8"))
         monkeypatch.setattr(repo, "local_json_fallback_enabled", lambda: False)
         monkeypatch.setattr(repo, "db_connection_string", lambda: scoped)

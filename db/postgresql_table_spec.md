@@ -817,7 +817,7 @@
 
 通常行のシステム日時は行単位リポジトリで生成する。更新版はロック取得後のDB時刻と前回+1µsの大きい方を使い、異常な未来版は停止する。コレクション全体の無保護な置換は行わない。ID採番/シーケンスの実データ調整と5秒閾値の最終判断はS00の結果待ち。詳細は `../docs/JST_DATETIME_IMPLEMENTATION_PLAN.md` 第6・10・13章。
 
-## ボウイング指定ファイル（024）
+## ボウイング指定ファイル（034）
 
 `bowings` の一覧項目は `performance_id`、`performance_title`、`piece`、`part`、`heading`（最大100文字）、`sort_order`（0以上）。同順では `id` の昇順とする。ファイル情報は `kind`、`name`、`mime_type`、`size_bytes`。保存先を表す `source`、`file_id`、`object_name`、`thumb_object_name` は非公開で、PDF の `thumb_object_name` は NULL。更新・削除は `revision` を照合する。
 
