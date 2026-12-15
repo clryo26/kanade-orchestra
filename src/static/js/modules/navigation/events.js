@@ -161,8 +161,13 @@ function bindNavigation() {
     });
     if ($('sheetViewerDownload')) $('sheetViewerDownload').addEventListener('click', (event) => {
         const context = appState.sheetViewerContext;
-        if (!context || typeof openSheetSave !== 'function') return;
+        if (!context) return;
         const opener = event?.currentTarget || $('sheetViewerDownload');
+        if (context.kind === 'bowing') {
+            window.PortalBowings?.download(context.bowingId, opener);
+            return;
+        }
+        if (typeof openSheetSave !== 'function') return;
         if (context.kind === 'sheet') openSheetFileSave(context.sheetId, opener);
         else openSheetSave({ kind: 'url', url: context.url, name: context.name }, opener);
     });

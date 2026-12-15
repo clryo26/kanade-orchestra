@@ -203,6 +203,10 @@ var memberFeatureLoadPromises = {};
 // Fixed v= URLs alone can otherwise mix an old form with a new API after release.
 var memberFeatureRevision = (typeof document !== 'undefined' && document.currentScript?.src || '').match(/[?&]rev=([^&]+)/)?.[1] || '';
 var memberFeatureScripts = {
+    bowing: [
+        '/static/js/modules/bowings/api.js?v=20261215-1',
+        '/static/js/modules/bowings/view.js?v=20261215-1',
+    ],
     absence: ['/static/js/modules/absences.js?v=20260630-6'],
     // Recording DL uses the sheet library's save dialog (same PC/smartphone rules).
     recording: [
@@ -267,7 +271,10 @@ function ensureMemberFeatureLoaded(featureName) {
             script.src = scriptPath + (memberFeatureRevision ? `&rev=${memberFeatureRevision}` : '');
             script.async = true;
             script.addEventListener('load', resolve, { once: true });
-            script.addEventListener('error', () => reject(new Error(`Failed to load ${scriptPath}`)), { once: true });
+            script.addEventListener('error', () => {
+                script.remove?.();
+                reject(new Error(`Failed to load ${scriptPath}`));
+            }, { once: true });
             document.head.appendChild(script);
         })),
         Promise.resolve()
@@ -621,7 +628,8 @@ async function restorePortalHistoryState(state) {
     if (!state || state.portalNavigation !== true) return;
 
     const panelId = String(state.panelId || '');
-    const tabName = String(state.tabName || '');
+    const tabName = panelId === 'memberPanel' && state.tabName === 'member-sheet-viewer' && state.bowingViewer === true
+        ? 'member-bowing' : String(state.tabName || '');
     if (!tabName || !['memberPanel', 'adminPanel', 'systemPanel'].includes(panelId)) return;
 
     if (panelId === 'systemPanel' && (tabName === 'system-tuner' || tabName === 'system-metronome')) {
@@ -664,6 +672,43 @@ if (typeof window.addEventListener === 'function') {
     window.addEventListener('popstate', (event) => restorePortalHistoryState(event.state));
 }
 
+async function openMemberBowingView(navigation = portalNavigationSequence, authTransition = appState.portalAuthTransition) {
+    const isCurrent = () => isLatestPortalNavigation(navigation) && appState.portalAuthTransition === authTransition;
+    if (!isCurrent()) return;
+    try {
+        await ensureMemberFeatureLoaded('sheet');
+        if (!isCurrent()) return;
+        await ensureMemberFeatureLoaded('bowing');
+        if (!isCurrent()) return;
+        const missing = [];
+        if (typeof window.portalSheetApi?.call !== 'function') missing.push(['sheet', '/scores/sheet_api.js']);
+        if (typeof window.portalBowingApi?.list !== 'function') missing.push(['bowing', '/bowings/api.js']);
+        if (typeof window.PortalBowings?.open !== 'function') missing.push(['bowing', '/bowings/view.js']);
+        if (missing.length) {
+            memberFeatureLoadPromises.sheet = null;
+            memberFeatureLoadPromises.bowing = null;
+            for (const [feature, path] of missing) {
+                const scriptPath = memberFeatureScripts[feature].find((url) => url.includes(path))?.split('?')[0];
+                if (scriptPath) document.querySelector('script[src*="' + scriptPath + '"]')?.remove?.();
+            }
+            throw new Error('Bowing dependencies are unavailable');
+        }
+        await window.PortalBowings.open();
+    } catch {
+        if (!isCurrent()) return;
+        const container = $('memberBowingInfo');
+        if (!container) return;
+        const message = document.createElement('p');
+        message.textContent = 'ボウイング画面を読み込めませんでした';
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'btn btn-outline-secondary';
+        retry.textContent = '再試行';
+        retry.addEventListener('click', () => openMemberBowingView(), { once: true });
+        container.replaceChildren(message, retry);
+    }
+}
+
 async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'push') {
     if (panelId === 'memberPanel' && isExtraRestrictedMemberTab(tabName)) {
         tabName = 'member-home';
@@ -677,6 +722,9 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
     const isMetronomeTab = panelId === 'systemPanel' && tabName === 'system-metronome';
     if (!isTunerTab) leavePortalTuner('tab');
     else leavePortalMetronome('tab');
+    const bowingNavigation = portalNavigationSequence;
+    const bowingAuthTransition = appState.portalAuthTransition;
+    if (tabName !== 'member-bowing') window.PortalBowings?.leave?.();
     if (panelId === 'memberPanel') {
         updateMemberTabHistory(tabName);
     }
@@ -726,6 +774,11 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
     if (renderOnShow && tabName === 'member-concert-record') renderConcertRecordView();
     if (renderOnShow && tabName === 'member-manual') renderManualView();
     if (renderOnShow && tabName === 'member-album') renderAlbumView();
+    if (renderOnShow && tabName === 'member-part-info') renderPartInfoView();
+    if (renderOnShow && tabName === 'member-bowing') {
+        await openMemberBowingView(bowingNavigation, bowingAuthTransition);
+        if (!isLatestPortalNavigation(bowingNavigation) || appState.portalAuthTransition !== bowingAuthTransition) return;
+    }
     if (renderOnShow && tabName === 'member-recording') ensureRecordingsLoaded();
     if (renderOnShow && tabName === 'member-sheet') ensureSheetsLoaded();
     if (renderOnShow && tabName === 'member-date-adjustment') renderDateAdjustmentView();

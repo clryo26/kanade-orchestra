@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 # Stable tab/action keys from portalMenuGroups(), independent of the viewer's role.
 # The system entry is intentionally absent and cannot be persisted as hidden.
 MENU_GROUPS = (
-    ("練習情報", (("member-schedule", "練習予定"), ("member-practice-instruction", "練習指示"), ("member-recording", "録音部屋"))),
+    ("練習情報", (("member-schedule", "練習予定"), ("member-practice-instruction", "練習指示"), ("member-recording", "録音部屋"), ("member-part-info", "パート情報"))),
     ("演奏会情報", (("member-performance", "次回演奏会"), ("member-flyer-distribution", "チラシ配布"), ("member-performance-day", "本番情報"), ("member-piece-info", "楽曲情報"), ("member-sheet", "楽譜ライブラリ"), ("member-casting", "乗り番表"))),
     ("団員情報", (("member-intro", "団員紹介"), ("member-payment", "支払状況"))),
     ("団体情報", (("member-event", "イベント調整"), ("member-sns", "SNS"), ("member-date-adjustment", "日程調整"), ("member-desired-piece", "演奏希望曲"))),

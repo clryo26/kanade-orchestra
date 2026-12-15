@@ -35,7 +35,7 @@ test.each([false, true])('exact default menu keys match the catalog with notific
     const { context } = menus({ notifications });
     const configured = keys(context).filter((key) => key !== 'system');
     const backend = [...source('src/backend/services/menu_settings_service.py').matchAll(/\("([a-z-]+)", "[^"\n]+"\)/g)].map((match) => match[1]);
-    expect(configured).toHaveLength(notifications ? 22 : 21);
+    expect(configured).toHaveLength(notifications ? 23 : 22);
     expect([...configured].sort()).toEqual(backend.filter((key) => notifications || key !== 'notification-settings').sort());
     expect(configured.includes('notification-settings')).toBe(notifications);
 });
@@ -68,7 +68,7 @@ test('OFF hides the same item in home and drawer, retaining actions and routes',
 
 test('groups disappear when empty and system entry ignores OFF', () => {
     const { context } = menus();
-    context.applyPortalMenuVisibility({ 'member-schedule': false, 'member-practice-instruction': false, 'member-recording': false, system: false });
+    context.applyPortalMenuVisibility({ 'member-schedule': false, 'member-practice-instruction': false, 'member-recording': false, 'member-part-info': false, system: false });
     expect(context.portalMenuGroups().map((group) => group.title)).not.toContain('練習情報');
     expect(keys(context)).toContain('system');
 });

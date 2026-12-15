@@ -98,6 +98,19 @@ function createHarness() {
     return { s, state, storage, cache, entries, cacheKey, handlers, element, flags, setMember, login, calls, menuSnapshots };
 }
 
+test.each([true, false])('account reset clears the bowing host (feature loaded: %s)', (loaded) => {
+    const h = createHarness();
+    const reset = vi.fn();
+    if (loaded) h.s.PortalBowings = { reset };
+    const host = h.element('memberBowingInfo');
+    host.innerHTML = 'ボウイング画面を読み込めませんでした';
+
+    h.s.resetPortalDataForAccountChange();
+
+    expect(host.innerHTML).toBe('');
+    expect(reset).toHaveBeenCalledTimes(loaded ? 1 : 0);
+});
+
 function expectReset(h) {
     expect(h.state.payments).toEqual([]);
     expect(h.state.essentialDataLoaded).toBe(false);

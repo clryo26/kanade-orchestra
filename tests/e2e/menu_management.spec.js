@@ -42,7 +42,7 @@ test('bulk save changes only shared main menus and persists for another user', a
   await expect(page.locator('#portalHomeMenu [data-home-tab="notification-settings"]')).toHaveCount(hasNotifications ? 1 : 0);
   await openManagement(page);
   const switches = page.locator('#systemMenuManagementList [role="switch"]');
-  await expect(switches).toHaveCount(hasNotifications ? 22 : 21);
+  await expect(switches).toHaveCount(hasNotifications ? 23 : 22);
   expect(await switches.evaluateAll((inputs) => inputs.map((input) => input.dataset.menuKey))).toEqual(declaredKeys);
   await expect(page.locator('#menu-visible-system')).toHaveCount(0);
   await page.locator('#menu-visible-member-recording').uncheck();

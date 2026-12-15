@@ -36,6 +36,8 @@
 - member-performance-day
 - member-schedule
 - member-recording
+- member-part-info
+- member-bowing
 - member-absence
 - member-sheet
 - member-sheet-viewer
@@ -144,6 +146,10 @@
 - 保存/削除ボタンは withButtonStatus で連打防止
 
 ## 7. 機能別 UI 仕様
+
+### パート情報・ボウイング
+
+練習情報のパート情報から開く。演奏会・曲・パートで絞り込み、画像とPDFを閲覧・保存できる。登録・差し替え・削除はAPIが返す編集可能なパートに限る。結果が確認できない操作は、同じ操作キーで状態確認と再送を行う。
 
 ### 7.0 共通表示
 

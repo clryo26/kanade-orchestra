@@ -418,6 +418,7 @@ function resetDeferredPortalDataFlags() {
 }
 
 function resetPortalDataForAccountChange() {
+    window.PortalBowings?.reset?.();
     // Replace account-specific arrays without mutating cached/shared data.
     // Keep common collections and login-screen part/organization settings.
     allPaymentsHeldAuthContext = null;
@@ -428,7 +429,7 @@ function resetPortalDataForAccountChange() {
     appState.essentialDataLoaded = false;
     appState.dataLoaded = false;
     appState.lastEssentialDataLoadedAt = 0;
-    ['memberPerfInfo', 'memberSchedInfo', 'memberAnnounceList', 'memberPaymentInfo'].forEach((id) => {
+    ['memberPerfInfo', 'memberSchedInfo', 'memberAnnounceList', 'memberPaymentInfo', 'memberBowingInfo'].forEach((id) => {
         const element = $(id);
         if (element) element.innerHTML = '';
     });

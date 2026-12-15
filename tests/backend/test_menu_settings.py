@@ -35,8 +35,10 @@ def repository(monkeypatch):
 
 def test_unregistered_defaults_and_protected_scope(repository):
     settings = service.visibility_settings()
-    assert len(settings) == 22
-    assert len(service.REQUIRED_MENU_KEYS) == 21
+    assert len(settings) == 23
+    assert len(service.REQUIRED_MENU_KEYS) == 22
+    assert "member-part-info" in service.REQUIRED_MENU_KEYS
+    assert settings["member-part-info"] is True
     assert all(settings.values())
     assert "notification-settings" in settings
     assert not {"system", "system-menu-management", "system-auth", "member-absence", "manual"} & settings.keys()
