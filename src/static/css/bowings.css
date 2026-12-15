@@ -1,0 +1,148 @@
+.bowing-tab :is(button, select, summary),
+.bowing-overlay button,
+.bowing-save button {
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
+}
+
+.bowing-tab :is(input, select) {
+    min-height: 44px;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 16px;
+}
+
+.bowing-tab,
+.bowing-overlay,
+.bowing-save {
+    overflow-wrap: anywhere;
+}
+
+.bowing-tab [hidden],
+.bowing-tab[hidden],
+.bowing-overlay[hidden],
+.bowing-save[hidden],
+.bowing-save [hidden] {
+    display: none;
+}
+
+.bowing-actions,
+.bowing-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: .5rem;
+}
+
+.bowing-field {
+    display: grid;
+    flex: 1 1 10rem;
+    min-width: 0;
+    gap: .25rem;
+}
+
+.bowing-list,
+.bowing-editor,
+.bowing-results,
+.bowing-tab .bowing-status:not(:empty) {
+    margin-block: .75rem;
+}
+
+.bowing-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+    gap: .75rem;
+    margin-block: .5rem;
+}
+
+.bowing-details,
+.bowing-file,
+.bowing-preview,
+.bowing-preview-button,
+.bowing-results {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.bowing-details summary {
+    align-content: center;
+}
+
+.bowing-heading {
+    margin-block: .75rem .25rem;
+}
+
+.bowing-file {
+    display: grid;
+    align-content: start;
+    gap: .5rem;
+}
+
+.bowing-preview-button {
+    display: grid;
+    width: 100%;
+    gap: .25rem;
+}
+
+.bowing-thumbnail {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    padding: .25rem;
+    overflow: auto;
+    border: 1px solid currentColor;
+    border-radius: .25rem;
+}
+
+.bowing-thumbnail img {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    object-fit: contain;
+}
+
+.bowing-results ul {
+    padding-inline-start: 1.5rem;
+}
+
+.bowing-results li {
+    margin-block: .5rem;
+}
+
+.bowing-overlay {
+    position: fixed;
+    z-index: 1200;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    padding: max(.5rem, env(safe-area-inset-top)) max(.5rem, env(safe-area-inset-right))
+        max(.5rem, env(safe-area-inset-bottom)) max(.5rem, env(safe-area-inset-left));
+    background: var(--bs-body-bg, white);
+    color: var(--bs-body-color, #212529);
+}
+
+.bowing-image-viewport {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+
+.bowing-image-viewport img {
+    display: block;
+    width: 100%;
+    max-width: none;
+    height: auto;
+}
+
+.bowing-save {
+    z-index: 1210;
+}
+
+.bowing-save .bowing-name {
+    flex-basis: 100%;
+    min-width: 0;
+}

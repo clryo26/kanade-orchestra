@@ -58,6 +58,7 @@ function portalMenuGroups(options = {}) {
                 { tab: 'member-schedule', label: '練習予定' },
                 { tab: 'member-practice-instruction', label: '練習指示' },
                 { tab: 'member-recording', label: '録音部屋' },
+                { tab: 'member-part-info', label: 'パート情報' },
             ],
         },
         {
@@ -176,6 +177,24 @@ function renderMenuGroups(container) {
     });
 
     updateCloudRunRevision();
+}
+
+const partInfoItems = [{ tab: 'member-bowing', label: 'ボウイング' }];
+
+function renderPartInfoView() {
+    const container = $('memberPartInfo');
+    if (!container) return;
+    const grid = document.createElement('div');
+    grid.className = 'portal-menu-grid';
+    partInfoItems.forEach(({ tab, label }) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'portal-menu-button';
+        button.textContent = label;
+        button.addEventListener('click', () => openPortalMenuTab(tab));
+        grid.appendChild(button);
+    });
+    container.replaceChildren(grid);
 }
 
 function openPortalMenuTab(tabName) {

@@ -295,6 +295,47 @@ describe('sheet viewer navigation regression', () => {
         expect(sandbox.showMemberTab).not.toHaveBeenCalled();
     });
 
+    test('shared viewer routes bowing downloads and restores the sheet and reference score controls', async () => {
+        const { sandbox, appState, elements } = makeViewerSandbox();
+        const download = vi.fn();
+        sandbox.window.PortalBowings = { download };
+        const save = sandbox.openSheetSave;
+        sandbox.openSheetSave = undefined;
+        sandbox.bindNavigation();
+        const dl = elements.get('sheetViewerDownload');
+        const verifyViewer = (title, hidden, returnTo, url) => {
+            expect(elements.get('sheetViewerTitle').textContent).toBe(title);
+            expect(elements.get('sheetViewerBackBtn').hidden).toBe(hidden);
+            expect(appState.sheetViewerReturn).toEqual(returnTo);
+            expect(sandbox.renderPdfViewer).toHaveBeenLastCalledWith(url);
+            dl.click();
+        };
+
+        const useBowingContext = () => {
+            appState.sheetViewerContext = { kind: 'bowing', bowingId: 13 };
+            appState.sheetViewerReturn = null;
+            elements.get('sheetViewerBackBtn').hidden = true;
+            elements.get('sheetViewerTitle').textContent = 'Bowing';
+        };
+        useBowingContext();
+        dl.click();
+        expect(download).toHaveBeenCalledWith(13, dl);
+        sandbox.openSheetSave = save;
+        const returnTo = { panel: 'adminPanel', tab: 'sheet-admin' };
+        sandbox.showSheetViewer(1, returnTo);
+        verifyViewer('Sheet A', false, returnTo, '/api/sheets/1/view');
+        expect(save.mock.lastCall[0]).toMatchObject({ kind: 'file', sheet: { id: 1 } });
+        await sandbox.showDesiredPieceReferenceScore(9);
+        verifyViewer('Score Piece', true, null, '/api/extra/desired_pieces/9/reference_score');
+        expect(save).toHaveBeenLastCalledWith({
+            kind: 'url', url: '/api/extra/desired_pieces/9/reference_score', name: 'Score Piece.pdf',
+        }, dl);
+        useBowingContext();
+        dl.click();
+        expect(download).toHaveBeenCalledTimes(2);
+        expect(save).toHaveBeenCalledTimes(2);
+    });
+
     test('viewer DL opens the common save dialog for the shown sheet or reference score', () => {
         const { sandbox, elements } = makeViewerSandbox();
         sandbox.bindNavigation();
