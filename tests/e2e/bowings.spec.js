@@ -84,6 +84,10 @@ async function expandPart(host, part = '1st Violin') {
   if (await partSummary.locator('..').getAttribute('open') === null) await partSummary.click();
 }
 
+function pdfRow(host, name) {
+  return host.locator('.list-group-item').filter({ hasText: name });
+}
+
 test('opens lazily, loads visible image thumbnails and restores the list after PDF history navigation', async ({ page }) => {
   const { requests, scripts } = await start(page);
   expect(requests).toEqual([]);
@@ -98,7 +102,7 @@ test('opens lazily, loads visible image thumbnails and restores the list after P
   await expect(host.getByRole('button', { name: /練習写真/ })).toHaveCount(0);
   await expandPart(host);
   const photo = host.getByRole('button', { name: /練習写真/ });
-  const pdfButton = host.getByRole('button', { name: /PDF.*弓順指定\.pdf/ });
+  const pdfButton = pdfRow(host, pdf.name).getByRole('button', { name: '表示', exact: true });
   await expect(pdfButton).toBeVisible();
   await expect(photo.locator('img')).toHaveAttribute('src', /^blob:/);
   expect(requests.map(({ path }) => path)).toEqual(['/api/bowings', '/api/bowings/71/thumbnail']);
@@ -126,7 +130,7 @@ test('opens lazily, loads visible image thumbnails and restores the list after P
   await page.goBack();
   await expect(host).toBeVisible();
   await page.goForward();
-  await expect(host.getByRole('button', { name: /PDF.*弓順指定\.pdf/ })).toBeVisible();
+  await expect(pdfButton).toBeVisible();
   await expect(page.locator('#memberSheetViewerTab')).toBeHidden();
   await page.getByRole('button', { name: 'パート情報に戻る' }).click();
   await expect(page.locator('#memberPartInfoTab')).toBeVisible();
@@ -147,16 +151,16 @@ test('registers, replaces and deletes via the UI with the current revision and c
   await form.getByRole('button', { name: '登録する' }).click();
   await expect(host.locator('li').filter({ hasText: 'new.pdf' })).toContainText('成功');
   await expandPart(host);
-  const original = host.locator('.bowing-file').filter({ hasText: '弓順指定.pdf' });
+  const original = pdfRow(host, pdf.name);
   const replacement = upload('replacement.pdf');
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    original.getByRole('button', { name: '差し替え' }).click(),
+    original.getByRole('button', { name: '差し替え', exact: true }).click(),
   ]);
   page.once('dialog', (dialog) => dialog.accept());
   await chooser.setFiles(replacement);
-  const updated = host.locator('.bowing-file').filter({ hasText: '差替分.pdf' });
-  const remove = updated.getByRole('button', { name: '削除' });
+  const updated = pdfRow(host, '差替分.pdf');
+  const remove = updated.getByRole('button', { name: '削除', exact: true });
   await expect(remove).toBeEnabled();
   page.once('dialog', async (dialog) => {
     expect(dialog.message()).toContain('差替分.pdf');
@@ -193,7 +197,7 @@ test('recovers from a failed list request and allows an extra to browse without 
   recoverList();
   await host.getByRole('button', { name: '再試行' }).click();
   await expandPart(host);
-  await expect(host.getByRole('button', { name: /PDF.*弓順指定\.pdf/ })).toBeVisible();
+  await expect(pdfRow(host, pdf.name).getByRole('button', { name: '表示', exact: true })).toBeVisible();
   await expect(host.getByRole('button', { name: /ボウイングを登録|差し替え|削除/ })).toHaveCount(0);
   await expect(host.getByRole('combobox', { name: 'パート', exact: true }).locator('option')).toHaveText(['すべて', '1st Violin', '2nd Violin', 'Cello', 'Viola']);
   expect(requests.every(({ method }) => method === 'GET')).toBe(true);
@@ -232,7 +236,7 @@ test('a confirmed desktop download keeps running after leaving the viewer', asyn
   await openPartInfo(page);
   const host = await openBowings(page);
   await expandPart(host);
-  await host.getByRole('button', { name: /PDF.*弓順指定\.pdf/ }).click();
+  await pdfRow(host, pdf.name).getByRole('button', { name: '表示', exact: true }).click();
   const requested = page.waitForRequest('**/api/bowings/72/file?download=1');
   page.once('dialog', (dialog) => dialog.accept());
   await page.locator('#sheetViewerDownload').click();
@@ -256,7 +260,7 @@ test('closing the share sheet allows choosing a save destination again without r
     window.portalSheetSave.canShareType = () => true;
     navigator.share = async () => { throw new DOMException('Share canceled', 'AbortError'); };
   });
-  await host.locator('.bowing-file').filter({ hasText: pdf.name }).getByRole('button', { name: 'DL', exact: true }).click();
+  await pdfRow(host, pdf.name).getByRole('button', { name: 'DL', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'ボウイングの保存' });
   const share = dialog.getByRole('button', { name: '保存先を選ぶ' });
   await share.click();
