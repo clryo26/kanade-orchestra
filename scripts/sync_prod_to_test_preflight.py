@@ -62,6 +62,7 @@ TARGET_DB_TABLES = (
     "drive_files",
     "recording_metadata",
     "sheet_library",
+    "bowings",
 )
 
 GCS_TARGET_PREFIXES = (

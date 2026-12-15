@@ -14,11 +14,15 @@ from fastapi.responses import FileResponse, StreamingResponse
 from ..core.auth_dependencies import get_recording_manager_device_auth
 from ..drive_storage import get_storage_bucket, storage_enabled
 from ..models.schemas import RecordingDeleteRequest
+from ..services import recording_upload_service
+from ..services.bowing_storage_paths import protected_name, protected_path
+from ..utils.datetime_utils import jst_today
 from ..services.blob_streaming_service import stream_storage_blob
 from ..services.file_service import format_duration, safe_segment, safe_upload_name
 from ..services.recording_asset_service import (
     forget_drive_file,
     local_recording_path,
+    protected_recording_path,
     recording_payload,
     remember_drive_file,
 )
@@ -52,6 +56,14 @@ class RecordingUploadCompleteRequest(BaseModel):
     size: int
     duration_seconds: float | None = None
 
+
+def _check_local_upload(file: UploadFile, date: str, piece: str) -> None:
+    # Even safe audio segments may resolve through an existing filesystem link.
+    destination = (recording_upload_service.CONVERTED_DIR / safe_segment(date, jst_today().isoformat())
+                   / safe_segment(piece, "uncategorized") / safe_upload_name(file.filename or "audio"))
+    if protected_path(recording_upload_service.UPLOAD_DIR, str(destination)):
+        raise HTTPException(400, detail="Invalid recording path")
+
 @router.post("/api/convert")
 async def convert_audio(
     file: UploadFile = File(...),
@@ -59,6 +71,7 @@ async def convert_audio(
     piece: str = Form(""),
     _recording_manager: dict[str, Any] = Depends(get_recording_manager_device_auth),
 ) -> dict[str, Any]:
+    _check_local_upload(file, date, piece)
     return convert_audio_upload(
         file,
         date,
@@ -160,7 +173,9 @@ def _zip_candidates(date: str, piece: str) -> list[dict[str, Any]]:
     return [
         item
         for item in recording_payload(load_json_data=load_json_data, format_duration=format_duration)["files"]
-        if (not date or str(item.get("date") or "") == date)
+        if not protected_name(str(item.get("object_name") or ""))
+        and not protected_recording_path(str(item.get("path") or ""))
+        and (not date or str(item.get("date") or "") == date)
         and (not piece or str(item.get("piece") or "") == piece)
     ]
 
@@ -243,6 +258,8 @@ async def delete_recording(
 ) -> dict[str, str]:
     if payload.source == "google_cloud_storage":
         object_name = payload.object_name.strip()
+        if protected_name(object_name):
+            raise HTTPException(404, detail="File not found")
         if not object_name:
             raise HTTPException(status_code=400, detail="object_name is required")
 
@@ -279,6 +296,7 @@ async def upload_to_drive(
     piece: str = Form(""),
     _recording_manager: dict[str, Any] = Depends(get_recording_manager_device_auth),
 ) -> dict[str, Any]:
+    _check_local_upload(file, date, piece)
     return upload_to_drive_only(
         file,
         date,
@@ -312,6 +330,8 @@ async def complete_recording_upload_route(
     payload: RecordingUploadCompleteRequest,
     _recording_manager: dict[str, Any] = Depends(get_recording_manager_device_auth),
 ) -> dict[str, Any]:
+    if protected_name(payload.object_name):
+        raise HTTPException(400, detail="Upload metadata does not match the recording path")
     return complete_recording_upload(
         payload.object_name,
         payload.filename,

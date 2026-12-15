@@ -26,7 +26,7 @@ def main():
     from src.backend import main as backend  # noqa: F401
     from src.backend.core.tenant_context import set_current_tenant_id
     from src.backend.repositories import sheet_repository as repo
-    from src.backend.services import sheet_cleanup_service
+    from src.backend.services import bowing_cleanup_service, sheet_cleanup_service
     if os.getenv("APP_ENV", "local") != args.environment or not 1 <= args.limit <= 1000:
         raise SystemExit("Environment or limit mismatch")
     set_current_tenant_id(args.organization)
@@ -44,6 +44,7 @@ def main():
         "files_to_delete": sum(1 for item in result["files"] if "delete" in item),
         "jobs": len(result["jobs"]),
         "records": result["records"],
+        "bowings": bowing_cleanup_service.run(limit=args.limit, execute=args.execute),
     }))
 
 

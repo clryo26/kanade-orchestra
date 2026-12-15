@@ -85,6 +85,7 @@ def test_preflight_generates_fixed_backup_path_and_policy_lists():
         "drive_files",
         "recording_metadata",
         "sheet_library",
+        "bowings",
     )
     assert result.excluded_db_tables == (
         "portal_data_generation",

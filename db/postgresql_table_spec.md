@@ -816,3 +816,15 @@
 - 確定参照は所有表への4列追加案ではなく、アセット表のactive行を用いる。`(organization_id, kind, owner_id) WHERE state='active'` の部分一意索引で一意にし、業務行URLと同一TXで変更する。配信/確定/回収はtenant/kind/ownerを照合する。
 
 通常行のシステム日時は行単位リポジトリで生成する。更新版はロック取得後のDB時刻と前回+1µsの大きい方を使い、異常な未来版は停止する。コレクション全体の無保護な置換は行わない。ID採番/シーケンスの実データ調整と5秒閾値の最終判断はS00の結果待ち。詳細は `../docs/JST_DATETIME_IMPLEMENTATION_PLAN.md` 第6・10・13章。
+
+## ボウイング指定ファイル（034）
+
+`bowings` の一覧項目は `performance_id`、`performance_title`、`piece`、`part`、`heading`（最大100文字）、`sort_order`（0以上）。同順では `id` の昇順とする。ファイル情報は `kind`、`name`、`mime_type`、`size_bytes`。保存先を表す `source`、`file_id`、`object_name`、`thumb_object_name` は非公開で、PDF の `thumb_object_name` は NULL。更新・削除は `revision` を照合する。
+
+| 表 | 主キー・制約 | 用途 |
+|---|---|---|
+| bowings | id（BIGINT、自動採番）、file_id（UUID、一意） | 組織、演奏会ID・題名、曲、パート、見出し、並び順、種類・ファイル名・MIME・バイト数、保存先、本体と一覧用の保存名、revision、作成・更新日時。演奏会削除時は参照をNULLにする |
+| bowing_objects | (source, object_name) | 組織と登録操作・試行、実体の状態、不要にした操作、次回回収時刻と失敗回数。画像は2行、PDFは1行 |
+| bowing_operations | (organization_id, actor_key, operation_id) | create / replace / delete の要求ハッシュ、試行、期限、状態と確定結果 |
+
+団員の Violin は 1st Violin と 2nd Violin、Viola・Cello・Contrabass は同名パートを編集できる。エキストラは閲覧専用。bowings の一覧索引は (organization_id, performance_id, piece, part, sort_order, id)。演奏会・曲・パートごとに複数行を許す。本番→テスト同期は bowings のみ。台帳と操作は環境ごとに保持する。

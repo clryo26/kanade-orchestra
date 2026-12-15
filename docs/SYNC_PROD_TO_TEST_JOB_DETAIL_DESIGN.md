@@ -81,6 +81,7 @@
 - drive_files
 - recording_metadata
 - sheet_library
+- bowings（業務行のみ。bowing_objects、bowing_operations は環境固有）
 
 ## 10. 同期対象 (GCS)
 実バケットの保存構造に合わせ、固定同期対象プレフィックスは以下とする。

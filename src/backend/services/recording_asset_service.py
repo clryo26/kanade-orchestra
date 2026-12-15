@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 from fastapi import HTTPException
 
+from .bowing_storage_paths import protected_name, protected_path
 from ..utils.datetime_utils import format_instant, utc_now
 from ..core.runtime_paths import CONVERTED_DIR, UPLOAD_DIR
 from ..drive_storage import get_storage_bucket, storage_enabled
@@ -188,9 +189,15 @@ def forget_drive_file(object_name: str, *, load_json_data: LoadJsonData, save_js
     _mutate_list("drive_files", mutate, load_json_data, save_json_data)
 
 
+def protected_recording_path(path: str) -> bool:
+    return protected_path(UPLOAD_DIR, path)
+
+
 def local_recording_path(path: str) -> Path:
     requested = (UPLOAD_DIR / path).resolve()
-    if not requested.is_file() or UPLOAD_DIR.resolve() not in requested.parents:
+    if protected_name(path) or protected_recording_path(str(requested)):
+        raise HTTPException(404, detail="File not found")
+    if UPLOAD_DIR.resolve() not in requested.parents or not requested.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     return requested
 
@@ -198,7 +205,7 @@ def local_recording_path(path: str) -> Path:
 def recording_file_bytes(item: dict[str, Any]) -> bytes | None:
     if item.get("source") == "google_cloud_storage":
         object_name = str(item.get("object_name") or "")
-        if object_name and storage_enabled():
+        if object_name and not protected_name(object_name) and storage_enabled():
             blob = get_storage_bucket().blob(object_name)
             if blob.exists():
                 return cast(bytes, blob.download_as_bytes())
@@ -226,7 +233,8 @@ def recording_payload(*, load_json_data: LoadJsonData, format_duration: FormatDu
         if object_name
     }
     local_paths = sorted(
-        [*CONVERTED_DIR.rglob("*.mp3"), *CONVERTED_DIR.rglob("*.m4a")],
+        (path for pattern in ("*.mp3", "*.m4a") for path in CONVERTED_DIR.rglob(pattern)
+         if not protected_recording_path(str(path))),
         key=lambda item: item.stat().st_mtime,
         reverse=True,
     )

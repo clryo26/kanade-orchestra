@@ -192,3 +192,10 @@ workflow自身は「TESTで実際に100%配信するrevisionのdigestとtemplate
 - [ ] 回収ジョブは `cleanup_portal_file_assets.py` のドライランを確認してから有効化する。prefix一括削除・確定前削除は実行しない。
 
 宣伝リセット用 `manage_production_maintenance.py` の解除ガードは今回のために緩めない。上記チェックはローカル合格だけでは完了にならない。
+
+## ボウイング指定ファイル
+
+- [ ] 本番とテストの両方で 034_bowing_files.sql の適用を確認してから、本番→テスト同期を実行する。
+- [ ] パート管理の Violin・Viola・Cello・Contrabass の名称を変更する場合は、ボウイング編集権限の対応表も更新する。
+- [ ] 本番→テスト同期の実行中は、テスト環境で cleanup_sheet_storage.py を実行しない。
+- [ ] 回収スクリプトの bowings.pending が 0 であることを確認する。残っていれば、再試行時刻以降に同じ環境・組織を指定して --execute で再実行する。

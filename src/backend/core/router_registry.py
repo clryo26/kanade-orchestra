@@ -29,6 +29,7 @@ def register_routes(app: FastAPI) -> FastAPI:
     access_logs_router = _import_router("..routers.access_logs", "routers.access_logs")
     notifications_router = _import_router("..routers.notifications", "routers.notifications")
     bootstrap_router = _import_router("..routers.bootstrap", "routers.bootstrap")
+    bowings_router = _import_router("..routers.bowings", "routers.bowings")
     albums_router = _import_router("..routers.albums", "routers.albums")
     announcements_router = _import_router("..routers.announcements", "routers.announcements")
     events_router = _import_router("..routers.events", "routers.events")
@@ -55,6 +56,7 @@ def register_routes(app: FastAPI) -> FastAPI:
         recordings_router,
         scores_router,
         albums_router,
+        bowings_router,
         system_router,
         access_logs_router,
         maintenance_router,

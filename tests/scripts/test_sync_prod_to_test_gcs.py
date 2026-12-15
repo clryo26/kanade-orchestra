@@ -99,6 +99,7 @@ def test_dry_run_selects_only_approved_objects_and_does_not_write():
         "prod-bucket",
         {
             "sheets/score.pdf": "score",
+            "sheets/bowings/v1/org/file.webp": "image",
             "albums/photo.jpg": "photo",
             "2026-07-22/song/take.mp3": "recording",
             "2026-02-30/song/invalid.mp3": "invalid-date",
@@ -108,16 +109,17 @@ def test_dry_run_selects_only_approved_objects_and_does_not_write():
             "backups/old/file": "backup",
         },
     )
-    test = FakeBucket("test-bucket", {"sheets/old.pdf": "old"})
+    test = FakeBucket("test-bucket", {"sheets/old.pdf": "old", "sheets/bowings/v1/org/obsolete.webp": "old"})
     result = synchronize(config(), client=FakeClient(prod, test))
 
     assert result["mode"] == "dry-run"
     assert result["copy"] == [
         "2026-07-22/song/take.mp3",
         "albums/photo.jpg",
+        "sheets/bowings/v1/org/file.webp",
         "sheets/score.pdf",
     ]
-    assert result["delete"] == ["sheets/old.pdf"]
+    assert result["delete"] == ["sheets/bowings/v1/org/obsolete.webp", "sheets/old.pdf"]
     assert result["writes_permitted"] is False
     assert prod.events == []
     assert test.events == []
@@ -140,12 +142,16 @@ def test_build_sync_plan_skips_matching_content():
 
 
 def test_execute_copies_changed_and_new_objects_then_deletes_extras():
+    body = "sheets/bowings/v1/org/6f7b1afa-5b48-4905-b2f9-58dafbe57eee"
+    obsolete = "sheets/bowings/v1/org/f11f8ef5-77cd-43da-b6e1-3ef3c4eb5674.webp"
     prod = FakeBucket(
         "prod-bucket",
         {
             "sheets/same.pdf": "same",
             "sheets/changed.pdf": "new",
             "2026-07-22/song/take.mp3": "recording",
+            body + ".webp": "bowing",
+            body + "_thumb.webp": "thumbnail",
         },
     )
     test = FakeBucket(
@@ -154,21 +160,29 @@ def test_execute_copies_changed_and_new_objects_then_deletes_extras():
             "sheets/same.pdf": "same",
             "sheets/changed.pdf": "old",
             "albums/extra.jpg": "extra",
+            obsolete: "old bowing",
         },
     )
     result = synchronize(config(), execute=True, client=FakeClient(prod, test))
 
     assert result == {
         "mode": "execute",
-        "copied_count": 2,
-        "deleted_count": 1,
+        "copied_count": 4,
+        "deleted_count": 2,
         "unchanged_count": 1,
-        "source_object_count": 3,
-        "target_object_count": 3,
+        "source_object_count": 5,
+        "target_object_count": 5,
     }
     assert set(test.objects) == set(prod.objects)
-    assert [event[0] for event in prod.events] == ["copy", "copy"]
-    assert [event[0] for event in test.events] == ["delete"]
+    assert [event[:2] for event in prod.events] == [
+        ("copy", "2026-07-22/song/take.mp3"),
+        ("copy", body + ".webp"),
+        ("copy", body + "_thumb.webp"),
+        ("copy", "sheets/changed.pdf"),
+    ]
+    assert [event[:2] for event in test.events] == [("delete", "albums/extra.jpg"), ("delete", obsolete)]
+    assert test.objects[body + ".webp"].value == "bowing"
+    assert test.objects[body + "_thumb.webp"].value == "thumbnail"
 
 
 def test_execute_rejects_missing_generation_before_writes():
