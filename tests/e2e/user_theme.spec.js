@@ -1334,14 +1334,26 @@ for (const width of [1440, 390]) {
     await openCoverageMenu(page, '録音部屋', width);
     const recordings = page.locator('#memberRecordingTab');
     const filter = recordings.locator('#memberRecordingQueryFilter');
-    const downloads = recordings.locator('.recording-date-group .recording-bulk-download-btn');
-    await expect(downloads.first()).toBeVisible();
+    const dateGroup = recordings.locator('.recording-date-group').first();
+    const dateDownload = dateGroup.locator(':scope > summary .recording-bulk-download-btn');
+    await expect(dateDownload).toBeVisible();
     await filter.fill('fixture-no-matching-recording');
-    await expect(downloads).toHaveCount(0);
+    await expect(recordings.locator('.recording-date-group')).toHaveCount(0);
     await recordings.locator('#memberRecordingFilterClearBtn').click();
     await expect(filter).toHaveValue('');
-    await expect(downloads.first()).toBeVisible();
-    const play = recordings.locator('.play-recording-btn').first();
+    await expect(dateDownload).toBeVisible();
+    await expect(dateGroup).toHaveJSProperty('open', true);
+    const pieceGroup = dateGroup.locator('.recording-piece-group').first();
+    const pieceHeading = pieceGroup.locator('summary .sheet-library-heading');
+    const play = pieceGroup.locator('.play-recording-btn').first();
+    // Clearing the filter rebuilds the list with each piece collapsed.
+    await expect(pieceGroup).toHaveJSProperty('open', false);
+    await expect(play).toHaveCount(1);
+    await expect(play).toBeHidden();
+    await expect(pieceHeading).toHaveText(BOOTSTRAP_DATA.recordings.files[0].piece);
+    await pieceHeading.click();
+    await expect(pieceGroup).toHaveJSProperty('open', true);
+    await expect(play).toBeVisible();
     await play.click();
     await expect(play).toHaveText('一時停止');
     await expect(play).toHaveCSS('border-top-color', 'rgb(240, 135, 36)');
@@ -1351,14 +1363,16 @@ for (const width of [1440, 390]) {
     expect(new URL(source, 'https://portal.test').pathname)
       .toBe(new URL(BOOTSTRAP_DATA.recordings.files[0].play_url, 'https://portal.test').pathname);
     await applyCoverageTheme(page, 'normal');
+    await expect(pieceGroup).toHaveJSProperty('open', true);
+    await expect(play).toHaveText('一時停止');
     await expect(audio).toHaveAttribute('src', source);
     await expect(audio).toHaveJSProperty('paused', false);
     await play.click();
     await expect(play).toHaveText('再生');
     await expect(audio).toHaveJSProperty('paused', true);
-    await downloads.first().click();
     const dialog = page.locator('.sheet-save-dialog');
     try {
+      await dateDownload.click();
       await expect(dialog).toBeVisible();
       await expect(dialog.locator('#sheetSaveStatus')).toHaveText('準備しています...');
       await compareThemeRoundTrip(page, dialog, testInfo, 'recording-save-dialog');
