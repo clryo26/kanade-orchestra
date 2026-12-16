@@ -637,6 +637,9 @@ for (const width of [1440, 390]) {
     await expect(tuner).toHaveCSS('background-color', 'rgb(26, 18, 21)');
     await expect(tuner.locator('[data-tuner-canvas]')).toHaveCSS('background-color', 'rgb(6, 4, 5)');
     await expect(tuner.locator('[data-tuner-chip-mic]')).toContainText('使用中');
+    await expect(tuner.locator('[data-tuner-note]')).toHaveText('A4', { timeout: 15000 });
+    await expect.poll(async () => Number.parseFloat(await tuner.locator('[data-tuner-frequency]').textContent()))
+      .toBeCloseTo(440, 0);
     await expect.poll(async () => (await probe(page)).gum).toBe(2);
     await root.getByRole('button', { name: 'チューナーを閉じる', exact: true }).click();
     await expect(tuner).toHaveCount(0);

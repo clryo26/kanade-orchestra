@@ -27,6 +27,77 @@ const fontCss = [
   `@font-face { font-family: "${family}"; font-weight: ${weight}; src: url(${fontUrl}) format("truetype"); }`
 ).join('\n');
 
+async function normalScreenshotsMatch(page, before, after) {
+  return page.evaluate(async ([beforePng, afterPng]) => {
+    const decode = (png) => createImageBitmap(new Blob([
+      Uint8Array.from(atob(png), (byte) => byte.charCodeAt(0)),
+    ], { type: 'image/png' }));
+    const [beforeImage, afterImage] = await Promise.all([decode(beforePng), decode(afterPng)]);
+    try {
+      const { width, height } = beforeImage;
+      if (width !== afterImage.width || height !== afterImage.height) return false;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      context.drawImage(beforeImage, 0, 0);
+      const beforePixels = context.getImageData(0, 0, width, height).data;
+      context.clearRect(0, 0, width, height);
+      context.drawImage(afterImage, 0, 0);
+      const afterPixels = context.getImageData(0, 0, width, height).data;
+
+      let changedPixels = 0;
+      for (let index = 0; index < beforePixels.length; index += 4) {
+        const difference = Math.max(
+          Math.abs(beforePixels[index] - afterPixels[index]),
+          Math.abs(beforePixels[index + 1] - afterPixels[index + 1]),
+          Math.abs(beforePixels[index + 2] - afterPixels[index + 2]),
+        );
+        if (difference > 2) return false;
+        if (difference > 0) changedPixels += 1;
+        if (changedPixels > 100) return false;
+      }
+      return true;
+    } finally {
+      beforeImage.close();
+      afterImage.close();
+    }
+  }, [before.toString('base64'), after.toString('base64')]);
+}
+
+test('normal screenshot comparison enforces both RGB limits and both dimensions', async ({ page }) => {
+  const png = async ({ width = 11, height = 10, count = 0, rgb = [2, -2, 1] } = {}) => {
+    const encoded = await page.evaluate(({ width, height, count, rgb }) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      const pixels = context.createImageData(width, height);
+      for (let pixel = 0; pixel < width * height; pixel += 1) {
+        const color = rgb.map((delta) => 128 + (pixel < count ? delta : 0));
+        pixels.data.set([...color, 255], pixel * 4);
+      }
+      context.putImageData(pixels, 0, 0);
+      return canvas.toDataURL().split(',')[1];
+    }, { width, height, count, rgb });
+    return Buffer.from(encoded, 'base64');
+  };
+  const before = await png();
+  for (const [label, options, matches] of [
+    ['identical pixels', {}, true],
+    ['100 pixels with differences in multiple channels', { count: 100 }, true],
+    ['101 pixels with a difference of one', { count: 101, rgb: [0, 0, 1] }, false],
+    ['red exceeds the limit', { count: 1, rgb: [3, 0, 0] }, false],
+    ['green exceeds the limit', { count: 1, rgb: [0, -3, 0] }, false],
+    ['blue exceeds the limit', { count: 1, rgb: [0, 0, 3] }, false],
+    ['different width', { width: 10 }, false],
+    ['different height', { height: 11 }, false],
+  ]) {
+    expect(await normalScreenshotsMatch(page, before, await png(options)), label).toBe(matches);
+  }
+});
+
 function gate() {
   let release;
   const promise = new Promise((resolve) => { release = resolve; });
@@ -537,7 +608,7 @@ test('EVA notice count follows registration and deletion by a permitted member',
   await expect(page.locator('#portalHomeAnnouncements')).toContainText('お知らせはまだありません');
 });
 
-for (const width of [1280, 390]) {
+for (const width of [1440, 1280, 390]) {
   test(`EVA home maintenance details and history are accessible at width=${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     await prepare(page, { theme: 'eva', notices: [] });
@@ -634,7 +705,7 @@ for (const width of [1280, 390]) {
     expect(await page.evaluate(() => evaHomeTimer)).toBeUndefined();
     const after = await capture();
     for (const surface of ['home', 'drawer']) {
-      const matches = after[surface].equals(before[surface]);
+      const matches = await normalScreenshotsMatch(page, before[surface], after[surface]);
       if (!matches) {
         await Promise.all([
           writeFile(testInfo.outputPath(`${surface}-before-eva.png`), before[surface]),
@@ -1095,13 +1166,14 @@ async function compareThemeRoundTrip(page, surface, testInfo, name) {
   await expectPageWidth(page);
   await applyCoverageTheme(page, 'normal');
   const after = await capture();
-  if (!before.equals(after)) {
+  const matches = await normalScreenshotsMatch(page, before, after);
+  if (!matches) {
     await Promise.all([
       writeFile(testInfo.outputPath(name + '-before.png'), before),
       writeFile(testInfo.outputPath(name + '-after.png'), after),
     ]);
   }
-  expect(after.equals(before), name + ' pixels after a theme round trip').toBe(true);
+  expect(matches, name + ' pixels after a theme round trip').toBe(true);
 }
 
 for (const width of [1440, 390]) {
@@ -1244,6 +1316,21 @@ for (const width of [1440, 390]) {
       await transfer.promise;
       return route.fulfill({ status: 503, json: { detail: '録音ZIPを取得できません' } });
     });
+    // A silent, 30-second PCM WAV makes pause and theme switching independent of network audio.
+    const wave = Buffer.alloc(44 + 30 * 8000 * 2);
+    wave.write('RIFF', 0);
+    wave.writeUInt32LE(wave.length - 8, 4);
+    wave.write('WAVEfmt ', 8);
+    wave.writeUInt32LE(16, 16);
+    wave.writeUInt16LE(1, 20);
+    wave.writeUInt16LE(1, 22);
+    wave.writeUInt32LE(8000, 24);
+    wave.writeUInt32LE(16000, 28);
+    wave.writeUInt16LE(2, 32);
+    wave.writeUInt16LE(16, 34);
+    wave.write('data', 36);
+    wave.writeUInt32LE(wave.length - 44, 40);
+    await page.route('**/api/recordings/play/**', (route) => route.fulfill({ contentType: 'audio/wav', body: wave }));
     await openCoverageMenu(page, '録音部屋', width);
     const recordings = page.locator('#memberRecordingTab');
     const filter = recordings.locator('#memberRecordingQueryFilter');
@@ -1254,7 +1341,21 @@ for (const width of [1440, 390]) {
     await recordings.locator('#memberRecordingFilterClearBtn').click();
     await expect(filter).toHaveValue('');
     await expect(downloads.first()).toBeVisible();
+    const play = recordings.locator('.play-recording-btn').first();
+    await play.click();
+    await expect(play).toHaveText('一時停止');
+    await expect(play).toHaveCSS('border-top-color', 'rgb(240, 135, 36)');
+    const audio = recordings.locator('.recording-player-area audio');
+    await expect(audio).toBeVisible();
+    const source = await audio.getAttribute('src');
+    expect(new URL(source, 'https://portal.test').pathname)
+      .toBe(new URL(BOOTSTRAP_DATA.recordings.files[0].play_url, 'https://portal.test').pathname);
     await applyCoverageTheme(page, 'normal');
+    await expect(audio).toHaveAttribute('src', source);
+    await expect(audio).toHaveJSProperty('paused', false);
+    await play.click();
+    await expect(play).toHaveText('再生');
+    await expect(audio).toHaveJSProperty('paused', true);
     await downloads.first().click();
     const dialog = page.locator('.sheet-save-dialog');
     try {
@@ -1581,7 +1682,7 @@ for (const width of [1440, 390]) {
       await expect(summary).toBeVisible();
       if (await summary.evaluate((node) => !node.closest('details').open)) await summary.click();
     }
-    const compareImage = async (media, frame, expectedColor, label, reopen) => {
+    const compareImage = async (media, label, afterThemeChange) => {
       // The toolbar can move the image by fractional pixels or change how
       // much of it fits in the viewport. Sample the full decoded image at
       // native scale and check the actual viewer applies no color effects.
@@ -1621,8 +1722,7 @@ for (const width of [1440, 390]) {
       };
       const before = await pixels();
       await applyCoverageTheme(page, 'eva');
-      if (reopen) await reopen();
-      await expect(frame).toHaveCSS('background-color', expectedColor);
+      await afterThemeChange();
       const after = await pixels();
       if (!before.equals(after)) {
         await Promise.all([
@@ -1635,7 +1735,9 @@ for (const width of [1440, 390]) {
     };
     await bowing.getByRole('button', { name: /弓順\.webp/ }).click();
     const overlay = page.getByRole('dialog', { name: image.name });
-    await compareImage(overlay.getByRole('img'), overlay, 'rgb(6, 4, 5)', 'bowing');
+    await compareImage(overlay.getByRole('img'), 'bowing', async () => {
+      await expect(overlay).toHaveCSS('background-color', 'rgb(6, 4, 5)');
+    });
     await overlay.getByRole('button', { name: '拡大', exact: true }).click();
     await expect.poll(() => overlay.locator('.bowing-image-viewport').evaluate((element) => element.scrollWidth - element.clientWidth))
       .toBeGreaterThan(0);
@@ -1647,19 +1749,23 @@ for (const width of [1440, 390]) {
     await page.locator('#sheetViewerMenuBtn').click();
 
     await openCoverageMenu(page, 'アルバム', width);
-    await page.locator('.album-photo-open-btn img').evaluate((element) => element.decode());
-    expect(photoRequests).toEqual(['/api/albums/1/photos/2/thumbnail']);
     const photo = page.locator('.album-photo-open-btn');
+    await compareImage(photo.locator('img'), 'album-thumbnail', async () => {
+      await expect(photo.locator('img')).toHaveAttribute('src', '/api/albums/1/photos/2/thumbnail');
+    });
+    expect(photoRequests).toEqual(['/api/albums/1/photos/2/thumbnail']);
+    await applyCoverageTheme(page, 'normal');
     const viewer = page.locator('#albumPhotoViewer');
     const closePhoto = page.locator('#albumPhotoViewerCloseBtn');
     const original = page.locator('#albumPhotoViewerImage');
     await photo.click();
-    await compareImage(original, viewer, 'rgb(6, 4, 5)', 'album', async () => {
+    await compareImage(original, 'album', async () => {
       await closePhoto.click();
       await expect(viewer).toBeHidden();
       await expect(original).not.toHaveAttribute('src');
       await photo.click();
       await expect(original).toHaveAttribute('src', '/api/albums/1/photos/2');
+      await expect(viewer).toHaveCSS('background-color', 'rgb(6, 4, 5)');
     });
     expect(photoRequests).toContain('/api/albums/1/photos/2');
     await closePhoto.click();

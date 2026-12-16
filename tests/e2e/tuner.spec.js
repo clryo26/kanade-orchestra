@@ -1781,8 +1781,10 @@ for (const width of [1440, 390]) {
       await expect(root).toHaveCSS('background-color', 'rgb(26, 18, 21)');
       await expect(root.locator('[data-tuner-canvas]')).toHaveCSS('background-color', 'rgb(6, 4, 5)');
       await expect(root.locator('[data-tuner-canvas]')).toHaveCSS('border-top-color', high ? 'rgb(207, 187, 174)' : 'rgb(99, 69, 51)');
-      await expect(root.locator('.tuner-meter-labels')).toBeVisible();
-      await expect(root.locator('.tuner-meter-labels')).toHaveCSS('color', high ? 'rgb(244, 232, 220)' : 'rgb(207, 187, 174)');
+      const scale = root.locator('.tuner-meter-labels');
+      await expect(scale).toBeVisible();
+      await expect(scale.locator('span')).toHaveText(['−50 低い', '0', '高い +50']);
+      await expect(scale).toHaveCSS('color', high ? 'rgb(244, 232, 220)' : 'rgb(207, 187, 174)');
       const references = root.locator('.tuner-meter-references');
       await expect(references.getByText(/純正長3度/)).toBeVisible();
       await expect(references.getByText(/純正短3度/)).toBeVisible();
@@ -1797,7 +1799,10 @@ for (const width of [1440, 390]) {
       await expect(legend.nth(2)).toHaveCSS('color', high ? 'rgb(244, 232, 220)' : 'rgb(207, 187, 174)');
       await expect(root.locator('[data-tuner-judgment]')).toContainText('低い');
       await expect(root.locator('[data-tuner-judgment]')).toHaveCSS('color', 'rgb(240, 135, 36)');
-      await expect(root.locator('[data-tuner-needle]')).toHaveCSS('background-color', 'rgb(240, 135, 36)');
+      const needle = root.locator('[data-tuner-needle]');
+      await expect(needle).toBeVisible();
+      await expect(needle).toHaveCSS('background-color', 'rgb(240, 135, 36)');
+      await expect.poll(() => needle.evaluate((element) => parseFloat(element.style.left))).toBeLessThan(50);
       await expect(root.locator('[data-tuner-range="full"]')).toHaveCSS('border-top-width', high ? '3px' : '2px');
       await expect(root.locator('[data-tuner-needle]')).toHaveCSS('width', high ? '8px' : '6px');
       const graphColors = await root.locator('[data-tuner-canvas]').evaluate((canvas) => {
@@ -1825,6 +1830,8 @@ for (const width of [1440, 390]) {
     await expect(root.locator('[data-tuner-judgment]')).toContainText('高い');
     await expect(root.locator('[data-tuner-judgment]')).toHaveCSS('color', 'rgb(255, 143, 139)');
     await expect(root.locator('[data-tuner-needle]')).toHaveCSS('background-color', 'rgb(255, 143, 139)');
+    await expect.poll(() => root.locator('[data-tuner-needle]').evaluate((element) => parseFloat(element.style.left)))
+      .toBeGreaterThan(50);
     for (const name of ['測定', '音源', '解析', '練習', '診断', '履歴・楽器・設定']) {
       await showTunerTab(page, name);
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))
@@ -1875,6 +1882,7 @@ for (const width of [1440, 390]) {
     await expect(root.locator('[data-tuner-judgment]')).toHaveText('音を待っています');
     await expect(root.locator('[data-tuner-judgment]')).toHaveCSS('color', 'rgb(244, 232, 220)');
     await expect(root.locator('[data-tuner-needle]')).toHaveCSS('background-color', 'rgb(244, 232, 220)');
+    await expect(root.locator('[data-tuner-needle]')).toBeHidden();
     const status = root.locator('[data-tuner-status]');
     await expect(status).toBeVisible();
     await expect(status).toContainText('測定を一時停止しています');
