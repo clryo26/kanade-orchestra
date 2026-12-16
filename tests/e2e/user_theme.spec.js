@@ -1235,10 +1235,23 @@ for (const width of [1440, 390]) {
     test('EVA ' + menu + ' controls at ' + width + 'px', async ({ page }, testInfo) => {
       test.setTimeout(90000);
       await page.setViewportSize({ width, height: 850 });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
       await page.clock.setFixedTime(new Date(fixedToday));
       await prepare(page, { permission });
+      // Keep the form controls and their pseudo-elements at their final
+      // colors for both screenshots, including across the theme switches.
+      await page.addStyleTag({ content: `
+        ${panel} :is(.form-control, .form-select, .form-check-input),
+        ${panel} .form-control::file-selector-button { transition: none !important; }
+      ` });
       if (permission === 'システム管理者') {
         const columns = Array.from({ length: 9 }, (_, index) => 'measurement_' + (index + 1));
+        await page.route('**/api/system/environment/status', (route) => route.fulfill({ json: {
+          current_environment: 'TEST',
+        } }));
+        for (const kind of ['release', 'sync']) {
+          await page.route('**/api/system/' + kind + '/history', (route) => route.fulfill({ json: { items: [] } }));
+        }
         await page.route('**/api/system/database/tables', (route) => route.fulfill({ json: { tables: ['fixture_measurements'] } }));
         await page.route('**/api/system/database/records?*', (route) => route.fulfill({ json: {
           total: 1, columns, rows: [Object.fromEntries(columns.map((column) => [column, -12345.678]))],
@@ -1255,12 +1268,24 @@ for (const width of [1440, 390]) {
       await openCoverageMenu(page, menu, width);
       const section = page.locator(panel);
       await expect(section).toBeVisible();
+      if (permission === '管理者') {
+        await expect(section.locator('#perfListItems')).toContainText(BOOTSTRAP_DATA.performances[0].title);
+      }
       const activeCard = section.locator(':scope > .tab-content:visible .card').first();
       await compareThemeRoundTrip(page, activeCard, testInfo, 'management');
       await applyCoverageTheme(page, 'eva');
+      if (permission === '管理者') {
+        const concert = BOOTSTRAP_DATA.performances[0];
+        await section.locator('#perfListItems').getByText(concert.title, { exact: true }).click();
+        await expect(section.locator('#perfTitle')).toHaveValue(concert.title);
+        await expect(section.locator('#perfDate')).toHaveValue(concert.date);
+        await section.locator('#editPerfBtn').click();
+        await expect(section.locator('#perfTitle')).toHaveValue('');
+      }
       const tabs = section.locator(':scope > .toolbar button[data-tab]:visible');
+      if (permission === 'システム管理者') await expect(section.locator('#systemEnvironmentMenuBtn')).toBeVisible();
       const keys = await tabs.evaluateAll((buttons) => buttons.map((button) => button.dataset.tab));
-      for (const key of keys) {
+      const checkTab = async (key) => {
         const tab = tabs.and(section.locator('[data-tab="' + key + '"]'));
         await tab.click();
         await expect(tab).toHaveClass(/\bactive\b/);
@@ -1268,6 +1293,18 @@ for (const width of [1440, 390]) {
         await expect(tab).toHaveCSS('background-color', 'rgb(240, 135, 36)');
         await expect(tab).toHaveCSS('color', 'rgb(6, 4, 5)');
         await expectPageWidth(page);
+      };
+      // Inspect the database cells on their first render, after checking readiness.
+      for (const key of keys.filter((key) => key !== 'system-database')) {
+        await checkTab(key);
+        if (key === 'system-environment') {
+          const environment = section.locator('#environmentCurrentEnvironment');
+          await expect(environment).toBeVisible();
+          await expect(environment).toHaveValue('TEST');
+          await expect(environment).toHaveAttribute('readonly', '');
+          await expect(environment).toHaveCSS('background-color', 'rgb(48, 32, 25)');
+          await expect(environment).toHaveCSS('color', 'rgb(207, 187, 174)');
+        }
       }
       const tabKey = panel === '#adminPanel' ? 'performance-day-admin' : 'system-readiness';
       await section.locator('[data-tab="' + tabKey + '"]').click();
@@ -1280,18 +1317,27 @@ for (const width of [1440, 390]) {
           await expect(badge).toHaveCSS('background-color', 'rgb(6, 4, 5)');
           expect(await badge.evaluate((node) => getComputedStyle(node).getPropertyValue('--eva-status').trim())).toBe(color);
         }
-        await section.getByRole('button', { name: 'データベース', exact: true }).click();
+        await expect(section.getByRole('button', { name: 'データベース', exact: true })).toBeVisible();
+        await checkTab('system-database');
         const table = section.locator('#databaseRecordsTable');
         const cells = table.locator('tbody td');
+        await expect(section.locator('#databaseStatus')).toContainText('fixture_measurements: 1-1 / 1');
         await expect(cells).toHaveText(Array(9).fill('-12345.678'));
         await expect(cells.first()).toHaveCSS('color', 'rgb(244, 232, 220)');
         await expect(cells.first()).toHaveCSS('background-color', 'rgb(6, 4, 5)');
         // This table is read-only. Exercise the shared selected-row style on
         // the rendered cells without giving the database view a new action.
-        const row = table.locator('tbody tr');
-        await row.evaluate((element) => element.setAttribute('aria-selected', 'true'));
-        await expect(cells.first()).toHaveCSS('box-shadow', /rgb\(48, 32, 25\)/);
-        await row.evaluate((element) => element.removeAttribute('aria-selected'));
+        const rowStyles = await table.locator('tbody tr').evaluate((row) => {
+          const readShadow = () => getComputedStyle(row.cells[0]).boxShadow;
+          const normal = readShadow();
+          row.setAttribute('aria-selected', 'true');
+          const selected = readShadow();
+          row.removeAttribute('aria-selected');
+          return { normal, selected, restored: readShadow() };
+        });
+        expect(rowStyles.selected).toContain('rgb(48, 32, 25)');
+        expect(rowStyles.normal).not.toContain('rgb(48, 32, 25)');
+        expect(rowStyles.restored).toBe(rowStyles.normal);
         const select = section.locator('#databaseTableSelect');
         await expect(select).toHaveValue('fixture_measurements');
         await expect(select).toHaveCSS('background-image', /%23f4e8dc/);
