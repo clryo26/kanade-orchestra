@@ -48,11 +48,15 @@ test('bulk save changes only shared main menus and persists for another user', a
   const order = await switches.evaluateAll((inputs) => inputs.map((input) => input.dataset.menuKey));
   expect(order).toEqual(declaredKeys);
   expect(order[order.indexOf('notification-settings') + 1]).toBe('theme-settings');
+  await expect(page.getByRole('switch', { name: '通知設定', exact: true })).toHaveAttribute('data-menu-key', 'notification-settings');
+  await expect(page.getByRole('switch', { name: '画面テーマ', exact: true })).toHaveAttribute('data-menu-key', 'theme-settings');
   await expect(page.locator('#menu-visible-system')).toHaveCount(0);
   await page.locator('#menu-visible-member-recording').uncheck();
   await page.locator('#menu-visible-notification-settings').uncheck();
   await page.locator('#menu-visible-theme-settings').uncheck();
   expect(state.visibility['member-recording']).toBe(true);
+  expect(state.visibility['notification-settings']).toBe(true);
+  expect(state.visibility['theme-settings']).toBe(true);
   await page.screenshot({ path: '.tmp/menu-management-screen.png', fullPage: true });
   await page.click('#systemMenuManagementSaveBtn');
   await expect(page.locator('#systemMenuManagementStatus')).toHaveText('保存しました。');

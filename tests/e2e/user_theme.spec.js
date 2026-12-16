@@ -59,10 +59,13 @@ async function prepare(page, opts = {}) {
     expect(route.request().headers()['x-device-id']).toBe(new URL(route.request().url()).pathname.split('/').at(-1));
     return route.fulfill({ json: { authenticated: true, device: device() } });
   });
-  await page.route('**/api/bootstrap-lite', (route) => {
+  await page.route('**/api/bootstrap-lite', async (route) => {
     const validator = route.request().headers()['if-none-match'];
     state.bootstraps.push(validator);
-    if (validator === '"bootstrap-fixture"') return route.fulfill({ status: 304 });
+    if (validator === '"bootstrap-fixture"') {
+      await opts.revalidationGate?.promise;
+      return route.fulfill({ status: 304 });
+    }
     return route.fulfill({ json: { ...BOOTSTRAP_DATA, menu_visibility: opts.menuVisibility }, headers: { ETag: '"bootstrap-fixture"' } });
   });
   await page.route('**/api/auth/theme', (route) => {
@@ -129,6 +132,8 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
     await login(page);
     await expect(memberPanel(page)).toBeVisible();
     for (const container of ['portalHomeMenu', 'portalDrawerMenu']) {
+      await expect(page.locator(`#${container} [data-home-tab="notification-settings"]`)).toHaveCount(1);
+      await expect(page.locator(`#${container} [data-home-tab="theme-settings"]`)).toHaveCount(1);
       const tabs = await page.locator(`#${container} [data-home-tab]`).evaluateAll((items) =>
         items.map((item) => item.dataset.homeTab));
       expect(tabs).toContain('notification-settings');
@@ -148,9 +153,10 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
 }
 
 for (const revisit of [false, true]) {
-  test(`normal and EVA use the same startup APIs with revisit=${revisit}`, async ({ browser }) => {
+  test(`normal and EVA preserve startup APIs with revisit=${revisit}`, async ({ browser }) => {
     const requests = {};
-    for (const theme of ['normal', 'eva']) {
+    // An omitted theme reproduces the authentication payload before theme support.
+    for (const [label, theme] of [['legacy', undefined], ['normal', 'normal'], ['eva', 'eva']]) {
       const context = await browser.newContext();
       try {
         const page = await context.newPage();
@@ -166,12 +172,13 @@ for (const revisit of [false, true]) {
         expect(state.auth).toEqual([revisit ? 'check' : 'login']);
         expect(state.bootstraps).toHaveLength(1);
         expect(state.saves).toEqual([]);
-        requests[theme] = state.apiRequests.slice().sort();
+        requests[label] = state.apiRequests.slice().sort();
       } finally {
         await context.close();
       }
     }
-    expect(requests.eva).toEqual(requests.normal);
+    expect(requests.normal).toEqual(requests.legacy);
+    expect(requests.eva).toEqual(requests.legacy);
   });
 }
 
@@ -300,6 +307,11 @@ test('EVA publishes only after its CSS and fonts are ready', async ({ page }) =>
   await page.locator('#portalThemeSave').click();
   await expect(themeRoot(page)).not.toHaveAttribute('data-portal-theme', 'eva');
   expect(state.saves).toEqual([{ theme: 'normal' }]);
+  await page.goBack();
+  await expect(page.locator('#memberHomeTab')).toBeVisible();
+  await page.goForward();
+  await expect(page.locator('#themeSettingsTab')).toBeVisible();
+  await expect(page.getByLabel('通常', { exact: true })).toBeChecked();
 });
 
 for (const asset of ['fontCss', 'font']) {
@@ -413,7 +425,12 @@ test('failed save retains the committed appearance and can be retried', async ({
 });
 
 test('a separate device uses the latest theme while revalidating its old bootstrap cache', async ({ page, browser }) => {
-  const initial = await prepare(page, { revisit: true, menuVisibility: { 'theme-settings': false } });
+  const revalidationGate = gate();
+  const initial = await prepare(page, {
+    revisit: true,
+    menuVisibility: { 'theme-settings': false },
+    revalidationGate,
+  });
   await expect(memberPanel(page)).toBeVisible();
   await expect(page.locator('#portalStartupPanel')).toBeHidden();
   await expect.poll(() => page.evaluate(async () =>
@@ -435,7 +452,17 @@ test('a separate device uses the latest theme while revalidating its old bootstr
   }
 
   const revalidated = page.waitForResponse((response) => response.url().endsWith('/api/bootstrap-lite'));
-  await page.reload({ waitUntil: 'domcontentloaded' });
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect.poll(() => initial.bootstraps).toEqual([undefined, '"bootstrap-fixture"']);
+    // The cached menu is already usable while the network response is held.
+    await expect(page.locator('#portalStartupPanel')).toBeHidden();
+    await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
+    await expect(page.locator('#portalHomeMenu [data-home-tab="notification-settings"]')).toBeVisible();
+    await expect(page.locator('#portalHomeMenu [data-home-tab="theme-settings"]')).toHaveCount(0);
+  } finally {
+    revalidationGate.release();
+  }
   const response = await revalidated;
   expect(response.status()).toBe(304);
   await expect(page.locator('#portalStartupPanel')).toBeHidden();
@@ -485,6 +512,34 @@ test('same-device login in a second tab clears the previous account theme', asyn
     await expect(page.locator('#portalThemeSave')).toBeDisabled();
   } finally {
     await second.close();
+  }
+});
+
+test('logout in another tab closes startup while EVA CSS is pending', async ({ page, context }) => {
+  const pending = gate();
+  const other = await context.newPage();
+  try {
+    await other.route('**/theme-logout-tab', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+    await other.goto('/theme-logout-tab');
+    const state = await prepare(page, { theme: 'eva', revisit: true, cssGate: pending });
+    const startup = page.locator('#portalStartupPanel');
+    await expect.poll(() => state.cssAttempts).toBe(1);
+    await expect(startup).toBeVisible();
+    await expect(startup).not.toHaveAttribute('data-theme-recovery', '');
+
+    // Removing the login flag in the other tab delivers a real storage event.
+    await other.evaluate(() => localStorage.removeItem('kanadePortalAuthenticated'));
+    await expect(startup).toBeHidden();
+    await expect(page.locator('#portalLoginPanel')).toBeVisible();
+    await expect(memberPanel(page)).toBeHidden();
+
+    state.theme = 'normal';
+    await login(page);
+    await expect(memberPanel(page)).toBeVisible();
+    await expect(themeRoot(page)).not.toHaveAttribute('data-portal-theme', 'eva');
+  } finally {
+    pending.release();
+    await other.close();
   }
 });
 

@@ -94,7 +94,9 @@ async function enterPortal(options = {}) {
         if (!state.published && state.saved === 'eva' && !state.temporaryNormal) {
             const fonts = await prepareEvaTheme(state);
             if (appState.portalTheme !== state) {
-                if ((appState.portalAuthTransition || 0) === startedTransition && appState.portalAuthVerified) {
+                if ((appState.portalAuthTransition || 0) !== startedTransition) {
+                    window.portalStartup?.ready();
+                } else if (appState.portalAuthVerified) {
                     await enterPortal(options);
                 }
                 return;

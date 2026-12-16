@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 from ..auth_helpers import member_access_expired
 from ..core.db_config import db_connection_string
@@ -28,7 +28,7 @@ def load_theme(organization_id: str, principal_key: str) -> str:
             "SELECT theme FROM user_theme_preferences WHERE organization_id = %s AND principal_key = %s",
             (organization_id, principal_key),
         )
-        row = cur.fetchone()
+        row = cast(tuple[str] | None, cur.fetchone())
         return row[0] if row else "normal"
 
 
@@ -70,6 +70,6 @@ def save_theme(
                RETURNING theme""",
             (organization_id, principal_key, theme),
         )
-        saved = cur.fetchone()[0]
+        saved = cast(tuple[str], cur.fetchone())[0]
         conn.commit()
         return saved

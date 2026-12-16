@@ -154,6 +154,28 @@ def test_fallback_and_changed_session_use_final_response(client, backend_env, th
     assert check["device"]["theme"] is None
 
 
+def test_session_read_failure_keeps_fallback_authentication(client, backend_env, theme_db, monkeypatch):
+    def unavailable(_):
+        raise RuntimeError("test session read failure")
+
+    monkeypatch.setattr(backend_env, "db_load_auth_device", unavailable)
+    monkeypatch.setattr(
+        auth_api, "fallback_auth_device",
+        lambda device_id: dict(DEVICE) if device_id == DEVICE["device_id"] else None,
+    )
+    theme_db["default", "member:7"] = "eva"
+    path = f"/api/auth/devices/{DEVICE['device_id']}"
+
+    owner = client.get(path, headers=HEADERS)
+    assert owner.status_code == 200
+    assert owner.headers["cache-control"] == "no-store"
+    assert owner.json() == {"authenticated": True, "device": {**DEVICE, "theme": None}}
+
+    other = client.get(path, headers={"X-Device-Id": "another-browser"})
+    assert other.status_code == 200
+    assert other.json() == {"authenticated": True, "device": DEVICE}
+
+
 def test_new_login_extra_local_mode_and_hidden_principal(client, backend_env):
     backend_env.save_json_data("members", [{
         "id": 7, "name": "Theme Extra", "part": "Vn", "permission": "エキストラ",
