@@ -12,10 +12,13 @@ def require_device(device_id: str, device_auth_record: Callable[[str], dict[str,
     return device_auth_record(device_id)
 
 
+def is_admin_permission(permission: Any) -> bool:
+    return str(permission or "") in {"管理者", "システム管理者"}
+
+
 def require_admin_device(device_id: str, device_auth_record: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
     device = device_auth_record(device_id)
-    permission = str(device.get("permission") or "")
-    if permission not in {"管理者", "システム管理者"}:
+    if not is_admin_permission(device.get("permission")):
         raise HTTPException(status_code=403, detail="Admin permission is required")
     return device
 

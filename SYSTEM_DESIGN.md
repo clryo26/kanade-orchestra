@@ -1312,7 +1312,7 @@ LOG_LEVEL                        # ログレベル (INFO, DEBUG)
 **ライセンス**: MIT
 # Web Push通知の追加設計
 
-通知設定・端末購読・保存成功後の8種類のイベント・VAPID配信は
+通知設定・端末購読・保存成功後の9種類のイベント・VAPID配信は
 [Web Push通知設計](docs/WEB_PUSH_NOTIFICATIONS.md)を参照。
 設定例は無効が既定。DB適用、実鍵設定、Cloud Run CPU割当と実機確認を完了するまで有効化しない。
 

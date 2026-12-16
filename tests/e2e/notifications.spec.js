@@ -2,7 +2,7 @@ const { test, expect } = require('@playwright/test');
 const { installPortalApiMocks } = require('./fixtures/mockApi');
 
 const categories = { notices: 'お知らせ', schedules: '練習予定', practice_instructions: '練習指示', piece_infos: '楽曲情報',
-  promotions: '宣伝', events: 'イベント調整', maintenance: 'メンテナンス情報', improvements: '改善要望受付' };
+  promotions: '宣伝', events: 'イベント調整', maintenance: 'メンテナンス情報', improvements: '改善要望受付', bowings: 'ボウイング' };
 
 async function prepare(page, permission = '一般', options = {}) {
   await installPortalApiMocks(page, { permission });
@@ -49,7 +49,7 @@ async function openSettings(page) {
 test('notification preferences persist, default ON and never subscribe automatically', async ({ page }) => {
   const controls = await prepare(page);
   await openSettings(page);
-  await expect(page.locator('#notificationCategories input')).toHaveCount(7);
+  await expect(page.locator('#notificationCategories input')).toHaveCount(8);
   await expect(page.locator('#notification-improvements')).toHaveCount(0);
   await expect(page.locator('#notification-recordings, #notification-sheets')).toHaveCount(0);
   for (const key of Object.keys(categories).filter((key) => key !== 'improvements')) {
@@ -58,6 +58,7 @@ test('notification preferences persist, default ON and never subscribe automatic
   await page.locator('#notification-schedules').uncheck();
   await page.locator('#notification-practice_instructions').uncheck();
   await page.locator('#notification-promotions').uncheck();
+  await page.locator('#notification-bowings').uncheck();
   await page.click('#notificationSaveBtn');
   await expect(page.locator('#notificationStatus')).toHaveText('通知の種類を保存しました。');
   await page.click('#notificationBackBtn');
@@ -65,6 +66,7 @@ test('notification preferences persist, default ON and never subscribe automatic
   await expect(page.locator('#notification-schedules')).not.toBeChecked();
   await expect(page.locator('#notification-practice_instructions')).not.toBeChecked();
   await expect(page.locator('#notification-promotions')).not.toBeChecked();
+  await expect(page.locator('#notification-bowings')).not.toBeChecked();
   expect(controls.subscriptions()).toBe(0);
 });
 
@@ -80,10 +82,10 @@ test('failed save is visible and does not change the saved preferences', async (
   await expect(page.locator('#notification-schedules')).toBeChecked();
 });
 
-test('system administrators see all eight notification categories', async ({ page }) => {
+test('system administrators see all nine notification categories', async ({ page }) => {
   await prepare(page, 'システム管理者');
   await openSettings(page);
-  await expect(page.locator('#notificationCategories input')).toHaveCount(8);
+  await expect(page.locator('#notificationCategories input')).toHaveCount(9);
   await expect(page.locator('#notification-improvements')).toBeChecked();
 });
 

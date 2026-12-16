@@ -10,6 +10,7 @@ NOTIFICATION_TYPES = {
     "events": ("イベント調整", "member-event"),
     "maintenance": ("メンテナンス情報", "maintenance-history"),
     "improvements": ("改善要望受付", "system-improvement-suggestion"),
+    "bowings": ("ボウイング", "member-bowing"),
 }
 
 DEFAULT_PREFERENCES = dict.fromkeys(NOTIFICATION_TYPES, True)

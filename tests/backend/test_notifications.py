@@ -129,7 +129,7 @@ def recipient(sub_id="a", permission="一般", enabled="true", until=""):
 
 
 def test_all_categories_persist_defaults_and_only_expose_admin_category_to_admin(repo):
-    assert len(DEFAULT_PREFERENCES) == 8 and all(DEFAULT_PREFERENCES.values())
+    assert len(DEFAULT_PREFERENCES) == 9 and all(DEFAULT_PREFERENCES.values())
     device = {"device_id": "device", "member_id": 3, "permission": "一般"}
     app = FastAPI()
     app.include_router(notifications.router)
@@ -138,11 +138,13 @@ def test_all_categories_persist_defaults_and_only_expose_admin_category_to_admin
         result = client.get("/api/notifications/settings")
         assert result.status_code == 200
         assert result.headers["cache-control"] == "no-store"
-        assert len(result.json()["categories"]) == 7
+        assert len(result.json()["categories"]) == 8
         assert {"recordings", "sheets"}.isdisjoint(result.json()["categories"])
         assert result.json()["categories"]["practice_instructions"] == "練習指示"
         assert result.json()["categories"]["promotions"] == "宣伝"
-        assert len(repo.settings[("default", 3)]) == 8
+        assert result.json()["categories"]["bowings"] == "ボウイング"
+        assert result.json()["preferences"]["bowings"] is True
+        assert len(repo.settings[("default", 3)]) == 9
         assert (
             client.put(
                 "/api/notifications/settings", json={"preferences": {"improvements": False}}
@@ -158,7 +160,7 @@ def test_all_categories_persist_defaults_and_only_expose_admin_category_to_admin
         assert client.get("/api/notifications/settings").json()["preferences"]["schedules"] is False
         device["permission"] = "システム管理者"
         repo.permission = "システム管理者"
-        assert len(client.get("/api/notifications/settings").json()["categories"]) == 8
+        assert len(client.get("/api/notifications/settings").json()["categories"]) == 9
         assert (
             client.put(
                 "/api/notifications/settings", json={"preferences": {"bogus": True}}
@@ -270,7 +272,7 @@ def test_subscription_blocks_untrusted_endpoints(endpoint):
     assert error.value.status_code == 422
 
 
-@pytest.mark.parametrize("kind", list(NOTIFICATION_TYPES))
+@pytest.mark.parametrize("kind", [kind for kind in NOTIFICATION_TYPES if kind != "bowings"])
 def test_eight_kinds_deduplicate_and_keep_payloads_private(repo, kind):
     item = {
         "id": 6,
@@ -309,6 +311,7 @@ def test_old_preferences_preserve_other_choices_and_new_categories_can_be_saved(
     with TestClient(app) as client:
         result = client.get("/api/notifications/settings").json()["preferences"]
         assert result["schedules"] is False
+        assert result["bowings"] is True
         assert result["practice_instructions"] is True and result["promotions"] is True
         assert {"recordings", "sheets", "improvements"}.isdisjoint(result)
         response = client.put("/api/notifications/settings", json={"preferences": {
@@ -320,7 +323,7 @@ def test_old_preferences_preserve_other_choices_and_new_categories_can_be_saved(
         assert not saved["practice_instructions"] and not saved["promotions"] and not saved["schedules"]
 
 
-@pytest.mark.parametrize("kind", list(NOTIFICATION_TYPES))
+@pytest.mark.parametrize("kind", [kind for kind in NOTIFICATION_TYPES if kind != "bowings"])
 def test_server_filters_off_users_and_multidevice_delivery(repo, monkeypatch, kind):
     repo.targets = [
         recipient("a", "システム管理者"),
@@ -631,7 +634,7 @@ def test_notification_middleware_no_store_preserves_http_contract(
         assert payload["detail"][0]["type"] == "bool_type"
     elif method == "GET":
         assert set(payload) == {"preferences", "categories", "configured", "public_key", "subscribed"}
-        assert len(payload["preferences"]) == 7
+        assert len(payload["preferences"]) == 8
         assert payload["configured"] is False and payload["public_key"] == ""
     else:
         assert set(payload) == {"preferences"}
@@ -675,3 +678,53 @@ def test_notification_500_cache_policy_matches_existing_exception_boundary(handl
         # ServerErrorMiddleware is outside application middleware; keep that boundary.
         assert response.text == "Internal Server Error"
         assert "cache-control" not in response.headers
+
+
+@pytest.mark.parametrize("added,replaced,wording", [
+    (3, 0, "にボウイングが3件追加されました"),
+    (0, 3, "のボウイングが3件差し替えられました"),
+    (1, 2, "のボウイングが3件追加・差し替えされました"),
+])
+@pytest.mark.parametrize("piece_length", [60, 200, 201])
+def test_bowing_notification_wording_and_filter_limits(repo, added, replaced, wording, piece_length):
+    piece = "曲" * piece_length
+    item = {"id": 1, "piece": piece, "part": "1st Violin", "performance_id": 3,
+            "excluded_member_id": 42, "added": added, "replaced": replaced}
+    service.emit("bowings", item)
+    service.emit("bowings", item)
+    assert len(repo.events) == 1
+    payload = next(iter(repo.events.values()))["payload"]
+    title_piece = piece if piece_length == 60 else "曲" * 59 + "…"
+    assert payload["body"] == f"{title_piece}（1st Violin）{wording}"
+    assert payload["target"] == "member-bowing"
+    assert payload["title"] == "ボウイング"
+    assert payload["filters"] == {
+        "performance_id": "3", "part": "1st Violin", **({"piece": piece} if piece_length <= 200 else {})
+    }
+
+
+@pytest.mark.parametrize("target,expected", [
+    ("1st Violin", ["violin", "first"]), ("2nd Violin", ["violin"]),
+])
+def test_bowing_recipients_and_payload_privacy(repo, monkeypatch, target, expected):
+    repo.targets = [
+        dict(recipient("violin"), member_id=1, part="Violin"),
+        dict(recipient("first"), member_id=2, part="1st Violin"),
+        dict(recipient("actor"), member_id=42, part="Violin"),
+        dict(recipient("extra", "エキストラ", until="2099-01-01"), member_id=3, part="Violin"),
+        dict(recipient("off", enabled="false"), member_id=4, part="Violin"),
+        dict(recipient("other"), member_id=5, part="Cello"),
+    ]
+    sent = []
+    monkeypatch.setattr(service, "send_push", lambda subscription, payload: sent.append(payload) or 201)
+    service.emit("bowings", {"id": 1, "piece": "交響曲", "part": target, "performance_id": 3,
+                             "excluded_member_id": "42", "added": 1, "replaced": 0})
+    service.dispatch_pending("default")
+    service.dispatch_pending("default")
+    assert [sub for _, sub in repo.deliveries] == expected
+    assert len(sent) == len(expected)
+    for payload in sent:
+        assert set(payload) == {"title", "body", "target", "tag", "filters"}
+        assert payload["filters"] == {"performance_id": "3", "piece": "交響曲", "part": target}
+    assert not service.eligible(repo.targets[0], "bowings")
+    assert not service.eligible(repo.targets[0], "bowings", {"part": target})

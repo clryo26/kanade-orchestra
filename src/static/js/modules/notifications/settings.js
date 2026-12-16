@@ -8,7 +8,7 @@
     let renderVersion = 0;
     let renderIdentity = '';
     const targets = new Set(['notice-history', 'member-schedule', 'member-practice-instruction', 'member-piece-info',
-        'member-promotion', 'member-event', 'maintenance-history', 'system-improvement-suggestion',
+        'member-promotion', 'member-event', 'maintenance-history', 'system-improvement-suggestion', 'member-bowing',
         // Already delivered notifications remain usable; the server no longer sends these categories.
         'member-recording', 'member-sheet']);
 
@@ -191,6 +191,20 @@
             await openPortalNoticeHistory();
         } else if (target === 'maintenance-history') {
             openMaintenanceHistory();
+        } else if (target === 'member-bowing') {
+            const performance = url.searchParams.get('performance_id') || '';
+            const piece = url.searchParams.get('piece') || '';
+            const part = url.searchParams.get('part') || '';
+            state().bowingNotificationFilters = {
+                memberId: String(state().currentUserMemberId ?? ''),
+                filters: {
+                    performance: /^\d+$/.test(performance) ? performance : '',
+                    piece: [...piece].length <= 200 ? piece : '',
+                    part: ['1st Violin', '2nd Violin', 'Viola', 'Cello', 'Contrabass'].includes(part) ? part : '',
+                },
+            };
+            await showMemberTab(target);
+            for (const key of ['performance_id', 'piece', 'part']) url.searchParams.delete(key);
         } else {
             await showMemberTab(target);
         }

@@ -120,12 +120,14 @@ class NotificationRepository:
             )
             return cur.fetchone() is not None
 
-    def enqueue(self, event_id: str, org: str, kind: str, payload: dict[str, Any]) -> None:
+    def enqueue(self, event_id: str, org: str, kind: str, payload: dict[str, Any], cursor=None) -> None:
+        statement = "INSERT INTO notification_events (id,organization_id,kind,payload) VALUES (%s,%s,%s,%s::jsonb) ON CONFLICT DO NOTHING"
+        values = (event_id, org, kind, json.dumps(payload, ensure_ascii=False))
+        if cursor is not None:
+            cursor.execute(statement, values)
+            return
         with self._connection() as conn, conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO notification_events (id,organization_id,kind,payload) VALUES (%s,%s,%s,%s::jsonb) ON CONFLICT DO NOTHING",
-                (event_id, org, kind, json.dumps(payload, ensure_ascii=False)),
-            )
+            cur.execute(statement, values)
             conn.commit()
 
     def pending(self, org: str) -> list[dict[str, Any]]:
@@ -143,7 +145,7 @@ class NotificationRepository:
             # Read current members/preferences, never stale auth-device permission snapshots.
             cur.execute(
                 """SELECT s.id,s.endpoint,s.p256dh,s.auth,m.permission,m.system_access_until,
-                COALESCE(p.preferences->>%s,'true'),m.id FROM push_subscriptions s
+                COALESCE(p.preferences->>%s,'true'),m.id,m.part FROM push_subscriptions s
                 JOIN members m ON m.organization_id=s.organization_id AND m.id=s.member_id
                 LEFT JOIN notification_preferences p ON p.organization_id=s.organization_id AND p.member_id=s.member_id
                 WHERE s.organization_id=%s AND s.active AND s.created_at<=%s AND s.created_at>=m.created_at
@@ -163,6 +165,7 @@ class NotificationRepository:
                             "system_access_until",
                             "enabled",
                             "member_id",
+                            "part",
                         ),
                         row,
                     )

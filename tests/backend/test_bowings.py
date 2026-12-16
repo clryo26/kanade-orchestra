@@ -3,7 +3,7 @@ import io
 import json
 import os
 import zipfile
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 from urllib.parse import quote
@@ -69,7 +69,7 @@ def stored(row_id):
 def public_only(response):
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "no-store"
-    for field in ("object_name", "thumb_object_name", "source", "file_id"):
+    for field in ("object_name", "thumb_object_name", "source", "file_id", "created_by_member_id"):
         assert f'"{field}"' not in response.text
     assert "sheets/bowings/v1/" not in response.text
     return response.json()
@@ -85,7 +85,7 @@ def test_publication_order_replay_and_names(api, backend_env):
     tied = public_only(change(api, sort_order=2))["file"]
     assert three["sort_order"] == 3 and one["heading"] == ""
     listing = public_only(api.get(BASE, headers=HEADERS, params=dict(piece="Sym", performance_id=1, part="1st Violin")))
-    assert listing["files"] == [two, one, tied, three]
+    assert listing["files"] == [dict(row, can_delete=True, is_new=True) for row in (two, one, tied, three)]
     assert listing["parts"] == ["1st Violin", "2nd Violin", "Viola", "Cello", "Contrabass"]
     assert listing["editable_parts"] == listing["parts"][:2]
     assert api.get(BASE, headers=HEADERS, params={"piece": "absent"}).json()["files"] == []
@@ -210,7 +210,8 @@ def test_read_only_and_locked_part(api, backend_env, permission, part, sheet_man
     assert change(api, part=own_part).status_code == (200 if part == "Cello" else 403)
     assert change(api).status_code == 403
     assert change(api, "put", row["id"], expected_revision=1, part=part).status_code == 403
-    assert change(api, "delete", row["id"], expected_revision=1, part=part).status_code == 403
+    deleted = change(api, "delete", row["id"], expected_revision=1, part=part)
+    assert deleted.status_code == (403 if permission == "エキストラ" else 200)
 
 
 @pytest.mark.parametrize("invalid", ["hidden", "deleted", "expired"])
@@ -256,7 +257,7 @@ def test_file_limits_and_busy_converter(api, monkeypatch):
     assert row["size_bytes"] == len(data)
     assert change(api, content=data + b"x").status_code == 413
     assert change(api, content=b"not PDF").status_code == 415
-    assert public_only(api.get(BASE, headers=HEADERS))["files"] == [row]
+    assert public_only(api.get(BASE, headers=HEADERS))["files"] == [dict(row, can_delete=True, is_new=True)]
     key = str(uuid4())
     img = image_bytes()
     with monkeypatch.context() as patch:
@@ -287,7 +288,7 @@ def test_partial_save_preserves_original_and_recovers(api, backend_env, monkeypa
         patch.setattr(storage, "upload_new", partial)
         assert change(api, "put", row_id, key, img, "x.jpg", expected_revision=1).status_code == 503
     assert [api.get(url, headers=HEADERS).content for url in urls] == before
-    assert public_only(api.get(BASE, headers=HEADERS))["files"] == [row]
+    assert public_only(api.get(BASE, headers=HEADERS))["files"] == [dict(row, can_delete=True, is_new=True)]
     assert not attempted[0].exists() and attempted[1].exists()
     for _ in range(2):
         assert change(api, "put", row_id, key, img, "x.jpg", expected_revision=1).json()["file"]["revision"] == 2
@@ -755,3 +756,118 @@ def test_part_rechecked_before_publication(api, backend_env, monkeypatch):
     assert len(list((backend_env.UPLOAD_DIR / "sheets").rglob("*.pdf"))) == 1
     assert api.get(BASE, headers=HEADERS).json()["editable_parts"] == ["Viola"]
     assert change(api, part="Viola").status_code == 200
+
+
+@pytest.mark.parametrize("member_id,permission,part,birth,legacy,allowed", [
+    (1, "一般", "Cello", None, False, True),
+    (2, "一般", "Violin", None, False, False),
+    (1, "エキストラ", "Violin", None, False, False),
+    (1, "一般", "Violin", "2099-01-01T00:00:00Z", False, False),
+    (2, "管理者", "Cello", None, False, True),
+    (2, "システム管理者", "Cello", None, False, True),
+    (1, "一般", "Violin", None, True, False),
+    (2, "管理者", "Cello", None, True, True),
+    (2, "システム管理者", "Cello", None, True, True),
+])
+def test_delete_permission_matches_listing(api, backend_env, seed_device_fn, member_id, permission, part,
+                                           birth, legacy, allowed):
+    row_id = public_only(change(api))["file"]["id"]
+    backend_env.save_json_data("members", [{
+        "id": member_id, "permission": permission, "part": part, "created_at": birth,
+        "system_access_until": "2099-01-01",
+    }])
+    seed_device_fn(device_id="deleter", member_id=member_id, permission="一般")
+    headers = {"X-Device-Id": "deleter"}
+    if legacy:
+        with repo.transaction() as cur:
+            cur.execute("UPDATE bowings SET created_by_member_id=NULL WHERE id=%s", (row_id,))
+    assert public_only(api.get(BASE, headers=headers))["files"][0]["can_delete"] is allowed
+    key = str(uuid4())
+    response = change(api, "delete", row_id, key, headers=headers, expected_revision=1)
+    if allowed:
+        assert stored(row_id) is None
+        assert public_only(change(api, "delete", row_id, key, headers=headers, expected_revision=1)) == public_only(response)
+    else:
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Deletion not permitted"
+        assert stored(row_id)["revision"] == 1
+
+
+def test_delete_permission_precedes_body_key_and_revision_validation(api, backend_env, seed_device_fn):
+    row_id = public_only(change(api))["file"]["id"]
+    backend_env.save_json_data("members", [
+        {"id": 1, "permission": "一般", "part": "Violin"},
+        {"id": 2, "permission": "一般", "part": "Violin"},
+    ])
+    seed_device_fn(device_id="other", member_id=2, permission="管理者")
+    for headers, statuses in [
+        ({"X-Device-Id": "other"}, [403, 403, 403, 403]),
+        (HEADERS, [428, 428, 422, 422]),
+        ({}, [401, 401, 401, 401]),
+    ]:
+        for (body, key), status in zip(
+            [('{"expected_revision":1}', None), ('{}', str(uuid4())),
+             ('{"expected_revision":"bad"}', str(uuid4())), ('{"expected_revision":', str(uuid4()))],
+            statuses, strict=True,
+        ):
+            request_headers = {**headers, "Content-Type": "application/json"}
+            if key:
+                request_headers["Idempotency-Key"] = key
+            response = api.request("DELETE", f"{BASE}/{row_id}", headers=request_headers, content=body)
+            assert response.status_code == status
+            assert response.headers["cache-control"] == "no-store"
+    assert stored(row_id)["revision"] == 1
+
+
+def test_hidden_admin_delete_and_replay(api, backend_env, seed_device_fn):
+    key = str(uuid4())
+    row_id = public_only(change(api, key=key))["file"]["id"]
+    seed_device_fn(device_id="hidden-delete", permission="システム管理者")
+    devices = backend_env.load_json_data("auth_devices")
+    next(device for device in devices if device["device_id"] == "hidden-delete")["hidden_user"] = True
+    backend_env.save_json_data("auth_devices", devices)
+    headers = {"X-Device-Id": "hidden-delete"}
+    for path in ("", f"/{row_id}/file", f"/operations/{key}"):
+        assert api.get(BASE + path, headers=headers).status_code == 403
+    assert change(api, headers=headers).status_code == 403
+    assert change(api, "put", row_id, headers=headers, expected_revision=1).status_code == 403
+    seed_device_fn(device_id="missing-admin", member_id=99, permission="システム管理者")
+    response = change(api, "delete", row_id, headers={"X-Device-Id": "missing-admin"}, expected_revision=1)
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Registered member required"
+    assert stored(row_id)["revision"] == 1
+    delete_key = str(uuid4())
+    first = public_only(change(api, "delete", row_id, delete_key, headers=headers, expected_revision=1))
+    assert stored(row_id) is None
+    assert public_only(change(api, "delete", row_id, delete_key, headers=headers, expected_revision=1)) == first
+    with repo.transaction() as cur:
+        assert repo.operation(cur, "system:hidden-admin:v1", delete_key, lock=False)["state"] == "succeeded"
+
+
+def test_replacement_keeps_creator_and_resets_seven_day_new_badge(api, backend_env, seed_device_fn, monkeypatch):
+    now = datetime(2026, 12, 16, 0, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(repo, "utc_now", lambda: now)
+    row = public_only(change(api))["file"]
+    assert stored(row["id"])["created_by_member_id"] == 1
+
+    def listed(headers=HEADERS):
+        return public_only(api.get(BASE, headers=headers))["files"][0]
+
+    now += timedelta(days=7)
+    assert listed()["is_new"] is True
+    now += timedelta(microseconds=1)
+    assert listed()["is_new"] is False
+    backend_env.save_json_data("members", [
+        {"id": 1, "permission": "一般", "part": "Violin"},
+        {"id": 2, "permission": "一般", "part": "Violin"},
+    ])
+    seed_device_fn(device_id="replacer", member_id=2, permission="一般")
+    headers = {"X-Device-Id": "replacer"}
+    key = str(uuid4())
+    replacement = public_only(change(api, "put", row["id"], key, headers=headers, expected_revision=1))["file"]
+    assert replacement.keys() == row.keys()
+    ledger = public_only(api.get(f"{BASE}/operations/{key}", headers=headers))
+    assert ledger["result_body"]["file"] == replacement
+    assert stored(row["id"])["created_by_member_id"] == 1
+    assert listed(headers) == dict(replacement, can_delete=False, is_new=True)
+    assert listed() == dict(replacement, can_delete=True, is_new=True)

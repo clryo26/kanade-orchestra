@@ -13,6 +13,7 @@
     let listSequence = 0;
     let completedUpdatePending = false;
     let filters = blankFilters();
+    let expandFromNotification = false;
     const expanded = new Map();
     let ui;
     let batch = [];
@@ -119,6 +120,7 @@
         ]) {
             const select = element('select', 'form-select');
             select.addEventListener('change', () => {
+                expandFromNotification = false;
                 filters[key] = select.value;
                 lower.forEach((item) => { filters[item] = ''; });
                 renderList();
@@ -127,6 +129,7 @@
             bar.append(label(title, select));
         }
         bar.append(button('解除', () => {
+            expandFromNotification = false;
             filters = blankFilters();
             renderList();
         }));
@@ -164,6 +167,20 @@
         completedUpdatePending = false;
         ui.status.replaceChildren();
         listing = data;
+        if (expandFromNotification) {
+            expandFromNotification = false;
+            const matches = listing.files.filter((file) =>
+                (!filters.performance || filters.performance === performanceKey(file))
+                && (!filters.piece || filters.piece === file.piece)
+                && (!filters.part || filters.part === file.part));
+            if (!matches.length) filters = blankFilters();
+            for (const file of matches) {
+                const path = [performanceKey(file), file.piece, file.part];
+                for (let depth = 1; depth <= path.length; depth += 1) {
+                    expanded.set(JSON.stringify(path.slice(0, depth)), true);
+                }
+            }
+        }
         pruneThumbnails();
         renderList();
         syncRegistrationParts();
@@ -172,6 +189,12 @@
 
     function open() {
         leave();
+        const target = state().bowingNotificationFilters;
+        delete state().bowingNotificationFilters;
+        if (target && target.memberId === String(state().currentUserMemberId ?? '')) {
+            filters = target.filters;
+            expandFromNotification = Object.values(filters).some(Boolean);
+        }
         return refresh();
     }
 
@@ -247,22 +270,35 @@
     }
 
     function changeControls(file, replaceClass, removeClass) {
-        if (!editable(file.part)) return [];
-        const input = element('input');
-        input.type = 'file';
-        input.accept = api().accept;
-        input.hidden = true;
-        const replace = button('差し替え', () => {
-            if (!locked() && editable(file.part)) input.click();
-        }, replaceClass);
-        input.addEventListener('change', () => {
-            const selected = input.files[0];
-            input.value = '';
-            if (selected) startChange(file, selected);
-        });
-        const remove = button('削除', () => startChange(file), removeClass);
-        replace.dataset.bowingWrite = remove.dataset.bowingWrite = '';
-        return [input, replace, remove];
+        const controls = [];
+        if (editable(file.part)) {
+            const input = element('input');
+            input.type = 'file';
+            input.accept = api().accept;
+            input.hidden = true;
+            const replace = button('差し替え', () => {
+                if (!locked() && editable(file.part)) input.click();
+            }, replaceClass);
+            input.addEventListener('change', () => {
+                const selected = input.files[0];
+                input.value = '';
+                if (selected) startChange(file, selected);
+            });
+            replace.dataset.bowingWrite = '';
+            controls.push(input, replace);
+        }
+        if (file.can_delete === true) {
+            const remove = button('削除', () => startChange(file), removeClass);
+            remove.dataset.bowingWrite = '';
+            controls.push(remove);
+        }
+        return controls;
+    }
+
+    function fileName(file, className = '') {
+        const name = element('span', className, file.name);
+        if (file.is_new === true) name.append(' ', element('span', 'badge text-bg-danger', 'NEW'));
+        return name;
     }
 
     function fileCard(file) {
@@ -271,7 +307,7 @@
         const opener = button('', () => openImage(file, opener),
             'btn btn-outline-secondary bowing-preview-button');
         const frame = element('span', 'bowing-thumbnail', '画像');
-        opener.append(frame, element('span', 'bowing-name', file.name));
+        opener.append(frame, fileName(file, 'bowing-name'));
         preview.append(opener);
         card.append(preview);
         const actions = element('div', 'bowing-actions');
@@ -291,7 +327,7 @@
             button('DL', (event) => download(file.id, event.currentTarget), 'btn btn-sm btn-primary'),
             ...changeControls(file, 'btn btn-sm btn-outline-secondary', 'btn btn-sm btn-outline-danger'),
         );
-        row.append(element('span', '', file.name), actions);
+        row.append(fileName(file), actions);
         return row;
     }
 
@@ -731,11 +767,13 @@
         batch.filter((row) => row.status === 'waiting').forEach((row) => { row.status = 'unsent'; });
         busy = false;
         renderResults();
+        if (success) void api().notify(lifetime.signal);
         if (success || forbidden) void refresh(success);
     }
 
     async function startChange(file, replacement) {
-        if (locked() || !state().portalAuthVerified || !editable(file.part)) return;
+        if (locked() || !state().portalAuthVerified) return;
+        if (replacement ? !editable(file.part) : file.can_delete !== true) return;
         const row = { file: replacement, name: file.name, action: replacement ? '差し替え' : '削除' };
         if (oversized(row)) {
             change = row;
@@ -757,6 +795,7 @@
     async function sendChange(row, checking) {
         busy = true;
         const token = generation;
+        const isDeletion = row.op.method === 'DELETE';
         row.status = 'sending';
         row.message = '';
         renderResults();
@@ -774,6 +813,7 @@
         }
         busy = false;
         renderResults();
+        if (result.state === 'success' && !isDeletion) void api().notify(lifetime.signal);
         if (result.state === 'success' || result.status === 403) void refresh(result.state === 'success');
     }
 
@@ -796,6 +836,7 @@
     }
 
     function reset() {
+        delete state().bowingNotificationFilters;
         generation += 1;
         listSequence += 1;
         lifetime.abort();
@@ -813,6 +854,7 @@
         listing = null;
         completedUpdatePending = false;
         filters = blankFilters();
+        expandFromNotification = false;
         expanded.clear();
         batch = [];
         change = null;

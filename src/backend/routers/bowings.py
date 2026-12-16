@@ -1,4 +1,6 @@
 """Authenticated row-based bowing API. Sync handlers run DB, storage and codecs off the event loop."""
+import asyncio
+import re
 import sqlite3
 from typing import Annotated
 from urllib.parse import quote
@@ -9,11 +11,14 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from ..core.auth_dependencies import get_device_auth
 from ..repositories import bowing_repository as repo
 from ..services import bowing_cleanup_service as cleanup
+from ..services import bowing_notification_service as bowing_notifications
 from ..services import bowing_service as service
+from ..services.notification_service import schedule_retry_scan
 from ..services.sheet_storage_service import iter_chunks
 
 
@@ -23,11 +28,18 @@ class BowingRoute(APIRoute):
 
         async def handle(request: Request):
             try:
-                return await handler(request)
-            except RequestValidationError as exc:
-                invalid = await request_validation_exception_handler(request, exc)
-                invalid.headers["Cache-Control"] = "no-store"
-                return invalid
+                try:
+                    return await handler(request)
+                except RequestValidationError as exc:
+                    if request.method == "DELETE":
+                        await run_in_threadpool(check_delete_request, request)
+                    invalid = await request_validation_exception_handler(request, exc)
+                    invalid.headers["Cache-Control"] = "no-store"
+                    return invalid
+                except HTTPException as exc:
+                    if request.method == "DELETE" and exc.status_code == 400:
+                        await run_in_threadpool(check_delete_request, request)
+                    raise
             except HTTPException as exc:
                 exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
                 raise
@@ -50,6 +62,16 @@ def authenticated(x_device_id: Annotated[str, Header(alias="X-Device-Id")] = "")
         raise HTTPException(503, detail="Authentication data unavailable") from exc
 
 
+def check_delete_request(request):
+    device = authenticated(request.headers.get("X-Device-Id", ""))
+    raw_id = request.path_params["row_id"].strip()
+    digits = re.fullmatch(r"([+-]?)0*([0-9]{1,19})", raw_id)
+    row_id = int("".join(digits.groups())) if digits else None
+    if row_id is not None and not -(2**63) <= row_id < 2**63:
+        row_id = None
+    service.check_deletion(device, row_id)
+
+
 Device = Annotated[dict, Depends(authenticated)]
 Key = Annotated[str | None, Header(alias="Idempotency-Key")]
 Heading = Annotated[str | None, Form(max_length=100)]
@@ -66,7 +88,18 @@ def list_files(device: Device, background: BackgroundTasks, performance_id: int 
                piece: str | None = None, part: str | None = None):
     body = service.listing(device, performance_id, piece, part)
     background.add_task(cleanup.background, repo.tenant())
+    schedule_retry_scan()
     return response((200, body))
+
+
+@router.post("/notifications")
+async def finalize_notifications(device: Device):
+    delay = await run_in_threadpool(bowing_notifications.seconds_until_ready, device)
+    if delay is not None:
+        if delay > 0:
+            await asyncio.sleep(delay)
+        schedule_retry_scan()
+    return response((202, {}))
 
 
 @router.get("/operations/{operation_id}")

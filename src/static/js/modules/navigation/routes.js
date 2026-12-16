@@ -108,7 +108,7 @@ function ensureNotificationsLoaded() {
     if (!notificationSettingsLoadPromise) {
         notificationSettingsLoadPromise = new Promise((resolve, reject) => {
             const script = document.createElement('script');
-            script.src = '/static/js/modules/notifications/settings.js?v=20261008-1';
+            script.src = '/static/js/modules/notifications/settings.js?v=20261216-1';
             script.onload = () => window.PortalNotifications ? resolve() : reject(new Error('Notification module unavailable'));
             script.onerror = () => reject(new Error('Notification module failed to load'));
             document.head.appendChild(script);
@@ -204,8 +204,8 @@ var memberFeatureLoadPromises = {};
 var memberFeatureRevision = (typeof document !== 'undefined' && document.currentScript?.src || '').match(/[?&]rev=([^&]+)/)?.[1] || '';
 var memberFeatureScripts = {
     bowing: [
-        '/static/js/modules/bowings/api.js?v=20261215-1',
-        '/static/js/modules/bowings/view.js?v=20261215-1',
+        '/static/js/modules/bowings/api.js?v=20261216-1',
+        '/static/js/modules/bowings/view.js?v=20261216-1',
     ],
     absence: ['/static/js/modules/absences.js?v=20260630-6'],
     // Recording DL uses the sheet library's save dialog (same PC/smartphone rules).

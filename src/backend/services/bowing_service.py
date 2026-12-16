@@ -1,12 +1,14 @@
 """Publish bowing files only after all immutable objects have been stored."""
 import hashlib
 import logging
+from datetime import timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi import HTTPException
 
 from ..auth_helpers import compact_member_part, member_access_expired, member_is_extra
+from ..core.authorization import is_admin_permission
 from ..repositories import bowing_repository as repo
 from . import bowing_cleanup_service as cleanup
 from . import bowing_image_service, sheet_storage_service as storage
@@ -60,12 +62,57 @@ def _parts(member):
     return () if member_is_extra(member) else PART_MAP.get(compact_member_part(member.get("part")), ())
 
 
+def notification_parts(member):
+    if member_is_extra(member):
+        return ()
+    part = compact_member_part(member.get("part"))
+    if part in PART_MAP:
+        return PART_MAP[part]
+    return tuple(name for name in PARTS if compact_member_part(name) == part)
+
+
 def editable_parts(device):
     return _parts(require_viewer(device))
 
 
 def _actor(member):
     return f"member:{member['id']}:{member.get('created_at') or ''}"
+
+
+def _delete_viewer(device, cur):
+    if device.get("member_id") not in (None, ""):
+        return require_viewer(device, cur)
+    # The hidden administrator has no member record and may only use the delete API.
+    if (device.get("hidden_user") and is_admin_permission(device.get("permission"))
+            and (device.get("organization_id") or "default") == repo.tenant()):
+        return device
+    raise HTTPException(403, detail="Registered member required")
+
+
+def _can_delete(member, row):
+    if member_is_extra(member):
+        return False
+    if is_admin_permission(member.get("permission")):
+        return True
+    creator_id = row["created_by_member_id"]
+    if creator_id is None or str(creator_id) != str(member["id"]):
+        return False
+    # A newly created member may have inherited the original creator's numeric ID.
+    return not member.get("created_at") or (
+        repo.as_datetime(member["created_at"]).astimezone(timezone.utc)
+        <= repo.as_datetime(row["created_at"]).astimezone(timezone.utc)
+    )
+
+
+def check_deletion(device, row_id):
+    with repo.transaction(read_only_snapshot=True) as cur:
+        member = _delete_viewer(device, cur)
+        if member_is_extra(member):
+            raise HTTPException(403, detail="Deletion not permitted")
+        row = repo.row(cur, row_id) if row_id is not None else None
+        if row and not _can_delete(member, row):
+            raise HTTPException(403, detail="Deletion not permitted")
+    return member
 
 
 def public(row):
@@ -82,9 +129,13 @@ def listing(device, performance_id, piece, part):
             if value is not None:
                 where.append(column + "=%s")
                 params.append(value)
+        now = repo.db_now(cur).astimezone(timezone.utc)
         cur.execute("SELECT * FROM bowings WHERE " + " AND ".join(where) +
                     " ORDER BY performance_id,piece,part,sort_order,id", params)
-        return {"files": [public(r) for r in cur.fetchall()], "parts": PARTS, "editable_parts": _parts(member)}
+        files = [dict(public(row), can_delete=_can_delete(member, row),
+                      is_new=now - repo.as_datetime(row["updated_at"]).astimezone(timezone.utc) <= timedelta(days=7))
+                 for row in cur.fetchall()]
+        return {"files": files, "parts": PARTS, "editable_parts": _parts(member)}
 
 
 def read_file(device, row_id, thumbnail):
@@ -120,9 +171,9 @@ def status(device, operation_id):
     return 200, {"state": op["state"], "result_body": op["result_body"], "result_status": op["result_status"], **_result(op)}
 
 
-def _checked(cur, device, fields, row_id, revision):
+def _checked(cur, kind, device, fields, row_id, revision):
     row = repo.row(cur, row_id, lock=True) if row_id is not None else None
-    parts = _parts(require_viewer(device, cur))
+    parts = _parts(require_viewer(device, cur)) if kind != "delete" else ()
     if row_id is None:
         if fields["part"] not in parts:
             raise HTTPException(403, detail="Part is read-only")
@@ -140,7 +191,10 @@ def _checked(cur, device, fields, row_id, revision):
         return None
     if not row:
         raise HTTPException(404, detail="File not found")
-    if row["part"] not in parts:
+    if kind == "delete":
+        if not _can_delete(_delete_viewer(device, cur), row):
+            raise HTTPException(403, detail="Deletion not permitted")
+    elif row["part"] not in parts:
         raise HTTPException(403, detail="Part is read-only")
     if row["revision"] != revision:
         raise HTTPException(409, detail="Revision changed")
@@ -181,14 +235,18 @@ def _store_new(op, source, content, name, saved):
 
 
 def mutate(kind, device, operation_id, fields, upload=None, row_id=None, revision=None):
-    member = require_viewer(device)
-    actor = _actor(member)
+    if kind == "delete":
+        member = check_deletion(device, row_id)
+        actor = _actor(member) if device.get("member_id") not in (None, "") else "system:hidden-admin:v1"
+    else:
+        member = require_viewer(device)
+        actor = _actor(member)
     key, _ = operation_key(operation_id)
     if row_id is not None and revision is None:
         raise HTTPException(428, detail="expected_revision required")
     if kind == "create" and fields["part"] not in PARTS:
         raise HTTPException(422, detail="Invalid part")
-    if not _parts(member) or (kind == "create" and fields["part"] not in _parts(member)):
+    if kind != "delete" and (not _parts(member) or (kind == "create" and fields["part"] not in _parts(member))):
         raise HTTPException(403, detail="Part is read-only")
     content = b""
     name = ""
@@ -209,7 +267,7 @@ def mutate(kind, device, operation_id, fields, upload=None, row_id=None, revisio
 
     def validate(cur):
         nonlocal authorized_part
-        checked = _checked(cur, device, fields, row_id, revision)
+        checked = _checked(cur, kind, device, fields, row_id, revision)
         authorized_part = checked["part"] if checked else fields["part"]
 
     op, claimed, conflict = repo.reserve(actor, key, kind, request_hash, validate)
@@ -218,7 +276,7 @@ def mutate(kind, device, operation_id, fields, upload=None, row_id=None, revisio
     if not claimed:
         if op["state"] == "processing":
             return 202, {"state": "processing", "cleanup": "pending"}
-        if op["result_body"].get("part") not in _parts(member):
+        if kind != "delete" and op["result_body"].get("part") not in _parts(member):
             raise HTTPException(403, detail="Part is read-only")
         cleanup.run(execute=True, actor=actor, key=key)
         return op["result_status"], {**op["result_body"], **_result(op)}
@@ -227,8 +285,8 @@ def mutate(kind, device, operation_id, fields, upload=None, row_id=None, revisio
         file_values = _store_new(op, source, content, name, saved) if kind != "delete" else {}
         with repo.transaction() as cur:
             repo.require_attempt(cur, op)
-            old = _checked(cur, device, fields, row_id, revision)
-            body = _publish(cur, op, old, fields, file_values)
+            old = _checked(cur, kind, device, fields, row_id, revision)
+            body = _publish(cur, op, old, fields, file_values, member.get("id"))
             repo.finish(cur, op, 200, body)
     except Exception as exc:
         # A lost commit acknowledgement must never retire published objects.
@@ -256,7 +314,7 @@ def mutate(kind, device, operation_id, fields, upload=None, row_id=None, revisio
     return 200, {**body, **_result(op)}
 
 
-def _publish(cur, op, old, fields, values):
+def _publish(cur, op, old, fields, values, creator_id):
     org = repo.tenant()
     key = str(op["operation_id"])
     body = {"operation_id": key, "part": old["part"] if old else fields["part"]}
@@ -279,7 +337,8 @@ def _publish(cur, op, old, fields, values):
                     "WHERE organization_id=%s AND id=%s RETURNING *", (*changes.values(), org, old["id"]))
     else:
         now = repo.db_now(cur)
-        changes = {**fields, **values, "organization_id": org, "created_at": now, "updated_at": now}
+        changes = {**fields, **values, "organization_id": org, "created_at": now, "updated_at": now,
+                   "created_by_member_id": creator_id}
         if changes["sort_order"] is None:
             cur.execute("SELECT COALESCE(MAX(sort_order),-1) AS n FROM bowings WHERE organization_id=%s "
                         "AND performance_id=%s AND piece=%s AND part=%s",
