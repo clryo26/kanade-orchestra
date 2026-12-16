@@ -1780,7 +1780,9 @@ for (const width of [1440, 390]) {
       await expect(root.locator('[data-tuner-canvas]')).toHaveCSS('border-top-color', high ? 'rgb(207, 187, 174)' : 'rgb(99, 69, 51)');
       await expect(root.locator('.tuner-meter-labels')).toBeVisible();
       await expect(root.locator('.tuner-meter-labels')).toHaveCSS('color', high ? 'rgb(244, 232, 220)' : 'rgb(207, 187, 174)');
-      await expect(root.locator('.tuner-meter-references')).toBeVisible();
+      const references = root.locator('.tuner-meter-references');
+      await expect(references.getByText(/純正長3度/)).toBeVisible();
+      await expect(references.getByText(/純正短3度/)).toBeVisible();
       await expect(root.locator('[data-tuner-legend]')).toContainText('平均律');
       await expect(root.locator('[data-tuner-legend]')).toBeVisible();
       await expect(root.locator('[data-tuner-judgment]')).toContainText('低い');
@@ -1800,7 +1802,11 @@ for (const width of [1440, 390]) {
     }
 
     await settings();
+    // Resuming capture reloads preferences. Save the chosen display settings
+    // through the UI so the permission-error assertion still runs in high contrast.
+    await root.locator('[data-tuner-persist]').check();
     await root.locator('[data-tuner-tolerance]').selectOption('10');
+    await expect(root.locator('[data-tuner-persist]')).toBeChecked();
     await showTunerTab(page, '測定');
     await expect(root.locator('[data-tuner-judgment]')).toContainText('合っています');
     await expect(root.locator('[data-tuner-judgment]')).toHaveCSS('color', 'rgb(94, 227, 155)');
@@ -1874,6 +1880,8 @@ for (const width of [1440, 390]) {
     await root.locator('[data-tuner-pause]').click();
     await expect(status).toBeVisible();
     await expect(status).toContainText('マイクの使用が許可されていません');
+    await expect(root).toHaveAttribute('data-theme', 'auto');
+    await expect(root).toHaveAttribute('data-contrast', 'high');
     await expect(status).toHaveCSS('background-color', 'rgb(48, 32, 25)');
     await expect(status).toHaveCSS('color', 'rgb(244, 232, 220)');
     await expect(status).toHaveCSS('border-top-color', 'rgb(207, 187, 174)');

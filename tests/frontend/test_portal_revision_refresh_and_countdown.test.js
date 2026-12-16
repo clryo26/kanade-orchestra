@@ -102,7 +102,7 @@ describe('changed asset versions', () => {
     test.each([
         '/static/js/modules/bootstrap_loader.js?v=20261216-eva-home1',
         '/static/js/modules/navigation/helpers.js?v=20261216-eva-home1',
-        '/static/js/auth_feature.js?v=20261216-eva-screens2',
+        '/static/js/auth_feature.js?v=20261216-eva-screens3',
         '/static/js/modules/navigation/menu.js?v=20261216-eva-home1',
         '/static/js/modules/navigation/events.js?v=20261216-1',
         '/static/js/modules/admin_system/diagnostics.js?v=20261019-jst1',
@@ -114,6 +114,6 @@ describe('changed asset versions', () => {
 
     test('requests the matching EVA stylesheet revision', () => {
         const authFeature = readSource('src/static/js/auth_feature.js');
-        expect(authFeature).toContain("loadThemeStylesheet('/static/css/eva_theme.css?v=20261216-eva-screens2'");
+        expect(authFeature).toContain("loadThemeStylesheet('/static/css/eva_theme.css?v=20261216-eva-screens3'");
     });
 });

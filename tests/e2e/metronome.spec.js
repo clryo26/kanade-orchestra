@@ -585,10 +585,17 @@ for (const width of [1440, 390]) {
         .toBeLessThanOrEqual(1);
     }
     await showTab(page, '楽曲');
+    await root.locator('[data-metronome-score-meter]').fill('3/4');
+    await root.locator('[data-metronome-score-count]').fill('2');
+    await root.locator('[data-metronome-add-bars]').click();
     const bars = root.locator('[data-metronome-bar-runs]');
+    await expect(root.locator('[data-metronome-score-status]')).toContainText('2 小節を追加しました');
     await expect(bars).toContainText('3/4');
     await expect(bars.locator('.metronome-preset').first()).toHaveCSS('background-color', 'rgb(26, 18, 21)');
     await expect(root.locator('.metronome-score-live')).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+    // Keep the click running during microphone setup and analysis.
+    await root.locator('[data-metronome-score-enabled]').uncheck();
+    await expect(bars).toContainText('3/4');
     await showTab(page, '練習');
     await root.locator('[data-metronome-add-step]').click();
     await expect(root.locator('[data-metronome-steps]')).toContainText('1. 演奏');
@@ -597,6 +604,7 @@ for (const width of [1440, 390]) {
     await expect(state).toHaveText(/再生中/);
     await showTab(page, '演奏解析');
     await root.locator('[data-metronome-mic]').click();
+    await expect(root.locator('[data-metronome-chip-input]')).toContainText('使用中');
     await root.locator('[data-metronome-analysis-start]').click();
     await root.locator('[data-metronome-analysis-stop]').click();
     const result = root.locator('[data-metronome-analysis-result] .metronome-table').first();
@@ -604,6 +612,7 @@ for (const width of [1440, 390]) {
     await expect(result).toHaveCSS('background-color', 'rgb(26, 18, 21)');
     await root.getByRole('button', { name: 'マイクを止める', exact: true }).click();
     await expect.poll(async () => (await probe(page)).tracks.every((track) => track === 'ended')).toBe(true);
+    await expect(state).toHaveText(/再生中/);
     await showTab(page, '基本');
     await play.click();
     await expect(state).toHaveText('停止中');
@@ -615,11 +624,16 @@ for (const width of [1440, 390]) {
     const tuner = root.locator('[data-tuner-root]');
     await start.click();
     await page.waitForFunction(() => Boolean(window.PortalTunerLauncher));
-    await expect.poll(async () => (await tuner.count()) > 0 ||
-      ((await start.isVisible()) && (await start.isEnabled()))).toBe(true);
-    if (await start.isVisible() && await start.isEnabled()) await start.click();
+    // A cold launcher asks for another explicit tap after its script loads.
+    if (await root.getByText('チューナーを準備しています。もう一度押してください。', { exact: true }).isVisible()) {
+      await start.click();
+    }
     await expect(tuner).toHaveCSS('background-color', 'rgb(26, 18, 21)');
     await expect(tuner.locator('[data-tuner-canvas]')).toHaveCSS('background-color', 'rgb(6, 4, 5)');
     await expect(tuner.locator('[data-tuner-chip-mic]')).toContainText('使用中');
+    await expect.poll(async () => (await probe(page)).gum).toBe(2);
+    await root.getByRole('button', { name: 'チューナーを閉じる', exact: true }).click();
+    await expect(tuner).toHaveCount(0);
+    await expect.poll(async () => (await probe(page)).tracks).toEqual(['ended', 'ended']);
   });
 }

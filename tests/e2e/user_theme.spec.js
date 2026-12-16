@@ -98,9 +98,9 @@ async function prepare(page, opts = {}) {
   });
   await page.route('**/static/css/eva_theme.css?*', async (route) => {
     state.assets.push('css');
-    state.cssAttempts++;
+    const attempt = ++state.cssAttempts;
     await opts.cssGate?.promise;
-    if (state.cssAttempts <= (opts.cssFailures || 0)) return route.abort();
+    if (attempt <= (opts.cssFailures || 0)) return route.abort();
     return route.continue();
   });
   await page.route('https://fonts.googleapis.com/**', async (route) => {
@@ -960,14 +960,21 @@ test('a separate device uses the latest theme while revalidating its old bootstr
 
 test('EVA CSS timeout offers retry even when the fonts are ready', async ({ page }) => {
   const pending = gate();
-  const state = await prepare(page, { theme: 'eva', revisit: true, cssGate: pending });
+  // End the timed-out network request before retrying the same URL. Chromium
+  // can otherwise reuse its in-flight response for the newly inserted link.
+  const cssFailed = page.waitForEvent('requestfailed', {
+    predicate: (request) => new URL(request.url()).pathname === '/static/css/eva_theme.css',
+  });
+  const state = await prepare(page, { theme: 'eva', revisit: true, cssGate: pending, cssFailures: 1 });
   try {
     await expect(page.locator('#portalStartupPanel')).toHaveAttribute('data-theme-recovery', '', { timeout: 10000 });
     await expect(page.locator('#portalStartupRetryButton')).toBeVisible();
     await expect(memberPanel(page)).toBeHidden();
+    expect(state.cssAttempts).toBe(1);
   } finally {
     pending.release();
   }
+  await cssFailed;
   await page.locator('#portalStartupRetryButton').click();
   await expect(memberPanel(page)).toBeVisible();
   await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
@@ -1074,6 +1081,7 @@ async function compareThemeRoundTrip(page, surface, testInfo, name) {
   await applyCoverageTheme(page, 'eva');
   await expectPageWidth(page);
   await applyCoverageTheme(page, 'normal');
+  await expect(surface).toBeVisible();
   const after = await surface.screenshot({ animations: 'disabled', caret: 'hide' });
   if (!before.equals(after)) {
     await Promise.all([
@@ -1256,6 +1264,7 @@ for (const width of [1440, 390]) {
         const tab = tabs.and(section.locator('[data-tab="' + key + '"]'));
         await tab.click();
         await expect(tab).toHaveClass(/\bactive\b/);
+        await expect(section.locator(':scope > .tab-content:visible')).toHaveCount(1);
         await expect(tab).toHaveCSS('background-color', 'rgb(240, 135, 36)');
         await expect(tab).toHaveCSS('color', 'rgb(6, 4, 5)');
         await expectPageWidth(page);
@@ -1410,6 +1419,7 @@ for (const width of [1440, 390]) {
       const sample = await canvas.evaluate((element) => Array.from(element.getContext('2d')
         .getImageData(Math.floor(element.width / 4), Math.floor(element.height * 3 / 4), 1, 1).data));
       expect(sample).toEqual([51, 102, 204, 255]);
+      const originalWidth = await canvas.evaluate((element) => element.width);
       const normal = await pixels();
       await applyCoverageTheme(page, 'eva');
       // Render a new canvas at the same scale. A comparison of the original
@@ -1433,6 +1443,7 @@ for (const width of [1440, 390]) {
       expect(eva === normal, label + ' pixels').toBe(true);
       await page.locator('#sheetViewerZoomIn').click();
       await expect(page.locator('#sheetViewerStatus')).toHaveText('1ページ');
+      await expect.poll(() => canvas.evaluate((element) => element.width)).toBeGreaterThan(originalWidth);
       await expect(page.locator('.sheet-viewer-body')).toHaveCSS('overflow-x', 'auto');
       await expectPageWidth(page);
       await applyCoverageTheme(page, 'normal');
@@ -1469,12 +1480,49 @@ for (const width of [1440, 390]) {
       await expect(summary).toBeVisible();
       if (await summary.evaluate((node) => !node.closest('details').open)) await summary.click();
     }
-    const compareImage = async (media, frame, expectedColor, label) => {
-      await media.evaluate((element) => element.decode());
-      const before = await media.screenshot({ animations: 'disabled' });
+    const compareImage = async (media, frame, expectedColor, label, reopen) => {
+      // The toolbar can move the image by fractional pixels or change how
+      // much of it fits in the viewport. Sample the full decoded image at
+      // native scale and check the actual viewer applies no color effects.
+      const pixels = async () => {
+        await expect(media).toBeVisible();
+        const result = await media.evaluate(async (element) => {
+          await element.decode();
+          const surface = document.createElement('canvas');
+          surface.width = element.naturalWidth;
+          surface.height = element.naturalHeight;
+          const context = surface.getContext('2d');
+          context.drawImage(element, 0, 0);
+          const effects = [];
+          for (let node = element; node; node = node.parentElement) {
+            const style = getComputedStyle(node);
+            if (style.opacity !== '1' || style.filter !== 'none' || style.mixBlendMode !== 'normal') {
+              effects.push([style.opacity, style.filter, style.mixBlendMode]);
+            }
+          }
+          const { data } = context.getImageData(0, 0, surface.width, surface.height);
+          let white = false;
+          let dark = false;
+          let opaque = true;
+          for (let index = 0; index < data.length; index += 4) {
+            const [red, green, blue, alpha] = data.subarray(index, index + 4);
+            white ||= red >= 250 && green >= 250 && blue >= 250;
+            dark ||= red <= 10 && green <= 10 && blue <= 10;
+            opaque &&= alpha === 255;
+          }
+          return { image: surface.toDataURL(), effects, white, dark, opaque };
+        });
+        expect(result.effects, label + ' viewer color effects').toEqual([]);
+        expect(result, label + ' opaque fixture with paper and ink').toMatchObject({
+          white: true, dark: true, opaque: true,
+        });
+        return Buffer.from(result.image.split(',')[1], 'base64');
+      };
+      const before = await pixels();
       await applyCoverageTheme(page, 'eva');
+      if (reopen) await reopen();
       await expect(frame).toHaveCSS('background-color', expectedColor);
-      const after = await media.screenshot({ animations: 'disabled' });
+      const after = await pixels();
       if (!before.equals(after)) {
         await Promise.all([
           writeFile(testInfo.outputPath(label + '-normal.png'), before),
@@ -1500,10 +1548,20 @@ for (const width of [1440, 390]) {
     await openCoverageMenu(page, 'アルバム', width);
     await page.locator('.album-photo-open-btn img').evaluate((element) => element.decode());
     expect(photoRequests).toEqual(['/api/albums/1/photos/2/thumbnail']);
-    await page.locator('.album-photo-open-btn').click();
-    await compareImage(page.locator('#albumPhotoViewerImage'), page.locator('#albumPhotoViewer'), 'rgb(6, 4, 5)', 'album');
+    const photo = page.locator('.album-photo-open-btn');
+    const viewer = page.locator('#albumPhotoViewer');
+    const closePhoto = page.locator('#albumPhotoViewerCloseBtn');
+    const original = page.locator('#albumPhotoViewerImage');
+    await photo.click();
+    await compareImage(original, viewer, 'rgb(6, 4, 5)', 'album', async () => {
+      await closePhoto.click();
+      await expect(viewer).toBeHidden();
+      await expect(original).not.toHaveAttribute('src');
+      await photo.click();
+      await expect(original).toHaveAttribute('src', '/api/albums/1/photos/2');
+    });
     expect(photoRequests).toContain('/api/albums/1/photos/2');
-    await page.locator('#albumPhotoViewerCloseBtn').click();
-    await expect(page.locator('#albumPhotoViewer')).toBeHidden();
+    await closePhoto.click();
+    await expect(viewer).toBeHidden();
   });
 }

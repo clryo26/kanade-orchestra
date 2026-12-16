@@ -488,7 +488,8 @@
         --bs-table-active-color: var(--eva-text);
     }
 
-    [data-portal-theme="eva"] .table :is(tr, td, th)[aria-selected="true"] {
+    [data-portal-theme="eva"] .table tr[aria-selected="true"] > :is(td, th),
+    [data-portal-theme="eva"] .table :is(td, th)[aria-selected="true"] {
         --bs-table-bg-state: var(--eva-raised);
         --bs-table-color-state: var(--eva-text);
     }
@@ -831,6 +832,15 @@
         background-color: var(--eva-raised);
         border-color: var(--line);
         color: var(--tuner-muted);
+    }
+
+    /* Keep data cells legible while their existing table wrappers scroll. */
+    [data-portal-theme="eva"] #databaseRecordsTable tbody td,
+    [data-portal-theme="eva"] .tuner :is([data-tuner-events], [data-tuner-harmonic-compare])
+        .tuner-table td:not(:first-child) {
+        overflow-wrap: normal;
+        word-break: normal;
+        white-space: nowrap;
     }
 
     [data-portal-theme="eva"] .tuner :is(.tuner-meter-scale, .tuner-level-bar, .tuner-beat) {
