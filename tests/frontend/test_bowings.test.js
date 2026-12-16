@@ -136,6 +136,43 @@ test.each([
     }
 });
 
+test('renders image tiles before PDF rows and limits PDF write controls to editable parts', async () => {
+    const h = harness();
+    const editablePdf = { ...row, heading: 'A' };
+    const image = { ...editablePdf, id: 8, kind: 'image', name: '奏法.webp', sort_order: 1 };
+    const readOnlyPdf = { ...row, id: 9, part: '2nd Violin', name: '第2パート.pdf' };
+    h.sheet.call.mockResolvedValueOnce(listing(['1st Violin'], [editablePdf, image, readOnlyPdf]));
+    await h.view.open();
+
+    const hasClass = (item, className) => item?.className?.split(/\s+/).includes(className);
+    const nodes = descendants(h.host);
+    const pdfRows = nodes.filter((item) => hasClass(item, 'list-group-item'));
+    expect(pdfRows).toHaveLength(2);
+    for (const [pdf, buttons] of [
+        [editablePdf, ['表示', 'DL', '差し替え', '削除']],
+        [readOnlyPdf, ['表示', 'DL']],
+    ]) {
+        const matchingRows = pdfRows.filter((item) => item.children.some((child) => child.textContent === pdf.name));
+        expect(matchingRows).toHaveLength(1);
+        expect(descendants(matchingRows[0]).filter((item) => item.tag === 'button').map((item) => item.textContent))
+            .toEqual(buttons);
+    }
+    expect(nodes.some((item) => item.textContent === 'PDF')).toBe(false);
+
+    const part = h.find('summary', '1st Violin').parent;
+    const headingIndex = part.children.indexOf(h.find('h5', editablePdf.heading));
+    expect(headingIndex).toBeGreaterThanOrEqual(0);
+    const [grid, pdfList] = part.children.slice(headingIndex + 1);
+    expect(hasClass(grid, 'bowing-grid')).toBe(true);
+    expect(hasClass(pdfList, 'list-group')).toBe(true);
+    expect(pdfList.children.map((item) => item.children[0].textContent)).toEqual([editablePdf.name]);
+    const tiles = nodes.filter((item) => hasClass(item, 'bowing-file'));
+    expect(tiles).toHaveLength(1);
+    expect(grid.children).toContain(tiles[0]);
+    expect(descendants(tiles[0]).some((item) => item.textContent === image.name)).toBe(true);
+    expect(descendants(tiles[0]).some((item) => hasClass(item, 'bowing-thumbnail'))).toBe(true);
+});
+
 test.each([
     [403, 'Part is read-only', 'このパートのボウイングは変更できません。自分のパートだけ変更できます。'],
     [403, 'Registered member required', '団員の登録を確認できないため、利用できません。'],

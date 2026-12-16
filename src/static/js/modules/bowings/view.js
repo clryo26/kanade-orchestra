@@ -220,9 +220,18 @@
                     const partNode = details([id, piece, part], part, false);
                     for (const section of groupByHeading(byPart.get(part))) {
                         if (section.heading) partNode.append(element('h5', 'bowing-heading', section.heading));
-                        const grid = element('div', 'bowing-grid');
-                        grid.append(...section.files.map(fileCard));
-                        partNode.append(grid);
+                        const images = section.files.filter((file) => file.kind === 'image');
+                        const pdfs = section.files.filter((file) => file.kind !== 'image');
+                        if (images.length) {
+                            const grid = element('div', 'bowing-grid');
+                            grid.append(...images.map(fileCard));
+                            partNode.append(grid);
+                        }
+                        if (pdfs.length) {
+                            const pdfList = element('div', 'list-group my-2');
+                            pdfList.append(...pdfs.map(pdfRow));
+                            partNode.append(pdfList);
+                        }
                     }
                     pieceNode.append(partNode);
                 }
@@ -237,41 +246,53 @@
         updateControls();
     }
 
+    function changeControls(file, replaceClass, removeClass) {
+        if (!editable(file.part)) return [];
+        const input = element('input');
+        input.type = 'file';
+        input.accept = api().accept;
+        input.hidden = true;
+        const replace = button('差し替え', () => {
+            if (!locked() && editable(file.part)) input.click();
+        }, replaceClass);
+        input.addEventListener('change', () => {
+            const selected = input.files[0];
+            input.value = '';
+            if (selected) startChange(file, selected);
+        });
+        const remove = button('削除', () => startChange(file), removeClass);
+        replace.dataset.bowingWrite = remove.dataset.bowingWrite = '';
+        return [input, replace, remove];
+    }
+
     function fileCard(file) {
         const card = element('div', 'bowing-file');
         const preview = element('div', 'bowing-preview');
-        const opener = button('', () => file.kind === 'pdf' ? openPdf(file) : openImage(file, opener),
+        const opener = button('', () => openImage(file, opener),
             'btn btn-outline-secondary bowing-preview-button');
-        const frame = element('span', 'bowing-thumbnail', file.kind === 'pdf' ? 'PDF' : '画像');
+        const frame = element('span', 'bowing-thumbnail', '画像');
         opener.append(frame, element('span', 'bowing-name', file.name));
         preview.append(opener);
         card.append(preview);
         const actions = element('div', 'bowing-actions');
-        actions.append(button('DL', (event) => download(file.id, event.currentTarget)));
-        if (editable(file.part)) {
-            const input = element('input');
-            input.type = 'file';
-            input.accept = api().accept;
-            input.hidden = true;
-            const replace = button('差し替え', () => {
-                if (!locked() && editable(file.part)) input.click();
-            });
-            input.addEventListener('change', () => {
-                const selected = input.files[0];
-                input.value = '';
-                if (selected) startChange(file, selected);
-            });
-            const remove = button('削除', () => startChange(file));
-            replace.dataset.bowingWrite = remove.dataset.bowingWrite = '';
-            actions.append(input, replace, remove);
-        }
+        actions.append(button('DL', (event) => download(file.id, event.currentTarget)), ...changeControls(file));
         card.append(actions);
-        if (file.kind === 'image') {
-            const key = thumbnailKey(file);
-            thumbnailTargets.set(key, { preview, frame, file });
-            if (thumbnails.has(key)) showThumbnail(key);
-        }
+        const key = thumbnailKey(file);
+        thumbnailTargets.set(key, { preview, frame, file });
+        if (thumbnails.has(key)) showThumbnail(key);
         return card;
+    }
+
+    function pdfRow(file) {
+        const row = element('div', 'list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2');
+        const actions = element('span', 'd-flex flex-wrap justify-content-end gap-2 ms-auto');
+        actions.append(
+            button('表示', () => openPdf(file), 'btn btn-sm btn-outline-primary'),
+            button('DL', (event) => download(file.id, event.currentTarget), 'btn btn-sm btn-primary'),
+            ...changeControls(file, 'btn btn-sm btn-outline-secondary', 'btn btn-sm btn-outline-danger'),
+        );
+        row.append(element('span', '', file.name), actions);
+        return row;
     }
 
     const thumbnailKey = (file) => file.id + ':' + file.revision;
