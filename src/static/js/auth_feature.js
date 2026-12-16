@@ -3,6 +3,215 @@
 var appState = window.portalRuntimeContext.appState;
 var $ = window.portalRuntimeContext.getById;
 
+var PORTAL_AUTH_CHANGE_KEY = 'portalAuthChanged';
+var EVA_FONT_URL = 'https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&family=Share+Tech+Mono&family=Shippori+Mincho+B1:wght@800&display=swap';
+
+function portalThemeState() {
+    return appState.portalTheme ??= {
+        saved: null, available: false, applied: 'normal', draft: '', saving: false,
+        temporaryNormal: false, published: false, assets: null, revision: 0, application: 0,
+        controller: new AbortController(),
+    };
+}
+
+function resetPortalTheme() {
+    appState.portalTheme?.controller.abort();
+    appState.portalTheme = null;
+    setPortalThemeAppearance('normal');
+    window.portalStartup?.clearThemeRetry?.();
+    renderPortalThemeSettings();
+}
+
+function setPortalThemeAppearance(theme, fonts = []) {
+    const root = typeof document === 'undefined' ? null : document.documentElement;
+    if (!root?.setAttribute || !root?.removeAttribute) return;
+    if (theme === 'eva') {
+        root.setAttribute('data-portal-theme', theme);
+        root.setAttribute('data-eva-fonts', fonts.join(' '));
+    } else {
+        root.removeAttribute('data-portal-theme');
+        root.removeAttribute('data-eva-fonts');
+    }
+}
+
+function loadThemeStylesheet(url, timeout, signal) {
+    if (signal.aborted) return Promise.resolve(false);
+    return new Promise((resolve) => {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = url;
+        const finish = (loaded) => {
+            clearTimeout(timer);
+            link.onload = link.onerror = null;
+            if (!loaded) {
+                link.remove();
+                signal.removeEventListener('abort', cancel);
+            }
+            resolve(loaded);
+        };
+        const cancel = () => finish(false);
+        const timer = setTimeout(cancel, timeout);
+        link.onload = () => finish(true);
+        link.onerror = cancel;
+        signal.addEventListener('abort', cancel, { once: true });
+        document.head.appendChild(link);
+    });
+}
+
+async function prepareEvaFonts(signal) {
+    const deadline = performance.now() + 3000;
+    const loaded = await loadThemeStylesheet(EVA_FONT_URL, 3000, signal);
+    if (!loaded || !document.fonts || signal.aborted) return [];
+    const ready = new Set();
+    const faces = [
+        ['body', ['500 16px "Barlow Condensed"', '700 16px "Barlow Condensed"'], 'EVA 012 ABC'],
+        ['heading', ['800 16px "Shippori Mincho B1"'], document.body.textContent + '奏オケ画面テーマ通常設定'],
+        ['mono', ['400 16px "Share Tech Mono"'], '0123456789'],
+    ];
+    let timer;
+    let cancel;
+    try {
+        await Promise.race([
+            Promise.all(faces.map(async ([key, specs, sample]) => {
+                try {
+                    const groups = await Promise.all(specs.map((spec) => document.fonts.load(spec, sample)));
+                    if (performance.now() <= deadline && groups.every((group) => group.length)) ready.add(key);
+                } catch { /* This family stays on its fallback for this application. */ }
+            })),
+            new Promise((resolve) => {
+                cancel = resolve;
+                signal.addEventListener('abort', cancel, { once: true });
+                timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
+            }),
+        ]);
+        return [...ready];
+    } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', cancel);
+    }
+}
+
+function prepareEvaTheme(state) {
+    if (state.assets) return state.assets;
+    const attempt = new AbortController();
+    const signal = state.controller.signal;
+    const cancel = () => attempt.abort();
+    signal.addEventListener('abort', cancel, { once: true });
+    attempt.signal.addEventListener('abort', () => signal.removeEventListener('abort', cancel), { once: true });
+    state.assetAttempt = attempt;
+    state.assets = (async () => {
+        const fonts = prepareEvaFonts(attempt.signal);
+        if (!await loadThemeStylesheet('/static/css/eva_theme.css?v=20261216-2', 5000, attempt.signal)) {
+            cancel();
+            if (state.assetAttempt === attempt) state.assets = null;
+            return null;
+        }
+        return await fonts;
+    })();
+    return state.assets;
+}
+
+function applyPortalTheme(state, theme, fonts) {
+    state.applied = theme;
+    setPortalThemeAppearance(theme, fonts);
+    if (theme === 'normal') {
+        state.assetAttempt?.abort();
+        state.assetAttempt = null;
+        state.assets = null;
+    }
+    renderPortalThemeSettings();
+}
+
+function receivePortalTheme(theme, revision) {
+    if (appState.portalThemeSuspended) return;
+    const state = portalThemeState();
+    if (revision !== undefined && (revision !== state.revision || state.saving)) return;
+    const application = ++state.application;
+    const previouslyAvailable = state.available;
+    const previous = state.saved;
+    state.available = theme === 'normal' || theme === 'eva';
+    if (state.available) state.saved = theme;
+    if (!state.available || !previouslyAvailable || previous !== state.saved) state.draft = state.saved || '';
+    renderPortalThemeSettings();
+    if (!state.published || !state.available || state.temporaryNormal) return;
+    if (theme === 'normal') {
+        if (state.applied !== 'normal') applyPortalTheme(state, 'normal');
+    } else if (state.applied !== 'eva') {
+        void prepareEvaTheme(state).then((fonts) => {
+            if (appState.portalTheme === state && state.application === application) {
+                if (fonts) applyPortalTheme(state, 'eva', fonts);
+                else renderPortalThemeSettings();
+            }
+        });
+    }
+}
+
+function renderPortalThemeSettings(opening = false) {
+    const byId = window.portalRuntimeContext.getById;
+    const form = byId?.('portalThemeForm');
+    const save = byId?.('portalThemeSave');
+    const status = byId?.('portalThemeStatus');
+    if (!form?.querySelectorAll || !save || !status) return;
+    const state = appState.portalTheme;
+    const generation = appState.portalAuthGeneration || '';
+    if (opening && state && !state.saving) state.draft = state.saved || '';
+    const enabled = Boolean(state?.available && !state.saving);
+    for (const radio of form.querySelectorAll('input[name="portal-theme"]')) {
+        radio.checked = state?.draft === radio.value;
+        radio.disabled = !enabled;
+    }
+    save.disabled = !enabled;
+    status.textContent = !state?.available
+        ? '画面テーマの設定を取得できません。' + (state?.saved ? ' 最後に確認できた設定を表示しています。' : '')
+        : state.saved === 'eva' && state.applied === 'normal'
+            ? '保存済みの設定は EVA です。現在は通常で表示しています。' : '';
+    form.onchange = (event) => {
+        if (!enabled || appState.portalTheme !== state) return;
+        state.draft = event.target.value;
+        if (state.draft === 'eva') void prepareEvaTheme(state);
+    };
+    form.onsubmit = (event) => {
+        event.preventDefault();
+        void savePortalTheme(state, generation);
+    };
+}
+
+async function savePortalTheme(state, generation) {
+    if (!state?.available || state.saving || !state.draft || appState.portalTheme !== state
+        || (appState.portalAuthGeneration || '') !== generation) return;
+    const theme = state.draft;
+    const deviceId = portalDeviceId();
+    state.saving = true;
+    state.revision++;
+    state.application++;
+    renderPortalThemeSettings();
+    try {
+        const fonts = theme === 'eva' ? await prepareEvaTheme(state) : [];
+        if (appState.portalTheme !== state) return;
+        if (!fonts) throw new Error('EVA の配色を読み込めませんでした。再試行してください。');
+        const response = await fetchWithTimeout('/api/auth/theme', {
+            method: 'PUT', cache: 'no-store', signal: state.controller.signal,
+            headers: { 'Content-Type': 'application/json', 'X-Device-Id': deviceId, 'X-Auth-Generation': generation },
+            body: JSON.stringify({ theme }),
+        }, PORTAL_TIMEOUT_MUTATION);
+        const result = await response.json().catch(() => ({}));
+        if (appState.portalTheme !== state) return;
+        if (!response.ok || result.theme !== theme) {
+            throw new Error(typeof result.detail === 'string' ? result.detail : '画面テーマを保存できませんでした。再試行してください。');
+        }
+        state.saved = theme;
+        state.temporaryNormal = false;
+        applyPortalTheme(state, theme, fonts);
+        showAlert('画面テーマを保存しました', 'success');
+    } catch (error) {
+        if (appState.portalTheme === state) showAlert(error.message || '画面テーマを保存できませんでした。', 'danger');
+    } finally {
+        state.revision++;
+        state.saving = false;
+        if (appState.portalTheme === state) renderPortalThemeSettings();
+    }
+}
+
 function portalDeviceName() {
     const platform = navigator.platform || 'unknown';
     const language = navigator.language || '';
@@ -87,7 +296,7 @@ async function isPortalAuthenticated(options = {}) {
             if (window.portalStartup) window.portalStartup.mark('AUTH_END', { status: 'unauthenticated' });
             return { status: 'unauthenticated', device: null, error: null };
         }
-        applyPortalAuthDevice(result.device || {});
+        applyPortalAuthDevice(result.device || {}, response.context.themeRevision);
         notePortalAuthCheckApplied(response);
         if (window.portalStartup) window.portalStartup.mark('AUTH_END', { status: 'authenticated' });
         return { status: 'authenticated', device: result.device || null, error: null };
@@ -99,6 +308,7 @@ async function isPortalAuthenticated(options = {}) {
 }
 
 function showPortalLogin() {
+    resetPortalTheme();
     // Panels are hidden directly here (also on session expiry): release the tuner's microphone first.
     if (typeof window.portalTunerLeave === 'function') window.portalTunerLeave('login');
     closePortalDrawer();
@@ -186,6 +396,7 @@ async function handlePortalLogin() {
         return;
     }
     advancePortalAuthTransition();
+    const transition = appState.portalAuthTransition;
     const response = await fetchWithTimeout('/api/auth/portal-login', jsonOptions('POST', {
         name,
         part,
@@ -195,6 +406,7 @@ async function handlePortalLogin() {
         user_agent: navigator.userAgent || ''
     }), PORTAL_TIMEOUT_MUTATION);
     const result = await response.json().catch(() => ({}));
+    if (transition !== appState.portalAuthTransition) return;
     if (!response.ok) {
         const detail = typeof result === 'object' && result.detail ? String(result.detail) : '';
         const message = detail || (response.status === 404 ? '該当する団員が見つかりません' : '名前またはパスワードが違います');
@@ -206,6 +418,7 @@ async function handlePortalLogin() {
         showMemberPasswordSetup(name, part);
         return;
     }
+    appState.portalAuthGeneration = result.authenticated_at || '';
     appState.currentUserPermission = result.permission || '';
     appState.currentUserMemberId = result.member_id ?? null;
     appState.currentUserName = result.member_name || '';
@@ -216,6 +429,8 @@ async function handlePortalLogin() {
     localStorage.setItem(window.portalRuntimeContext.PORTAL_AUTH_KEY, 'true');
     appState.portalAuthVerified = true;
     appState.lastPortalSessionVerifiedAt = Date.now();
+    localStorage.setItem(PORTAL_AUTH_CHANGE_KEY, window.crypto?.randomUUID?.() || String(Math.random()));
+    receivePortalTheme(result.theme);
     try {
         await enterPortal();
     } catch (e) {
@@ -261,6 +476,7 @@ async function handleMemberPasswordSetup() {
 }
 
 async function logoutPortal() {
+    appState.portalThemeSuspended = true;
     advancePortalAuthTransition();
     // Release the microphone before awaiting the notification shutdown below.
     if (typeof window.portalTunerLeave === 'function') window.portalTunerLeave('logout');
@@ -277,6 +493,7 @@ async function logoutPortal() {
     }
     localStorage.removeItem(window.portalRuntimeContext.PORTAL_AUTH_KEY);
     localStorage.removeItem('userRole');
+    appState.portalAuthGeneration = '';
     appState.portalAuthVerified = false;
     appState.lastPortalSessionVerifiedAt = 0;
     appState.lastEssentialDataLoadedAt = 0;
@@ -290,4 +507,5 @@ async function logoutPortal() {
     closePortalDrawer();
     if (typeof resetPortalDataForAccountChange === 'function') resetPortalDataForAccountChange();
     showPortalLogin();
+    appState.portalThemeSuspended = false;
 }

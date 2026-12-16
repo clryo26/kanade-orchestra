@@ -13,6 +13,7 @@
     var _appReadyRecorded = false;  // Phase 2 計測: APP_READY 二重記録防止
     var _errorHandlersRegistered = false;
     var _retryInFlight = false;
+    var _themeRetry = false;
     var _watchdogTimer = null;
 
     function _getEl(id) {
@@ -26,6 +27,7 @@
 
     // 再試行ボタンを表示し、クリック時にretryFnを1回だけ実行する
     function _showRetry(opts) {
+        if (_themeRetry && !opts?.theme) return;
         var message = (opts && opts.message) ? opts.message : '通信に時間がかかっています。再試行してください。';
         var retryFn = (opts && typeof opts.retry === 'function') ? opts.retry : null;
         _setMessage(message);
@@ -40,6 +42,7 @@
         var newBtn = retryBtn.cloneNode(true);
         retryBtn.parentNode.replaceChild(newBtn, retryBtn);
         newBtn.hidden = false;
+        newBtn.disabled = false;
 
         newBtn.addEventListener('click', function () {
             if (_retryInFlight) return;
@@ -70,6 +73,7 @@
 
     // 再読み込みボタンを表示し、クリック時にlocation.reloadを実行する
     function _showReload(message) {
+        if (_themeRetry) return;
         _setMessage(message || '起動処理を完了できませんでした。');
 
         var retryBtn = _getEl('portalStartupRetryButton');
@@ -86,9 +90,47 @@
         }, { once: true });
     }
 
+    function _showThemeRetry(retry, openNormally) {
+        _themeRetry = true;
+        _isReady = false;
+        var panel = _getEl('portalStartupPanel');
+        if (panel) {
+            panel.setAttribute('data-theme-recovery', '');
+            panel.hidden = false;
+        }
+        _showRetry({ theme: true, retry: retry, message: 'EVA の配色を読み込めませんでした。再試行してください。' });
+        var normal = _getEl('portalStartupNormalThemeButton');
+        if (normal) {
+            normal.hidden = !openNormally;
+            normal.onclick = openNormally ? function () {
+                if (_retryInFlight) return;
+                normal.hidden = true;
+                var retryButton = _getEl('portalStartupRetryButton');
+                if (retryButton) retryButton.disabled = true;
+                void openNormally();
+            } : null;
+        }
+    }
+
+    function _clearThemeRetry(keepPanel) {
+        if (!_themeRetry) return;
+        _themeRetry = false;
+        var normal = _getEl('portalStartupNormalThemeButton');
+        if (normal) {
+            normal.hidden = true;
+            normal.onclick = null;
+        }
+        var retry = _getEl('portalStartupRetryButton');
+        if (retry) {
+            retry.hidden = true;
+            retry.parentNode.replaceChild(retry.cloneNode(true), retry);
+        }
+        if (!keepPanel) _ready();
+    }
+
     // 起動完了: 監視タイマーを解除し、APP_READYを記録して、起動画面を非表示にする
     function _ready() {
-        if (_isReady) return;
+        if (_isReady || _themeRetry) return;
         _isReady = true;
         if (_watchdogTimer !== null) {
             clearTimeout(_watchdogTimer);
@@ -100,7 +142,10 @@
             _mark('APP_READY');
         }
         var panel = _getEl('portalStartupPanel');
-        if (panel) panel.hidden = true;
+        if (panel) {
+            panel.hidden = true;
+            panel.removeAttribute?.('data-theme-recovery');
+        }
     }
 
     // Phase 2向けの最小計測実装
@@ -156,6 +201,8 @@
         mark: _mark,
         setMessage: _setMessage,
         showRetry: _showRetry,
+        showThemeRetry: _showThemeRetry,
+        clearThemeRetry: _clearThemeRetry,
         showReload: _showReload,
         ready: _ready,
         snapshot: _snapshot,

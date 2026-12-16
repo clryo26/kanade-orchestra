@@ -162,7 +162,7 @@ function isSamePortalMember(prevId, prevName, nextId, nextName) {
     return String(prevName || '') === String(nextName || '');
 }
 
-function applyPortalAuthDevice(device) {
+function applyPortalAuthDevice(device, themeRevision) {
     if (!device || typeof device !== 'object') return;
     const wasVerified = appState.portalAuthVerified === true;
     const prevId = appState.currentUserMemberId;
@@ -172,7 +172,14 @@ function applyPortalAuthDevice(device) {
         && !isSamePortalMember(prevId, prevName, device.member_id, device.member_name);
     if (memberChanged) advancePortalAuthTransition();
     const previousIdentity = typeof portalCacheIdentity === 'function' ? portalCacheIdentity() : '';
-    appState.portalAuthGeneration = device.authenticated_at || device.created_at || '';
+    const generation = device.authenticated_at || device.created_at || '';
+    const generationChanged = generation !== (appState.portalAuthGeneration || '');
+    if (generationChanged && !memberChanged && typeof resetPortalTheme === 'function') {
+        const published = appState.portalTheme?.published;
+        resetPortalTheme();
+        if (published) portalThemeState().published = true;
+    }
+    appState.portalAuthGeneration = generation;
     appState.portalAuthVerified = true;
     appState.lastPortalSessionVerifiedAt = Date.now();
     appState.currentUserMemberId = device.member_id ?? null;
@@ -192,6 +199,7 @@ function applyPortalAuthDevice(device) {
         window.location.reload();
         return;
     }
+    if (typeof receivePortalTheme === 'function') receivePortalTheme(device.theme, generationChanged ? undefined : themeRevision);
     if (typeof window.portalFileOperationsResume === 'function') void window.portalFileOperationsResume();
 }
 
@@ -223,6 +231,7 @@ var portalAuthCheckInFlight = null;
 // Authentication transitions are independent of response-cache invalidation:
 // saving data must not invalidate a concurrent session confirmation.
 function advancePortalAuthTransition() {
+    if (typeof resetPortalTheme === 'function') resetPortalTheme();
     appState.portalAuthTransition = (appState.portalAuthTransition || 0) + 1;
     portalAuthCheckInFlight = null;
     if (typeof window.resetPortalRequestWaits === 'function') window.resetPortalRequestWaits();
@@ -231,11 +240,11 @@ function advancePortalAuthTransition() {
 if (typeof window.addEventListener === 'function') {
     window.addEventListener('storage', (event) => {
         if (event.key === null || event.key === window.portalRuntimeContext.PORTAL_DEVICE_ID_KEY
-            || event.key === window.portalRuntimeContext.PORTAL_AUTH_KEY) {
-            advancePortalAuthTransition();
-            const hadIdentity = appState.portalAuthVerified === true
+            || event.key === window.portalRuntimeContext.PORTAL_AUTH_KEY || event.key === 'portalAuthChanged') {
+            const hadIdentity = portalAuthCheckInFlight !== null || appState.portalAuthVerified === true
                 || String(appState.currentUserMemberId || '') !== ''
                 || String(appState.currentUserName || '') !== '';
+            advancePortalAuthTransition();
             if (!hadIdentity) return;
             // The other tab's new member is unknown here, so do not compare members.
             if (localStorage.getItem(window.portalRuntimeContext.PORTAL_AUTH_KEY) !== 'true') {
@@ -272,6 +281,7 @@ function notePortalAuthCheckCleared(check) {
 function fetchPortalSessionCheck(deviceId, options = {}) {
     const context = { deviceId, generation: appState.portalAuthGeneration || '', transition: appState.portalAuthTransition || 0 };
     const key = JSON.stringify(context);
+    context.themeRevision = appState.portalTheme?.revision || 0;
     if (portalAuthCheckInFlight && portalAuthCheckInFlight.key === key) return portalAuthCheckInFlight.promise;
     const pending = { key, promise: null };
     pending.promise = (async () => {
@@ -310,7 +320,7 @@ async function tryRecoverPortalSession(deviceId, options = {}) {
             notePortalAuthCheckCleared(response);
             return false;
         }
-        applyPortalAuthDevice(payload.device);
+        applyPortalAuthDevice(payload.device, response.context.themeRevision);
         notePortalAuthCheckApplied(response);
         return true;
     } catch {

@@ -35,27 +35,33 @@ def repository(monkeypatch):
 
 def test_unregistered_defaults_and_protected_scope(repository):
     settings = service.visibility_settings()
-    assert len(settings) == 23
+    assert len(settings) == 24
     assert len(service.REQUIRED_MENU_KEYS) == 22
     assert "member-part-info" in service.REQUIRED_MENU_KEYS
     assert settings["member-part-info"] is True
     assert all(settings.values())
-    assert "notification-settings" in settings
+    assert settings["theme-settings"] is True
+    keys = [key for _, items in service.MENU_GROUPS for key, _ in items]
+    assert keys[keys.index("notification-settings") + 1] == "theme-settings"
     assert not {"system", "system-menu-management", "system-auth", "member-absence", "manual"} & settings.keys()
 
 
 @pytest.mark.parametrize("notifications", [False, True])
-def test_save_accepts_exact_required_menus_with_optional_notification(repository, notifications):
+@pytest.mark.parametrize("theme", [False, True])
+def test_save_accepts_exact_required_menus_with_optional_settings(repository, notifications, theme):
     settings = dict.fromkeys(service.REQUIRED_MENU_KEYS, True)
     settings["member-recording"] = False
-    repository.rows["default"] = {"notification-settings": False}
+    repository.rows["default"] = {"notification-settings": False, "theme-settings": False}
+    if theme:
+        settings["theme-settings"] = True
     if notifications:
         settings["notification-settings"] = True
     result = service.save_settings(settings)
     assert result["visibility"]["member-recording"] is False
     assert result["visibility"]["notification-settings"] is notifications
-    assert result["optional_keys"] == ["notification-settings"]
-    assert set(repository.rows["default"]) == set(settings) | {"notification-settings"}
+    assert result["visibility"]["theme-settings"] is theme
+    assert result["optional_keys"] == ["notification-settings", "theme-settings"]
+    assert set(repository.rows["default"]) == set(settings) | {"notification-settings", "theme-settings"}
     for key in service.REQUIRED_MENU_KEYS:
         missing = {k: value for k, value in settings.items() if k != key}
         with pytest.raises(HTTPException) as exc:
@@ -150,11 +156,19 @@ def test_bootstrap_etag_revalidates_settings_and_tenant(client, repository, path
     assert client.get(path, headers={"If-None-Match": etag}).status_code == 304
     settings = service.visibility_settings()
     settings["member-schedule"] = False
+    settings["theme-settings"] = False
     service.save_settings(settings)
     changed = client.get(path, headers={"If-None-Match": etag})
     assert changed.status_code == 200
     assert changed.headers["etag"] != etag
     assert changed.json()["menu_visibility"]["member-schedule"] is False
+    assert changed.json()["menu_visibility"]["theme-settings"] is False
+    service.save_settings({**settings, "theme-settings": True})
+    theme_only = client.get(path, headers={"If-None-Match": changed.headers["etag"]})
+    assert theme_only.status_code == 200
+    assert theme_only.headers["etag"] != changed.headers["etag"]
+    assert theme_only.json()["menu_visibility"] == {**changed.json()["menu_visibility"], "theme-settings": True}
+    service.save_settings(settings)
     assert client.get(path, headers={"If-None-Match": changed.headers["etag"]}).status_code == 304
     other = client.get(path, headers={"X-Organization-Id": "other", "If-None-Match": changed.headers["etag"]})
     assert other.status_code == 200

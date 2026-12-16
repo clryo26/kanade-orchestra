@@ -89,6 +89,37 @@ async function loadPaymentAlertAfterStartup() {
 // loadEssentialData完亁E��で征E��し、完亁E��に起動画面を非表示にする
 async function enterPortal(options = {}) {
     const startedTransition = appState.portalAuthTransition || 0;
+    if (typeof portalThemeState === 'function') {
+        const state = portalThemeState();
+        if (!state.published && state.saved === 'eva' && !state.temporaryNormal) {
+            const fonts = await prepareEvaTheme(state);
+            if (appState.portalTheme !== state) {
+                if ((appState.portalAuthTransition || 0) === startedTransition && appState.portalAuthVerified) {
+                    await enterPortal(options);
+                }
+                return;
+            }
+            if (!fonts && state.saved === 'eva') {
+                const resume = async (temporaryNormal) => {
+                    if (appState.portalTheme !== state) return;
+                    state.temporaryNormal = temporaryNormal;
+                    try {
+                        await enterPortal({ ...options, themeRetried: true });
+                    } catch (error) {
+                        if (appState.portalTheme !== state) return;
+                        window.portalStartup?.showRetry({ message: error.message, retry: () => resume(temporaryNormal) });
+                    }
+                };
+                window.portalStartup?.showThemeRetry?.(
+                    () => resume(false), options.themeRetried ? () => resume(true) : null,
+                );
+                return;
+            }
+            if (fonts && state.saved === 'eva') applyPortalTheme(state, 'eva', fonts);
+        }
+        window.portalStartup?.clearThemeRetry?.(true);
+        state.published = true;
+    }
     if ($('portalLoginPanel')) $('portalLoginPanel').hidden = true;
     await showMemberPanel(false);
     // A newer login/logout owns the display and startup flags after each await.

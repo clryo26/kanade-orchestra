@@ -1,0 +1,208 @@
+:root[data-portal-theme="eva"] {
+    color-scheme: dark;
+    --eva-background: #060405;
+    --eva-text: #f4e8dc;
+    --eva-accent: #f08724;
+    --eva-warning: #e31c18;
+    --eva-success: #5ee39b;
+    --eva-info: #4c96ff;
+    --eva-panel: #1a1215;
+    --eva-line: #634533;
+    --eva-body-font: system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+    --eva-heading-font: "Yu Mincho", "Hiragino Mincho ProN", serif;
+    --eva-mono-font: ui-monospace, Consolas, monospace;
+    --brand: var(--eva-accent);
+    --brand-dark: var(--eva-accent);
+    --accent: var(--eva-success);
+    --paper: var(--eva-panel);
+    --surface: var(--eva-background);
+    --line: var(--eva-line);
+    --text: var(--eva-text);
+    --bs-body-color: var(--eva-text);
+    --bs-body-color-rgb: 244, 232, 220;
+    --bs-body-bg: var(--eva-background);
+    --bs-body-bg-rgb: 6, 4, 5;
+    --bs-emphasis-color-rgb: 244, 232, 220;
+    --bs-secondary-color: #cfbbae;
+    --bs-secondary-bg: var(--eva-panel);
+    --bs-tertiary-bg: var(--eva-panel);
+    --bs-border-color: var(--eva-line);
+    --bs-primary-rgb: 240, 135, 36;
+    --bs-danger-rgb: 227, 28, 24;
+    --bs-warning-rgb: 227, 28, 24;
+    --bs-success-rgb: 94, 227, 155;
+    --bs-info-rgb: 76, 150, 255;
+    --bs-link-color-rgb: 76, 150, 255;
+    --bs-link-hover-color-rgb: 244, 232, 220;
+}
+
+:root[data-portal-theme="eva"][data-eva-fonts~="body"] {
+    --eva-body-font: "Barlow Condensed", system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+}
+
+:root[data-portal-theme="eva"][data-eva-fonts~="heading"] {
+    --eva-heading-font: "Shippori Mincho B1", "Yu Mincho", "Hiragino Mincho ProN", serif;
+}
+
+:root[data-portal-theme="eva"][data-eva-fonts~="mono"] {
+    --eva-mono-font: "Share Tech Mono", ui-monospace, Consolas, monospace;
+}
+
+[data-portal-theme="eva"] :is(body, button, input, select, textarea) {
+    font-family: var(--eva-body-font);
+}
+
+[data-portal-theme="eva"] :is(h1, h2, h3, h4, h5, h6, legend, .card-header, .navbar-brand, .portal-menu-group-title) {
+    font-family: var(--eva-heading-font);
+    font-weight: 800;
+}
+
+[data-portal-theme="eva"] :is(code, pre, kbd, samp, .font-monospace, input[type="number"], [data-revision-number]) {
+    font-family: var(--eva-mono-font) !important;
+}
+
+[data-portal-theme="eva"] :is(.navbar, .bg-white, .bg-light, .portal-drawer, .portal-drawer-footer, .card, .modal-content,
+    .dropdown-menu, .portal-menu-toggle, .portal-menu-button, .form-control, .form-select, .list-group-item) {
+    background-color: var(--eva-panel) !important;
+    color: var(--eva-text);
+    border-color: var(--eva-line);
+}
+
+[data-portal-theme="eva"] :is(.portal-menu-button:hover, .portal-menu-button:focus-visible, .list-group-item:hover) {
+    border-color: var(--eva-accent);
+    color: var(--eva-accent);
+}
+
+[data-portal-theme="eva"] :is(.portal-home-section, .portal-announcement-detail, .portal-countdown-card.muted,
+    .recording-controls, .recording-continuous-check, .drop-zone, .member-founder-badge, .album-photo, .revision-footer) {
+    background-color: var(--eva-panel);
+    color: var(--eva-text);
+    border-color: var(--eva-line);
+}
+
+[data-portal-theme="eva"] :is(.schedule-card-main-performance, .countdown-banner, .portal-countdown-card:not(.muted)) {
+    background-color: var(--eva-panel);
+    color: var(--eva-text);
+    border-color: var(--eva-accent);
+}
+
+[data-portal-theme="eva"] :is(.operation-status, .drop-zone.dragover) {
+    background-color: var(--eva-background);
+    color: var(--eva-text);
+    border-color: var(--eva-info);
+}
+
+[data-portal-theme="eva"] :is(.operation-status.operation-status-danger, .payment-admin-item.payment-admin-item-warning) {
+    border-color: var(--eva-warning);
+}
+
+[data-portal-theme="eva"] .payment-admin-item.payment-admin-item-ok {
+    border-color: var(--eva-line);
+}
+
+[data-portal-theme="eva"] .clickable-row:hover {
+    background-color: var(--eva-panel);
+    color: var(--eva-text);
+}
+
+[data-portal-theme="eva"] .clickable-row:hover > :is(td, th) {
+    --bs-table-bg-state: var(--eva-panel);
+    --bs-table-color-state: var(--eva-text);
+}
+
+[data-portal-theme="eva"] :is(.member-comment, .member-intro-text) {
+    color: var(--eva-text);
+}
+
+[data-portal-theme="eva"] :is(.casting-details-date, .recording-duration, .sheet-viewer-status, .revision-inline,
+    .desktop-improvement-link, .desktop-improvement-link:hover, .desktop-improvement-link:focus-visible) {
+    color: var(--bs-secondary-color);
+}
+
+[data-portal-theme="eva"] :is(.member-photo, .performance-flyer-preview, .absence-row + .absence-row) {
+    border-color: var(--eva-line);
+}
+
+[data-portal-theme="eva"] .readiness-detail-collapse > summary {
+    color: var(--eva-info);
+}
+
+[data-portal-theme="eva"] :is(.portal-menu-button.admin, .alert-blink) {
+    border-color: var(--eva-warning) !important;
+    color: var(--eva-text) !important;
+}
+
+[data-portal-theme="eva"] :is(.schedule-conductor-training, .payment-overdue, .payment-unpaid-summary) {
+    color: #ff8f8b;
+}
+
+[data-portal-theme="eva"] :is(.btn-primary, .btn-outline-primary) {
+    --bs-btn-color: var(--eva-accent);
+    --bs-btn-bg: var(--eva-background);
+    --bs-btn-border-color: var(--eva-accent);
+    --bs-btn-hover-color: var(--eva-background);
+    --bs-btn-hover-bg: var(--eva-accent);
+    --bs-btn-hover-border-color: var(--eva-accent);
+    --bs-btn-active-color: var(--eva-background);
+    --bs-btn-active-bg: var(--eva-accent);
+    --bs-btn-active-border-color: var(--eva-accent);
+    --bs-btn-disabled-color: var(--eva-accent);
+    --bs-btn-disabled-bg: var(--eva-panel);
+    --bs-btn-disabled-border-color: var(--eva-line);
+}
+
+/* The portal's base stylesheet sets primary button backgrounds directly. */
+[data-portal-theme="eva"] .btn-primary {
+    --bs-btn-disabled-color: var(--eva-text);
+    background-color: var(--bs-btn-bg);
+    color: var(--bs-btn-color);
+    border-color: var(--bs-btn-border-color);
+}
+
+[data-portal-theme="eva"] .btn-primary:is(:hover, :focus-visible) {
+    background-color: var(--bs-btn-hover-bg);
+    color: var(--bs-btn-hover-color);
+    border-color: var(--bs-btn-hover-border-color);
+}
+
+[data-portal-theme="eva"] .btn-primary:is(:active, .active, .show) {
+    background-color: var(--bs-btn-active-bg);
+    color: var(--bs-btn-active-color);
+    border-color: var(--bs-btn-active-border-color);
+}
+
+[data-portal-theme="eva"] .btn-primary:is(:disabled, .disabled) {
+    background-color: var(--bs-btn-disabled-bg);
+    color: var(--bs-btn-disabled-color);
+    border-color: var(--bs-btn-disabled-border-color);
+}
+
+[data-portal-theme="eva"] :is(.alert, .toast, .badge) {
+    --eva-status: var(--eva-info);
+    background-color: var(--eva-background) !important;
+    color: var(--eva-text) !important;
+    border-color: var(--eva-status);
+}
+
+[data-portal-theme="eva"] :is(.alert-danger, .alert-warning, .text-bg-danger, .text-bg-warning) {
+    --eva-status: var(--eva-warning);
+}
+
+[data-portal-theme="eva"] :is(.alert-success, .text-bg-success) {
+    --eva-status: var(--eva-success);
+}
+
+[data-portal-theme="eva"] .form-check-input:checked {
+    background-color: var(--eva-accent);
+    border-color: var(--eva-accent);
+}
+
+[data-portal-theme="eva"] .table {
+    --bs-table-bg: var(--eva-background);
+    --bs-table-color: var(--eva-text);
+    --bs-table-border-color: var(--eva-line);
+    --bs-table-striped-bg: var(--eva-panel);
+    --bs-table-striped-color: var(--eva-text);
+    --bs-table-hover-bg: var(--eva-panel);
+    --bs-table-hover-color: var(--eva-text);
+}

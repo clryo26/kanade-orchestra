@@ -35,9 +35,11 @@ test.each([false, true])('exact default menu keys match the catalog with notific
     const { context } = menus({ notifications });
     const configured = keys(context).filter((key) => key !== 'system');
     const backend = [...source('src/backend/services/menu_settings_service.py').matchAll(/\("([a-z-]+)", "[^"\n]+"\)/g)].map((match) => match[1]);
-    expect(configured).toHaveLength(notifications ? 23 : 22);
+    expect(configured).toHaveLength(notifications ? 24 : 23);
     expect([...configured].sort()).toEqual(backend.filter((key) => notifications || key !== 'notification-settings').sort());
     expect(configured.includes('notification-settings')).toBe(notifications);
+    expect(configured).toContain('theme-settings');
+    if (notifications) expect(configured[configured.indexOf('notification-settings') + 1]).toBe('theme-settings');
 });
 
 test.each([false, true])('every declared menu can be hidden and restored with notifications=%s', (notifications) => {
@@ -76,13 +78,14 @@ test('groups disappear when empty and system entry ignores OFF', () => {
 test('ON never overrides existing role restrictions', () => {
     const { context } = menus({ admin: false, system: false, extra: true });
     context.applyPortalMenuVisibility({ admin: true, system: true, upload: true, 'sheet-admin': true, 'member-payment': true });
+    expect(keys(context)).toContain('theme-settings');
     expect(keys(context)).not.toEqual(expect.arrayContaining(['admin']));
     for (const key of ['system', 'upload', 'sheet-admin', 'member-payment', 'member-event']) {
         expect(keys(context)).not.toContain(key);
     }
 });
 
-function management(request, { notifications = true } = {}) {
+function management(request, { notifications = true, theme = false } = {}) {
     const switches = [{ dataset: { menuKey: 'member-recording' }, checked: false, disabled: false }];
     const elements = new Map([
         ['systemMenuManagementList', { innerHTML: '', querySelectorAll: () => switches }],
@@ -90,7 +93,11 @@ function management(request, { notifications = true } = {}) {
         ['systemMenuManagementSaveBtn', { disabled: false }],
     ]);
     const context = { window: null, request, escapeHtml: String, showAlert: vi.fn(), applyPortalMenuVisibility: vi.fn(),
-        portalMenuGroups: vi.fn(() => [{ items: [{ key: 'member-recording' }, ...(notifications ? [{ key: 'notification-settings' }] : [])] }]),
+        portalMenuGroups: vi.fn(() => [{ items: [
+            { key: 'member-recording' },
+            ...(notifications ? [{ key: 'notification-settings' }] : []),
+            ...(theme ? [{ key: 'theme-settings' }] : []),
+        ] }]),
     };
     context.window = context;
     context.portalRuntimeContext = { getById: (id) => elements.get(id) };
@@ -99,15 +106,17 @@ function management(request, { notifications = true } = {}) {
     return { context, elements, switches };
 }
 
-test.each([false, true])('management excludes absent optional menus but keeps OFF menus with notifications=%s', (notifications) => {
-    const { context, elements } = management(vi.fn(), { notifications });
+test.each([[false, false], [false, true], [true, false], [true, true]])('management displays declared OFF menus with notifications=%s theme=%s', (notifications, theme) => {
+    const { context, elements } = management(vi.fn(), { notifications, theme });
     context.renderMenuManagementForm({ groups: [{ title: '設定', items: [
         { key: 'member-recording', label: '録音部屋' }, { key: 'notification-settings', label: '通知設定' },
-    ] }], visibility: { 'member-recording': false, 'notification-settings': false }, optional_keys: ['notification-settings'] });
+        { key: 'theme-settings', label: '画面テーマ' },
+    ] }], visibility: { 'member-recording': false, 'notification-settings': false, 'theme-settings': false },
+    optional_keys: ['notification-settings', 'theme-settings'] });
     const html = elements.get('systemMenuManagementList').innerHTML;
     expect(context.portalMenuGroups).toHaveBeenCalledWith({ includeHidden: true });
     expect([...html.matchAll(/data-menu-key="([^"]+)"/g)].map((match) => match[1])).toEqual(
-        notifications ? ['member-recording', 'notification-settings'] : ['member-recording']
+        ['member-recording', ...(notifications ? ['notification-settings'] : []), ...(theme ? ['theme-settings'] : [])]
     );
     expect(html).not.toContain('checked');
 });
