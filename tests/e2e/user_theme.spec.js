@@ -1042,3 +1042,468 @@ test('logout invalidates a previously displayed theme retry action', async ({ pa
   expect(state.cssAttempts).toBe(1);
   expect(state.saves).toEqual([]);
 });
+
+
+async function openCoverageMenu(page, name, width) {
+  const eva = await themeRoot(page).getAttribute('data-portal-theme') === 'eva';
+  const sidebar = eva && width > 760 && await page.locator('#evaSidebar').isVisible();
+  if (!sidebar) await page.locator('#portalDrawerToggle').click();
+  await page.locator(sidebar ? '#evaSidebar' : '#portalDrawerMenu')
+    .getByRole('button', { name, exact: true }).click();
+}
+
+async function applyCoverageTheme(page, theme) {
+  await page.evaluate((value) => receivePortalTheme(value), theme);
+  if (theme === 'eva') await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
+  else await expect(themeRoot(page)).not.toHaveAttribute('data-portal-theme');
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+}
+
+async function expectPageWidth(page) {
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))
+    .toBeLessThanOrEqual(1);
+}
+
+async function compareThemeRoundTrip(page, surface, testInfo, name) {
+  await page.mouse.move(0, 0);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    document.activeElement?.blur();
+  });
+  const before = await surface.screenshot({ animations: 'disabled', caret: 'hide' });
+  await applyCoverageTheme(page, 'eva');
+  await expectPageWidth(page);
+  await applyCoverageTheme(page, 'normal');
+  const after = await surface.screenshot({ animations: 'disabled', caret: 'hide' });
+  if (!before.equals(after)) {
+    await Promise.all([
+      writeFile(testInfo.outputPath(name + '-before.png'), before),
+      writeFile(testInfo.outputPath(name + '-after.png'), after),
+    ]);
+  }
+  expect(after.equals(before), name + ' pixels after a theme round trip').toBe(true);
+}
+
+for (const width of [1440, 390]) {
+  test('EVA member screens and notification states at ' + width + 'px', async ({ page }, testInfo) => {
+    test.setTimeout(90000);
+    await page.setViewportSize({ width, height: 850 });
+    await page.clock.setFixedTime(new Date(fixedToday));
+    const schedules = [{ ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-27' }];
+    await prepare(page, {
+      permission: '一般',
+      businessData: { ...BOOTSTRAP_DATA, schedules },
+      notices: [{ id: 1, date: '2026-12-16', title: '練習のお知らせ', content: '集合時刻を確認してください。' }],
+    });
+    await page.route('**/api/schedules', (route) => route.fulfill({ json: schedules }));
+    const statusGate = gate();
+    await page.route('**/api/notifications/settings', async (route) => {
+      if (route.request().method() === 'PUT') {
+        await statusGate.promise;
+        return route.fulfill({ status: 500, json: { detail: '保存失敗' } });
+      }
+      return route.fulfill({ json: {
+        categories: { notices: 'お知らせ' }, preferences: { notices: true }, configured: false,
+      } });
+    });
+    await login(page);
+    await openCoverageMenu(page, '練習予定', width);
+    await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
+    const practice = page.locator('#memberSchedInfo .schedule-card').first();
+    await expect(practice).toContainText(BOOTSTRAP_DATA.schedules[0].venue);
+    await compareThemeRoundTrip(page, page.locator('#memberScheduleTab .card'), testInfo, 'member-schedule');
+    await openCoverageMenu(page, '通知設定', width);
+    await expect(page.locator('#notificationSaveBtn')).toBeEnabled();
+    await compareThemeRoundTrip(page, page.locator('#notificationSettingsTab .card'), testInfo, 'notification-settings');
+    await openCoverageMenu(page, '画面テーマ', width);
+    await expect(page.getByLabel('通常', { exact: true })).toBeChecked();
+    await compareThemeRoundTrip(page, page.locator('#themeSettingsTab .card'), testInfo, 'theme-settings');
+    await openCoverageMenu(page, '通知設定', width);
+
+    await applyCoverageTheme(page, 'eva');
+    const toggle = page.locator('#notification-notices');
+    await expect(toggle).toHaveCSS('background-color', 'rgb(240, 135, 36)');
+    await expect(toggle).toHaveCSS('background-image', /%23060405/);
+    await toggle.uncheck();
+    await expect(toggle).toHaveCSS('background-color', 'rgb(6, 4, 5)');
+    await toggle.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(toggle).toBeFocused();
+    await expect(toggle).toHaveCSS('outline-color', 'rgb(255, 211, 155)');
+    const save = page.locator('#notificationSaveBtn');
+    await save.click();
+    try {
+      await expect(save).toBeDisabled();
+      await expect(save).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+    } finally {
+      statusGate.release();
+    }
+    await expect(page.locator('#notificationStatus')).toContainText('保存できませんでした');
+    await expect(save).toBeEnabled();
+    await expect(toggle).not.toBeChecked();
+    await expectPageWidth(page);
+
+    await openSettings(page);
+    const header = page.locator('#themeSettingsTab .card-header');
+    await expect(header).toHaveCSS('background-color', 'rgb(48, 32, 25)');
+    await page.emulateMedia({ media: 'print' });
+    expect(await themeRoot(page).evaluate((root) => getComputedStyle(root).getPropertyValue('--eva-raised'))).toBe('');
+    await expect(header).not.toHaveCSS('background-color', 'rgb(48, 32, 25)');
+    await page.emulateMedia({ media: 'screen' });
+    await expect(header).toHaveCSS('background-color', 'rgb(48, 32, 25)');
+
+    await page.locator('.navbar-brand').click();
+    await page.locator('#portalHomeAnnouncements').getByRole('button', { name: '練習のお知らせ' }).click();
+    await expect(page.locator('#noticeDetailContent')).toContainText('集合時刻を確認してください。');
+    await expect(page.locator('#noticeEditBtn')).toHaveCount(0);
+    await expectPageWidth(page);
+    await page.locator('#noticeDetailBackBtn').click();
+    await expect(page.locator('#portalHomeAnnouncements')).toBeVisible();
+    await openCoverageMenu(page, '練習予定', width);
+    const form = practice.locator('[data-attendance-form]');
+    await form.getByRole('radio', { name: '遅刻', exact: true }).check();
+    await expect(form.getByRole('radio', { name: '遅刻', exact: true })).toHaveCSS('background-color', 'rgb(240, 135, 36)');
+    await expect(form.locator('[data-attendance-time]')).toBeVisible();
+    await form.getByRole('radio', { name: '出席', exact: true }).check();
+    await expect(form.locator('[data-attendance-time]')).toBeHidden();
+    const absent = practice.getByRole('tab', { name: /^欠席/ });
+    await absent.click();
+    await expect(absent).toHaveAttribute('aria-selected', 'true');
+    await expectPageWidth(page);
+    for (const [label, id] of [
+      ['次回演奏会', 'memberPerformance'], ['チラシ配布', 'memberFlyerDistribution'],
+      ['本番情報', 'memberPerformanceDay'], ['練習指示', 'memberPracticeInstruction'],
+      ['パート情報', 'memberPartInfo'], ['録音部屋', 'memberRecording'],
+      ['楽譜ライブラリ', 'memberSheet'], ['支払状況', 'memberPayment'],
+      ['乗り番表', 'memberCasting'], ['イベント調整', 'memberEvent'],
+      ['日程調整', 'memberDateAdjustment'], ['楽曲情報', 'memberPieceInfo'],
+      ['演奏希望曲', 'memberDesiredPiece'], ['宣伝', 'memberPromotion'],
+      ['アルバム', 'memberAlbum'], ['団員紹介', 'memberIntro'],
+      ['SNS', 'memberSns'], ['演奏会記録', 'memberConcertRecord'],
+    ]) {
+      await openCoverageMenu(page, label, width);
+      await expect(page.locator('#' + id + 'Tab')).toBeVisible();
+      await expectPageWidth(page);
+    }
+
+    const transfer = gate();
+    await page.route('**/api/recordings/download-zip/info?*', async (route) => {
+      await transfer.promise;
+      return route.fulfill({ status: 503, json: { detail: '録音ZIPを取得できません' } });
+    });
+    await openCoverageMenu(page, '録音部屋', width);
+    const recordings = page.locator('#memberRecordingTab');
+    const filter = recordings.locator('#memberRecordingQueryFilter');
+    const downloads = recordings.locator('.recording-date-group .recording-bulk-download-btn');
+    await expect(downloads.first()).toBeVisible();
+    await filter.fill('fixture-no-matching-recording');
+    await expect(downloads).toHaveCount(0);
+    await recordings.locator('#memberRecordingFilterClearBtn').click();
+    await expect(filter).toHaveValue('');
+    await expect(downloads.first()).toBeVisible();
+    await applyCoverageTheme(page, 'normal');
+    await downloads.first().click();
+    const dialog = page.locator('.sheet-save-dialog');
+    try {
+      await expect(dialog).toBeVisible();
+      await expect(dialog.locator('#sheetSaveStatus')).toHaveText('準備しています...');
+      await compareThemeRoundTrip(page, dialog, testInfo, 'recording-save-dialog');
+      await applyCoverageTheme(page, 'eva');
+      await expect(dialog).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+      await expect(dialog.locator('.progress')).toHaveCSS('background-color', 'rgb(48, 32, 25)');
+    } finally {
+      transfer.release();
+    }
+    await expect(dialog.locator('#sheetSaveStatus')).toContainText('録音ZIPを取得できません');
+    await dialog.locator('#sheetSaveClose').click();
+    await expect(dialog).toBeHidden();
+  });
+
+  for (const [permission, menu, panel] of [
+    ['管理者', '管理者メニュー', '#adminPanel'],
+    ['システム管理者', 'システム管理', '#systemPanel'],
+  ]) {
+    test('EVA ' + menu + ' controls at ' + width + 'px', async ({ page }, testInfo) => {
+      test.setTimeout(90000);
+      await page.setViewportSize({ width, height: 850 });
+      await page.clock.setFixedTime(new Date(fixedToday));
+      await prepare(page, { permission });
+      if (permission === 'システム管理者') {
+        const columns = Array.from({ length: 9 }, (_, index) => 'measurement_' + (index + 1));
+        await page.route('**/api/system/database/tables', (route) => route.fulfill({ json: { tables: ['fixture_measurements'] } }));
+        await page.route('**/api/system/database/records?*', (route) => route.fulfill({ json: {
+          total: 1, columns, rows: [Object.fromEntries(columns.map((column) => [column, -12345.678]))],
+        } }));
+        await page.route('**/api/system/readiness-summary', (route) => route.fulfill({ json: {
+          checks: [
+            { key: 'ready', label: '正常', passed: true },
+            { key: 'release_files', label: '必須', passed: false },
+            { key: 'review', label: '要確認', passed: false },
+          ],
+        } }));
+      }
+      await login(page);
+      await openCoverageMenu(page, menu, width);
+      const section = page.locator(panel);
+      await expect(section).toBeVisible();
+      const activeCard = section.locator(':scope > .tab-content:visible .card').first();
+      await compareThemeRoundTrip(page, activeCard, testInfo, 'management');
+      await applyCoverageTheme(page, 'eva');
+      const tabs = section.locator(':scope > .toolbar button[data-tab]:visible');
+      const keys = await tabs.evaluateAll((buttons) => buttons.map((button) => button.dataset.tab));
+      for (const key of keys) {
+        const tab = tabs.and(section.locator('[data-tab="' + key + '"]'));
+        await tab.click();
+        await expect(tab).toHaveClass(/\bactive\b/);
+        await expect(tab).toHaveCSS('background-color', 'rgb(240, 135, 36)');
+        await expect(tab).toHaveCSS('color', 'rgb(6, 4, 5)');
+        await expectPageWidth(page);
+      }
+      const tabKey = panel === '#adminPanel' ? 'performance-day-admin' : 'system-readiness';
+      await section.locator('[data-tab="' + tabKey + '"]').click();
+      const th = section.locator('.table-light th:visible').first();
+      await expect(th).toHaveCSS('background-color', 'rgb(48, 32, 25)');
+      await expect(th).toHaveCSS('color', 'rgb(244, 232, 220)');
+      if (permission === 'システム管理者') {
+        for (const [label, color] of [['OK', '#5ee39b'], ['必須', '#e31c18'], ['要確認', '#f08724']]) {
+          const badge = section.locator('#readinessChecks td:first-child .badge').filter({ hasText: new RegExp('^' + label + '$') });
+          await expect(badge).toHaveCSS('background-color', 'rgb(6, 4, 5)');
+          expect(await badge.evaluate((node) => getComputedStyle(node).getPropertyValue('--eva-status').trim())).toBe(color);
+        }
+        await section.getByRole('button', { name: 'データベース', exact: true }).click();
+        const table = section.locator('#databaseRecordsTable');
+        const cells = table.locator('tbody td');
+        await expect(cells).toHaveText(Array(9).fill('-12345.678'));
+        await expect(cells.first()).toHaveCSS('color', 'rgb(244, 232, 220)');
+        await expect(cells.first()).toHaveCSS('background-color', 'rgb(6, 4, 5)');
+        // This table is read-only. Exercise the shared selected-row style on
+        // the rendered cells without giving the database view a new action.
+        const row = table.locator('tbody tr');
+        await row.evaluate((element) => element.setAttribute('aria-selected', 'true'));
+        await expect(cells.first()).toHaveCSS('box-shadow', /rgb\(48, 32, 25\)/);
+        await row.evaluate((element) => element.removeAttribute('aria-selected'));
+        const select = section.locator('#databaseTableSelect');
+        await expect(select).toHaveValue('fixture_measurements');
+        await expect(select).toHaveCSS('background-image', /%23f4e8dc/);
+        const previous = section.locator('#databasePrevBtn');
+        await expect(previous).toBeDisabled();
+        await expect(previous).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+        if (width === 390) {
+          const scroll = await table.evaluate((node) => {
+            const wrapper = node.closest('.table-responsive');
+            wrapper.scrollLeft = wrapper.scrollWidth;
+            return wrapper.scrollLeft;
+          });
+          expect(scroll).toBeGreaterThan(0);
+          const cellsStayOnOneLine = await cells.evaluateAll((nodes) => nodes.every((node) => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            return getComputedStyle(node).overflowWrap === 'normal' && range.getClientRects().length === 1;
+          }));
+          expect(cellsStayOnOneLine).toBe(true);
+        }
+        await expectPageWidth(page);
+      } else {
+        const field = section.locator('#performanceDayCostumeFemaleUpper');
+        await field.focus();
+        await expect(field).toHaveCSS('border-top-color', 'rgb(240, 135, 36)');
+        await field.evaluate((input) => input.setAttribute('aria-invalid', 'true'));
+        await expect(field).toHaveCSS('border-top-color', 'rgb(255, 143, 139)');
+      }
+    });
+  }
+}
+
+
+
+// An opaque white page with a black line, matching the bowing image format
+// sent by the server after compositing and encoding the upload.
+const opaqueWebp = Buffer.from(
+  'UklGRl4AAABXRUJQVlA4TFIAAAAvP8AJAA8w//M///MfeGBU27aS7wyJQBSiaTBpQgSG7hw8QET/Fblt27BTx3xj/mzlEE5Q4ynBYzZ4CiYEzAo0cziKmBn4TM6YMF8YHmaaf2MG',
+  'base64',
+);
+
+function themeFixturePdf() {
+  const drawing = '0.2 0.4 0.8 rg 20 20 100 140 re f';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R >>',
+    '<< /Length ' + drawing.length + ' >>\nstream\n' + drawing + '\nendstream',
+  ];
+  let document = '%PDF-1.4\n';
+  const offsets = [];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(document.length);
+    document += (index + 1) + ' 0 obj\n' + object + '\nendobj\n';
+  }
+  const xref = document.length;
+  document += 'xref\n0 5\n0000000000 65535 f \n';
+  for (const offset of offsets) document += String(offset).padStart(10, '0') + ' 00000 n \n';
+  return Buffer.from(document + 'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
+}
+
+for (const width of [1440, 390]) {
+  test('EVA keeps sheet, bowing and album content pixels at ' + width + 'px', async ({ page }, testInfo) => {
+    test.setTimeout(90000);
+    await page.setViewportSize({ width, height: 850 });
+    await page.clock.setFixedTime(new Date(fixedToday));
+    const concert = BOOTSTRAP_DATA.performances[0];
+    const piece = 'ベト5';
+    const sheet = {
+      id: 1, name: 'Score.pdf', piece, part: 'Violin', performance_id: concert.id,
+      view_url: '/api/sheets/view/eva.pdf',
+    };
+    const image = {
+      id: 71, kind: 'image', name: '弓順.webp', part: '1st Violin', piece,
+      performance_id: concert.id, performance_title: concert.title, revision: 1,
+    };
+    const pdf = { ...image, id: 72, kind: 'pdf', name: '弓順.pdf' };
+    const sheetList = { files: [sheet] };
+    const album = { id: 1, title: '練習写真', photos: [{ id: 2, filename: '練習.webp' }] };
+    await prepare(page, {
+      permission: '一般',
+      businessData: {
+        ...BOOTSTRAP_DATA, sheets: sheetList, extras: { ...BOOTSTRAP_DATA.extras, albums: [album] },
+      },
+    });
+    const pdfBytes = themeFixturePdf();
+    const pdfFailure = gate();
+    let rejectSheet = false;
+    await page.route('**/api/sheets', (route) => route.fulfill({ json: sheetList }));
+    await page.route('**/api/sheets/view/eva.pdf', async (route) => {
+      if (rejectSheet) {
+        await pdfFailure.promise;
+        return route.fulfill({ status: 404 });
+      }
+      return route.fulfill({ contentType: 'application/pdf', body: pdfBytes });
+    });
+    await page.route('**/api/bowings**', (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/api/bowings') {
+        return route.fulfill({ json: { files: [image, pdf], parts: ['1st Violin'], editable_parts: [] } });
+      }
+      if (path === '/api/bowings/72/file') return route.fulfill({ contentType: 'application/pdf', body: pdfBytes });
+      return route.fulfill({ contentType: 'image/webp', body: opaqueWebp });
+    });
+    await page.route('**/api/extra/albums', (route) => route.fulfill({ json: [album] }));
+    const photoRequests = [];
+    await page.route('**/api/albums/1/photos/2**', (route) => {
+      photoRequests.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ contentType: 'image/webp', body: opaqueWebp });
+    });
+
+    await login(page);
+    const openSheet = async () => {
+      await openCoverageMenu(page, '楽譜ライブラリ', width);
+      const summary = page.locator('.sheet-piece-details summary').first();
+      if (await summary.evaluate((element) => !element.parentElement.open)) await summary.click();
+      await page.locator('[data-sheet-view="1"]').click();
+    };
+    await openSheet();
+    const canvas = page.locator('#sheetViewerPages canvas');
+    const comparePdf = async (label) => {
+      await expect(page.locator('#sheetViewerStatus')).toHaveText('1ページ');
+      await expect(canvas).toBeVisible();
+      const pixels = () => canvas.evaluate((element) => element.toDataURL());
+      const sample = await canvas.evaluate((element) => Array.from(element.getContext('2d')
+        .getImageData(Math.floor(element.width / 4), Math.floor(element.height * 3 / 4), 1, 1).data));
+      expect(sample).toEqual([51, 102, 204, 255]);
+      const normal = await pixels();
+      await applyCoverageTheme(page, 'eva');
+      // Render a new canvas at the same scale. A comparison of the original
+      // canvas buffer would miss theme-dependent changes during PDF rendering.
+      await page.evaluate(() => {
+        const { url, scale } = window.portalPdfViewer.current();
+        return window.renderPdfViewer(url, scale);
+      });
+      await expect(page.locator('#sheetViewerStatus')).toHaveText('1ページ');
+      await expect(canvas).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+      await expect(canvas).toHaveCSS('filter', 'none');
+      await expect(canvas).toHaveCSS('opacity', '1');
+      await expect(page.locator('.sheet-viewer-page-label')).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+      const eva = await pixels();
+      if (eva !== normal) {
+        await Promise.all([
+          writeFile(testInfo.outputPath(label + '-normal.png'), Buffer.from(normal.split(',')[1], 'base64')),
+          writeFile(testInfo.outputPath(label + '-eva.png'), Buffer.from(eva.split(',')[1], 'base64')),
+        ]);
+      }
+      expect(eva === normal, label + ' pixels').toBe(true);
+      await page.locator('#sheetViewerZoomIn').click();
+      await expect(page.locator('#sheetViewerStatus')).toHaveText('1ページ');
+      await expect(page.locator('.sheet-viewer-body')).toHaveCSS('overflow-x', 'auto');
+      await expectPageWidth(page);
+      await applyCoverageTheme(page, 'normal');
+    };
+    await comparePdf('sheet-pdf');
+    await page.locator('#sheetViewerBackBtn').click();
+
+    rejectSheet = true;
+    await applyCoverageTheme(page, 'eva');
+    const status = page.locator('#sheetViewerStatus');
+    try {
+      await openSheet();
+      await expect(status).toHaveText('楽譜を読み込み中...');
+      await expect(status).toHaveCSS('color', 'rgb(207, 187, 174)');
+    } finally {
+      pdfFailure.release();
+    }
+    const retry = status.getByRole('button', { name: '再試行' });
+    await expect(retry).toBeVisible();
+    await expect(retry).toHaveCSS('border-top-color', 'rgb(240, 135, 36)');
+    await expect(canvas).toHaveCount(0);
+    rejectSheet = false;
+    await retry.click();
+    await expect(status).toHaveText('1ページ');
+    await expect(canvas).toBeVisible();
+    await page.locator('#sheetViewerBackBtn').click();
+    await applyCoverageTheme(page, 'normal');
+
+    await openCoverageMenu(page, 'パート情報', width);
+    await page.locator('#memberPartInfo').getByRole('button', { name: 'ボウイング', exact: true }).click();
+    const bowing = page.locator('#memberBowingInfo');
+    for (const name of [piece, '1st Violin']) {
+      const summary = bowing.locator('summary').filter({ hasText: new RegExp('^' + name + '$') });
+      await expect(summary).toBeVisible();
+      if (await summary.evaluate((node) => !node.closest('details').open)) await summary.click();
+    }
+    const compareImage = async (media, frame, expectedColor, label) => {
+      await media.evaluate((element) => element.decode());
+      const before = await media.screenshot({ animations: 'disabled' });
+      await applyCoverageTheme(page, 'eva');
+      await expect(frame).toHaveCSS('background-color', expectedColor);
+      const after = await media.screenshot({ animations: 'disabled' });
+      if (!before.equals(after)) {
+        await Promise.all([
+          writeFile(testInfo.outputPath(label + '-normal.png'), before),
+          writeFile(testInfo.outputPath(label + '-eva.png'), after),
+        ]);
+      }
+      expect(after.equals(before), label + ' pixels').toBe(true);
+      await expectPageWidth(page);
+    };
+    await bowing.getByRole('button', { name: /弓順\.webp/ }).click();
+    const overlay = page.getByRole('dialog', { name: image.name });
+    await compareImage(overlay.getByRole('img'), overlay, 'rgb(6, 4, 5)', 'bowing');
+    await overlay.getByRole('button', { name: '拡大', exact: true }).click();
+    await expect.poll(() => overlay.locator('.bowing-image-viewport').evaluate((element) => element.scrollWidth - element.clientWidth))
+      .toBeGreaterThan(0);
+    await expectPageWidth(page);
+    await page.keyboard.press('Escape');
+    await applyCoverageTheme(page, 'normal');
+    await bowing.locator('.list-group-item').filter({ hasText: pdf.name }).getByRole('button', { name: '表示', exact: true }).click();
+    await comparePdf('bowing-pdf');
+    await page.locator('#sheetViewerMenuBtn').click();
+
+    await openCoverageMenu(page, 'アルバム', width);
+    await page.locator('.album-photo-open-btn img').evaluate((element) => element.decode());
+    expect(photoRequests).toEqual(['/api/albums/1/photos/2/thumbnail']);
+    await page.locator('.album-photo-open-btn').click();
+    await compareImage(page.locator('#albumPhotoViewerImage'), page.locator('#albumPhotoViewer'), 'rgb(6, 4, 5)', 'album');
+    expect(photoRequests).toContain('/api/albums/1/photos/2');
+    await page.locator('#albumPhotoViewerCloseBtn').click();
+    await expect(page.locator('#albumPhotoViewer')).toBeHidden();
+  });
+}

@@ -1736,3 +1736,164 @@ test.describe('tuner access', () => {
     expect(await probe(page)).toMatchObject({ gum: 0, contexts: [] });
   });
 });
+
+
+for (const width of [1440, 390]) {
+  test('EVA tuner preferences and measurement at ' + width + 'px', async ({ page, context }) => {
+    test.setTimeout(90000);
+    await page.setViewportSize({ width, height: 850 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await context.grantPermissions(['microphone']);
+    await instrument(page);
+    await installPortalApiMocks(page, { permission: 'システム管理者' });
+    await page.route('https://fonts.googleapis.com/**', (route) => route.abort());
+    await login(page);
+    await page.evaluate(() => receivePortalTheme('eva'));
+    await expect(page.locator('html')).toHaveAttribute('data-portal-theme', 'eva');
+    const menu = width === 390 ? '#portalDrawerMenu' : '#evaSidebar';
+    if (width === 390) await page.click('#portalDrawerToggle');
+    await page.locator(menu).getByRole('button', { name: 'システム管理', exact: true }).click();
+    await page.locator('#systemPanel .toolbar').getByRole('button', { name: '実験室', exact: true }).click();
+    await page.locator('#system-laboratoryTab').getByRole('button', { name: 'チューナー', exact: true }).click();
+    await expectMeasuringA4(page);
+    await expect.poll(() => page.locator('link[href*="/tuner.css?"]').evaluate((link) => Boolean(link.sheet))).toBe(true);
+
+    const root = page.locator('#systemTunerHost .tuner');
+    const settings = async () => {
+      await showTunerTab(page, '履歴・楽器・設定');
+      await root.locator('[data-tuner-menu-section="settings"]').click();
+    };
+    for (const [theme, high, colorScheme] of [
+      ['light', false, 'dark'], ['dark', false, 'dark'], ['auto', false, 'light'], ['auto', false, 'dark'],
+      ['light', true, 'dark'], ['dark', true, 'dark'], ['auto', true, 'light'], ['auto', true, 'dark'],
+    ]) {
+      await page.emulateMedia({ colorScheme });
+      await settings();
+      await root.locator('#tunerTheme-' + theme).check();
+      await root.locator('[data-tuner-contrast]').setChecked(high);
+      await expect(root).toHaveAttribute('data-theme', theme);
+      await expect(root).toHaveAttribute('data-contrast', high ? 'high' : 'normal');
+      await showTunerTab(page, '測定');
+      await expect(root).toHaveCSS('color', 'rgb(244, 232, 220)');
+      await expect(root).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+      await expect(root.locator('[data-tuner-canvas]')).toHaveCSS('background-color', 'rgb(6, 4, 5)');
+      await expect(root.locator('[data-tuner-canvas]')).toHaveCSS('border-top-color', high ? 'rgb(207, 187, 174)' : 'rgb(99, 69, 51)');
+      await expect(root.locator('.tuner-meter-labels')).toBeVisible();
+      await expect(root.locator('.tuner-meter-labels')).toHaveCSS('color', high ? 'rgb(244, 232, 220)' : 'rgb(207, 187, 174)');
+      await expect(root.locator('.tuner-meter-references')).toBeVisible();
+      await expect(root.locator('[data-tuner-legend]')).toContainText('平均律');
+      await expect(root.locator('[data-tuner-legend]')).toBeVisible();
+      await expect(root.locator('[data-tuner-judgment]')).toContainText('低い');
+      await expect(root.locator('[data-tuner-judgment]')).toHaveCSS('color', 'rgb(240, 135, 36)');
+      await expect(root.locator('[data-tuner-needle]')).toHaveCSS('background-color', 'rgb(240, 135, 36)');
+      await expect(root.locator('[data-tuner-range="full"]')).toHaveCSS('border-top-width', high ? '3px' : '2px');
+      await expect(root.locator('[data-tuner-needle]')).toHaveCSS('width', high ? '8px' : '6px');
+      const graphColors = await root.locator('[data-tuner-canvas]').evaluate((canvas) => {
+        const style = getComputedStyle(canvas);
+        return ['line', 'fill', 'grid', 'text', 'fundamental', 'target', 'harmonic', 'equal', 'unavailable']
+          .map((name) => style.getPropertyValue('--tuner-graph-' + name).trim());
+      });
+      expect(graphColors).toEqual([
+        '#f08724', 'rgba(240, 135, 36, .18)', 'rgba(207, 187, 174, .3)',
+        high ? '#f4e8dc' : '#cfbbae', '#ffd39b', '#5ee39b', '#cfbbae', '#4c96ff', 'rgba(207, 187, 174, .2)',
+      ]);
+    }
+
+    await settings();
+    await root.locator('[data-tuner-tolerance]').selectOption('10');
+    await showTunerTab(page, '測定');
+    await expect(root.locator('[data-tuner-judgment]')).toContainText('合っています');
+    await expect(root.locator('[data-tuner-judgment]')).toHaveCSS('color', 'rgb(94, 227, 155)');
+    await expect(root.locator('[data-tuner-needle]')).toHaveCSS('background-color', 'rgb(94, 227, 155)');
+    await root.locator('[data-tuner-fixed-note]').selectOption('60');
+    await expect(root.locator('[data-tuner-judgment]')).toContainText('高い');
+    await expect(root.locator('[data-tuner-judgment]')).toHaveCSS('color', 'rgb(255, 143, 139)');
+    await expect(root.locator('[data-tuner-needle]')).toHaveCSS('background-color', 'rgb(255, 143, 139)');
+    for (const name of ['測定', '音源', '解析', '練習', '診断', '履歴・楽器・設定']) {
+      await showTunerTab(page, name);
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))
+        .toBeLessThanOrEqual(1);
+    }
+    if (width === 390) {
+      await showTunerTab(page, '解析');
+      const wrapper = root.locator('[data-tuner-events]');
+      // Use deterministic data with the same nine columns as the harmonic comparison.
+      const layout = await wrapper.evaluate((element) => {
+        const table = document.createElement('table');
+        table.className = 'tuner-table';
+        const heading = table.createTHead().insertRow();
+        const row = table.createTBody().insertRow();
+        const labels = ['音（何番目）', '音量（相対 dBFS）',
+          ...Array.from({ length: 7 }, (_, index) => (index + 2) + '倍音 dB')];
+        for (const [index, label] of labels.entries()) {
+          const header = document.createElement('th');
+          header.textContent = label;
+          heading.append(header);
+          row.insertCell().textContent = ['1番目（選択中）', '-123.4'][index] ?? '-12.3';
+        }
+        element.append(table);
+        element.scrollLeft = element.scrollWidth;
+        const numericCells = Array.from(row.cells).slice(1);
+        const lineCounts = numericCells.map((cell) => {
+          const range = document.createRange();
+          range.selectNodeContents(cell);
+          return range.getClientRects().length;
+        });
+        const result = {
+          scrollLeft: element.scrollLeft,
+          pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          overflowWrap: getComputedStyle(numericCells[0]).overflowWrap,
+          lineCounts,
+        };
+        table.remove();
+        return result;
+      });
+      expect(layout.scrollLeft).toBeGreaterThan(0);
+      expect(layout.pageOverflow).toBeLessThanOrEqual(1);
+      expect(layout.overflowWrap).toBe('normal');
+      expect(layout.lineCounts).toEqual(Array(8).fill(1));
+    }
+    await showTunerTab(page, '測定');
+    await root.locator('[data-tuner-pause]').click();
+    await expect(root.locator('.tuner-meter')).toHaveAttribute('data-judgment', 'none');
+    await expect(root.locator('[data-tuner-judgment]')).toHaveText('音を待っています');
+    await expect(root.locator('[data-tuner-judgment]')).toHaveCSS('color', 'rgb(244, 232, 220)');
+    await expect(root.locator('[data-tuner-needle]')).toHaveCSS('background-color', 'rgb(244, 232, 220)');
+    const status = root.locator('[data-tuner-status]');
+    await expect(status).toBeVisible();
+    await expect(status).toContainText('測定を一時停止しています');
+    await expect(status).toHaveCSS('background-color', 'rgb(48, 32, 25)');
+    await expect(status).toHaveCSS('color', 'rgb(244, 232, 220)');
+    await expect(status).toHaveCSS('border-top-color', 'rgb(207, 187, 174)');
+
+    await page.evaluate(() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        throw new DOMException('Microphone denied', 'NotAllowedError');
+      };
+    });
+    await root.locator('[data-tuner-pause]').click();
+    await expect(status).toBeVisible();
+    await expect(status).toContainText('マイクの使用が許可されていません');
+    await expect(status).toHaveCSS('background-color', 'rgb(48, 32, 25)');
+    await expect(status).toHaveCSS('color', 'rgb(244, 232, 220)');
+    await expect(status).toHaveCSS('border-top-color', 'rgb(207, 187, 174)');
+  });
+}
+
+test('EVA styles the tuner load failure before the tuner mounts', async ({ page }) => {
+  await installPortalApiMocks(page, { permission: 'システム管理者' });
+  await page.route('https://fonts.googleapis.com/**', (route) => route.abort());
+  await page.route('**/static/js/modules/tuner/index.js?rev=*', (route) => route.abort());
+  await login(page);
+  await page.evaluate(() => receivePortalTheme('eva'));
+  await expect(page.locator('html')).toHaveAttribute('data-portal-theme', 'eva');
+  await page.locator('#evaSidebar').getByRole('button', { name: 'システム管理', exact: true }).click();
+  await page.locator('#systemPanel .toolbar').getByRole('button', { name: '実験室', exact: true }).click();
+  await page.locator('#system-laboratoryTab').getByRole('button', { name: 'チューナー', exact: true }).click();
+  const fallback = page.locator('#systemTunerHost > .tuner-fallback');
+  await expect(fallback).toBeVisible();
+  await expect(fallback).toContainText('チューナーを読み込めませんでした');
+  await expect(fallback).toHaveCSS('background-color', 'rgb(48, 32, 25)');
+  await expect(fallback).toHaveCSS('color', 'rgb(244, 232, 220)');
+  await expect(fallback).toHaveCSS('border-top-color', 'rgb(99, 69, 51)');
+});

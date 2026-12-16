@@ -442,3 +442,468 @@
         animation: none;
     }
 }
+
+@media screen {
+    [data-portal-theme="eva"] {
+        --eva-raised: #302019;
+        --eva-error-text: #ff8f8b;
+        --eva-error-surface: #38191c;
+        --eva-success-surface: #152a20;
+        --eva-focus: #ffd39b;
+        --bs-link-color: var(--eva-info);
+        --bs-link-hover-color: var(--eva-text);
+        --bs-tertiary-bg-rgb: 26, 18, 21;
+        --bs-secondary-bg-rgb: 26, 18, 21;
+        --bs-secondary-color-rgb: 207, 187, 174;
+        --bs-border-color-translucent: var(--eva-line);
+        --bs-form-invalid-color: var(--eva-error-text);
+        --bs-form-invalid-border-color: var(--eva-error-text);
+        --bs-form-valid-color: var(--eva-success);
+        --bs-form-valid-border-color: var(--eva-success);
+    }
+
+    [data-portal-theme="eva"] :is(.card-header, .card-footer, .modal-header, .modal-footer, .toast-header) {
+        background-color: var(--eva-raised);
+        color: var(--eva-text);
+        border-color: var(--eva-line);
+    }
+
+    [data-portal-theme="eva"] :is(.table, .table-light) {
+        --bs-table-bg: var(--eva-background);
+        --bs-table-color: var(--eva-text);
+        --bs-table-border-color: var(--eva-line);
+        --bs-table-striped-bg: var(--eva-panel);
+        --bs-table-striped-color: var(--eva-text);
+        --bs-table-hover-bg: var(--eva-panel);
+        --bs-table-hover-color: var(--eva-text);
+        --bs-table-active-bg: var(--eva-raised);
+        --bs-table-active-color: var(--eva-text);
+    }
+
+    [data-portal-theme="eva"] :is(.table thead, .table-light, .table-active) {
+        --bs-table-bg: var(--eva-raised);
+        --bs-table-color: var(--eva-text);
+        --bs-table-border-color: var(--eva-line);
+        --bs-table-active-bg: var(--eva-raised);
+        --bs-table-active-color: var(--eva-text);
+    }
+
+    [data-portal-theme="eva"] .table :is(tr, td, th)[aria-selected="true"] {
+        --bs-table-bg-state: var(--eva-raised);
+        --bs-table-color-state: var(--eva-text);
+    }
+
+    [data-portal-theme="eva"] :is(.link-button, a:not(.btn, .nav-link, .navbar-brand)) {
+        color: var(--eva-info);
+    }
+
+    [data-portal-theme="eva"] :is(.link-button, a:not(.btn, .nav-link, .navbar-brand)):hover {
+        color: var(--eva-text);
+    }
+
+    [data-portal-theme="eva"] .btn {
+        --bs-btn-focus-shadow-rgb: 240, 135, 36;
+    }
+
+    [data-portal-theme="eva"] :is(.btn-secondary, .btn-outline-secondary, .btn-light, .btn-outline-light) {
+        --eva-button-color: var(--bs-secondary-color);
+    }
+
+    [data-portal-theme="eva"] :is(.btn-success, .btn-outline-success) {
+        --eva-button-color: var(--eva-success);
+    }
+
+    [data-portal-theme="eva"] :is(.btn-danger, .btn-outline-danger) {
+        --eva-button-color: var(--eva-error-text);
+    }
+
+    [data-portal-theme="eva"] :is(.btn-warning, .btn-outline-warning) {
+        --eva-button-color: var(--eva-accent);
+    }
+
+    [data-portal-theme="eva"] :is(.btn-info, .btn-outline-info) {
+        --eva-button-color: var(--eva-info);
+    }
+
+    [data-portal-theme="eva"] :is(.btn-secondary, .btn-outline-secondary, .btn-light, .btn-outline-light,
+        .btn-success, .btn-outline-success, .btn-danger, .btn-outline-danger, .btn-warning, .btn-outline-warning,
+        .btn-info, .btn-outline-info) {
+        --bs-btn-color: var(--eva-button-color);
+        --bs-btn-bg: var(--eva-background);
+        --bs-btn-border-color: var(--eva-button-color);
+        --bs-btn-hover-color: var(--eva-background);
+        --bs-btn-hover-bg: var(--eva-button-color);
+        --bs-btn-hover-border-color: var(--eva-button-color);
+        --bs-btn-active-color: var(--bs-btn-hover-color);
+        --bs-btn-active-bg: var(--bs-btn-hover-bg);
+        --bs-btn-active-border-color: var(--bs-btn-hover-border-color);
+        --bs-btn-disabled-color: var(--eva-text);
+        --bs-btn-disabled-bg: var(--eva-panel);
+        --bs-btn-disabled-border-color: var(--eva-line);
+    }
+
+    [data-portal-theme="eva"] .btn-link {
+        --bs-btn-color: var(--eva-info);
+        --bs-btn-hover-color: var(--eva-text);
+        --bs-btn-active-color: var(--eva-accent);
+        --bs-btn-disabled-color: var(--bs-secondary-color);
+    }
+
+    [data-portal-theme="eva"] :is(.nav-tabs, .nav-pills, .list-group, .dropdown-menu) {
+        --bs-nav-tabs-border-color: var(--eva-line);
+        --bs-nav-tabs-link-hover-border-color: var(--eva-line);
+        --bs-nav-tabs-link-active-color: var(--eva-accent);
+        --bs-nav-tabs-link-active-bg: var(--eva-raised);
+        --bs-nav-tabs-link-active-border-color: var(--eva-accent);
+        --bs-nav-pills-link-active-bg: var(--eva-accent);
+        --bs-nav-pills-link-active-color: var(--eva-background);
+        --bs-list-group-color: var(--eva-text);
+        --bs-list-group-action-color: var(--eva-text);
+        --bs-list-group-action-hover-color: var(--eva-accent);
+        --bs-list-group-action-hover-bg: var(--eva-raised);
+        --bs-list-group-disabled-color: var(--bs-secondary-color);
+        --bs-dropdown-divider-bg: var(--eva-line);
+        --bs-dropdown-link-color: var(--eva-text);
+        --bs-dropdown-link-hover-color: var(--eva-accent);
+        --bs-dropdown-link-hover-bg: var(--eva-raised);
+        --bs-dropdown-link-active-color: var(--eva-background);
+        --bs-dropdown-link-active-bg: var(--eva-accent);
+        --bs-dropdown-link-disabled-color: var(--bs-secondary-color);
+    }
+
+    [data-portal-theme="eva"] .list-group-item.active {
+        background-color: var(--eva-raised) !important;
+        border-color: var(--eva-accent);
+        color: var(--eva-accent);
+    }
+
+    [data-portal-theme="eva"] :is(.form-control, .form-select, .form-check-input):focus {
+        border-color: var(--eva-accent);
+        box-shadow: 0 0 0 .2rem #f0872455;
+    }
+
+    [data-portal-theme="eva"] :is(.form-control, .form-select):is(:disabled, [readonly]) {
+        background-color: var(--eva-raised) !important;
+        color: var(--bs-secondary-color);
+    }
+
+    [data-portal-theme="eva"] .form-control::placeholder {
+        color: var(--bs-secondary-color);
+    }
+
+    [data-portal-theme="eva"] .input-group-text,
+    [data-portal-theme="eva"] .form-control::file-selector-button {
+        background-color: var(--eva-raised);
+        border-color: var(--eva-line);
+        color: var(--eva-text);
+    }
+
+    [data-portal-theme="eva"] .form-control:hover::file-selector-button {
+        background-color: var(--eva-raised);
+        color: var(--eva-accent);
+    }
+
+    [data-portal-theme="eva"] .form-select {
+        --bs-form-select-bg-img: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23f4e8dc' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3E%3C/svg%3E");
+    }
+
+    [data-portal-theme="eva"] .form-check-input {
+        background-color: var(--eva-background);
+        border-color: var(--bs-secondary-color);
+    }
+
+    [data-portal-theme="eva"] .form-check-input:is(:checked, :indeterminate) {
+        background-color: var(--eva-accent);
+        border-color: var(--eva-accent);
+    }
+
+    [data-portal-theme="eva"] .form-check-input[type="checkbox"]:checked {
+        --bs-form-check-bg-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath fill='none' stroke='%23060405' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' d='m5 10 3 3 7-7'/%3E%3C/svg%3E");
+    }
+
+    [data-portal-theme="eva"] .form-check-input[type="radio"]:checked {
+        --bs-form-check-bg-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Ccircle cx='10' cy='10' r='4' fill='%23060405'/%3E%3C/svg%3E");
+    }
+
+    [data-portal-theme="eva"] .form-switch .form-check-input {
+        --bs-form-switch-bg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3E%3Ccircle r='3' fill='%23cfbbae'/%3E%3C/svg%3E");
+    }
+
+    [data-portal-theme="eva"] .form-switch .form-check-input:checked {
+        --bs-form-switch-bg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-4 -4 8 8'%3E%3Ccircle r='3' fill='%23060405'/%3E%3C/svg%3E");
+    }
+
+    [data-portal-theme="eva"] :is(.form-control, .form-select, .form-check-input):is(.is-invalid, [aria-invalid="true"]),
+    [data-portal-theme="eva"] .was-validated :is(.form-control, .form-select, .form-check-input):invalid {
+        border-color: var(--eva-error-text);
+    }
+
+    [data-portal-theme="eva"] :is(.btn, .btn-close, .form-control, .form-select, .form-check-input, .nav-link,
+        .dropdown-item, .link-button, .album-photo-open-btn):focus-visible {
+        outline: 2px solid var(--eva-focus);
+        outline-offset: 2px;
+    }
+
+    [data-portal-theme="eva"] :is(input[type="range"], input[type="checkbox"], input[type="radio"], progress) {
+        accent-color: var(--eva-accent);
+    }
+
+    [data-portal-theme="eva"] .form-range::-webkit-slider-runnable-track {
+        background-color: var(--eva-raised);
+    }
+
+    [data-portal-theme="eva"] .form-range::-moz-range-track {
+        background-color: var(--eva-raised);
+    }
+
+    [data-portal-theme="eva"] .form-range::-webkit-slider-thumb {
+        background-color: var(--eva-accent);
+    }
+
+    [data-portal-theme="eva"] .form-range::-moz-range-thumb {
+        background-color: var(--eva-accent);
+    }
+
+    [data-portal-theme="eva"] .form-range:focus::-webkit-slider-thumb {
+        box-shadow: 0 0 0 1px var(--eva-background), 0 0 0 .2rem #f0872455;
+    }
+
+    [data-portal-theme="eva"] .form-range:focus::-moz-range-thumb {
+        box-shadow: 0 0 0 1px var(--eva-background), 0 0 0 .2rem #f0872455;
+    }
+
+    [data-portal-theme="eva"] .form-range:disabled::-webkit-slider-thumb {
+        background-color: var(--bs-secondary-color);
+    }
+
+    [data-portal-theme="eva"] .form-range:disabled::-moz-range-thumb {
+        background-color: var(--bs-secondary-color);
+    }
+
+    [data-portal-theme="eva"] .form-range:focus-visible {
+        outline: 2px solid var(--eva-focus);
+        outline-offset: 2px;
+    }
+
+    [data-portal-theme="eva"] .btn-close {
+        filter: invert(1);
+    }
+
+    [data-portal-theme="eva"] :is(.text-danger, .invalid-feedback) {
+        color: var(--eva-error-text) !important;
+    }
+
+    [data-portal-theme="eva"] .text-warning {
+        color: var(--eva-accent) !important;
+    }
+
+    [data-portal-theme="eva"] .text-success {
+        color: var(--eva-success) !important;
+    }
+
+    [data-portal-theme="eva"] :is(.badge, .toast) {
+        box-shadow: inset 0 0 0 1px var(--eva-status);
+    }
+
+    [data-portal-theme="eva"] :is(.badge.text-bg-light, .badge.text-bg-secondary) {
+        --eva-status: var(--bs-secondary-color);
+    }
+
+    [data-portal-theme="eva"] .badge.text-bg-warning {
+        --eva-status: var(--eva-accent);
+    }
+
+    [data-portal-theme="eva"] .operation-status-success {
+        border-color: var(--eva-success);
+    }
+
+    [data-portal-theme="eva"] .progress {
+        --bs-progress-bg: var(--eva-raised);
+        --bs-progress-bar-bg: var(--eva-accent);
+        --bs-progress-bar-color: var(--eva-background);
+    }
+
+    [data-portal-theme="eva"] #portalLoadingBarFill {
+        background-image: linear-gradient(90deg, var(--eva-accent), var(--eva-focus), var(--eva-accent));
+    }
+
+    /* Keep the media itself outside the surface rules, including PDF canvas paper. */
+    [data-portal-theme="eva"] :is(.payment-admin-item, .sheet-viewer-page-label,
+        .sheet-save-dialog, .bowing-overlay .bowing-actions, .album-photo-viewer-toolbar) {
+        background-color: var(--eva-panel);
+        color: var(--eva-text);
+        border-color: var(--eva-line);
+    }
+
+    [data-portal-theme="eva"] :is(.bowing-overlay, .album-photo-viewer, .sheet-viewer-pages) {
+        background-color: var(--eva-background);
+        color: var(--eva-text);
+    }
+
+    [data-portal-theme="eva"] .payment-admin-item.payment-admin-item-warning {
+        border-color: var(--eva-warning);
+    }
+
+    [data-portal-theme="eva"] .member-intro-top-btn {
+        background: var(--eva-accent);
+        color: var(--eva-background);
+    }
+
+    [data-portal-theme="eva"] .member-intro-top-btn:hover {
+        background: var(--eva-focus);
+    }
+
+    [data-portal-theme="eva"] :is(.toolbar, .sheet-save-actions,
+        .bowing-actions, .recording-controls, .album-photo-viewer-toolbar) {
+        flex-wrap: wrap;
+    }
+
+    [data-portal-theme="eva"] :is(.sheet-save-dialog, .bowing-list, .recording-controls, .tab-content) {
+        min-width: 0;
+    }
+
+    [data-portal-theme="eva"] :is(#sheetViewerTitle, .bowing-name, .album-photo-viewer-title,
+        .recording-file-name) {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    [data-portal-theme="eva"] .album-photo-viewer-title {
+        white-space: normal;
+    }
+
+    [data-portal-theme="eva"] .recording-file-name {
+        white-space: normal;
+    }
+
+    @media (max-width: 760px) {
+        [data-portal-theme="eva"] .recording-row {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        [data-portal-theme="eva"] .recording-actions {
+            flex-wrap: wrap;
+            justify-content: start;
+            white-space: normal;
+        }
+    }
+
+    /* Match the tuner preference selectors even when the launcher loads its CSS later. */
+    [data-portal-theme="eva"] .tuner:is(.tuner, [data-theme]) {
+        --tuner-surface: var(--eva-panel);
+        --tuner-muted: var(--bs-secondary-color);
+        --text: var(--eva-text);
+        --line: var(--eva-line);
+        --tuner-flat: var(--eva-accent);
+        --tuner-in-tune: var(--eva-success);
+        --tuner-sharp: var(--eva-error-text);
+        --tuner-graph-line: var(--eva-accent);
+        --tuner-graph-fill: rgba(240, 135, 36, .18);
+        --tuner-graph-grid: rgba(207, 187, 174, .3);
+        --tuner-graph-text: var(--tuner-muted);
+        --tuner-graph-fundamental: var(--eva-focus);
+        --tuner-graph-target: var(--eva-success);
+        --tuner-graph-harmonic: var(--bs-secondary-color);
+        --tuner-graph-equal: var(--eva-info);
+        --tuner-graph-unavailable: rgba(207, 187, 174, .2);
+        background-color: var(--tuner-surface);
+        color: var(--text);
+        min-width: 0;
+    }
+
+    [data-portal-theme="eva"] .tuner:is(.tuner, [data-theme])[data-contrast="high"] {
+        --tuner-muted: var(--eva-text);
+        --line: #cfbbae;
+    }
+
+    [data-portal-theme="eva"] .tuner :is(.tuner-segment, .tuner-step, .tuner-map-cell, .tuner-practice-result,
+        .tuner-event-detail, .tuner-chip, .tuner-graph-canvas, .tuner-history-canvas, .tuner-spectrogram-canvas) {
+        background-color: var(--eva-background);
+        color: var(--text);
+    }
+
+    [data-portal-theme="eva"] .tuner :is(.tuner-segment[aria-pressed="true"], .tuner-beat.tuner-beat-on) {
+        background-color: var(--eva-accent);
+        color: var(--eva-background);
+    }
+
+    [data-portal-theme="eva"] .tuner .tuner-step:disabled {
+        background-color: var(--eva-raised);
+        border-color: var(--line);
+        color: var(--tuner-muted);
+    }
+
+    [data-portal-theme="eva"] .tuner :is(.tuner-meter-scale, .tuner-level-bar, .tuner-beat) {
+        background: var(--eva-raised);
+    }
+
+    [data-portal-theme="eva"] .tuner .tuner-meter-zone {
+        background-color: #5ee39b38;
+    }
+
+    [data-portal-theme="eva"] .tuner :is(.tuner-meter-center, .tuner-level-threshold) {
+        background-color: var(--eva-text);
+    }
+
+    [data-portal-theme="eva"] .tuner .tuner-target-line {
+        background-color: var(--eva-success-surface);
+    }
+
+    [data-portal-theme="eva"] .tuner :is(.tuner-warning, .tuner-map-low:is(.tuner-map-m2, .tuner-map-m3)) {
+        background-color: var(--eva-raised);
+        color: var(--eva-text);
+    }
+
+    /* The launcher can render a fallback directly in the host before the tuner mounts. */
+    [data-portal-theme="eva"] .tuner-fallback,
+    [data-portal-theme="eva"] .tuner .tuner-status {
+        background-color: var(--eva-raised);
+        color: var(--eva-text);
+        border: 1px solid var(--line, var(--eva-line));
+    }
+
+    [data-portal-theme="eva"] .tuner .tuner-map-high:is(.tuner-map-m2, .tuner-map-m3) {
+        background-color: var(--eva-error-surface);
+    }
+
+    [data-portal-theme="eva"] .tuner .tuner-playback-error {
+        color: var(--eva-error-text);
+    }
+
+    [data-portal-theme="eva"] .metronome {
+        --metronome-accent: var(--eva-accent);
+        --metronome-muted: var(--bs-secondary-color);
+        --metronome-line: var(--eva-line);
+        --metronome-surface: var(--eva-panel);
+        --metronome-text: var(--eva-text);
+        --metronome-warn-bg: var(--eva-raised);
+        --metronome-warn-line: var(--eva-accent);
+        --metronome-error: var(--eva-error-text);
+    }
+
+    [data-portal-theme="eva"] .metronome .metronome-chip {
+        background-color: var(--metronome-surface);
+        border-color: var(--metronome-line);
+        color: var(--metronome-text);
+    }
+
+    [data-portal-theme="eva"] .metronome:is([data-state="interrupted"], [data-state="waiting"],
+        [data-state="busy"]) [data-metronome-chip-state] {
+        background-color: var(--metronome-warn-bg);
+        border-color: var(--metronome-warn-line);
+        color: var(--metronome-text);
+    }
+
+    [data-portal-theme="eva"] .metronome :is(.metronome-preset, .metronome-fieldset, .metronome-score-live,
+        .metronome-analysis-result, .metronome-table) {
+        background-color: var(--metronome-surface);
+        color: var(--metronome-text);
+        border-color: var(--metronome-line);
+    }
+
+    [data-portal-theme="eva"] .metronome[data-state="running"] [data-metronome-chip-state] {
+        background-color: var(--eva-success-surface);
+        border-color: var(--eva-success);
+        color: var(--eva-success);
+    }
+}
