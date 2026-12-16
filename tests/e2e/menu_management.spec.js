@@ -109,9 +109,18 @@ test('bulk save changes only shared main menus and persists for another user', a
 });
 
 function menuGroups(page, id) {
-  return page.locator(`#${id} .portal-menu-group`).evaluateAll((groups) => groups.map((group) =>
-    [...group.querySelectorAll('.portal-menu-button')].map((button) => button.dataset.homeTab
-      || (button.hasAttribute('data-home-admin') ? 'admin' : 'system'))));
+  // Home also renders maintenance information, which has its own links and no menu grid.
+  return page.locator(`#${id} > .portal-menu-group:not(.portal-maintenance-info-section)`).evaluateAll((groups) =>
+    groups.map((group) => [...group.querySelectorAll('.portal-menu-button')].map((button) => {
+      if (button.hasAttribute('data-home-admin')) return 'admin';
+      if (button.hasAttribute('data-home-system')) return 'system';
+      return button.dataset.homeTab;
+    })));
+}
+
+function menuActions(page, id) {
+  return page.locator(`#${id} [data-drawer-action]`).evaluateAll((buttons) =>
+    buttons.map((button) => button.dataset.drawerAction));
 }
 
 for (const permission of ['エキストラ', '一般', 'システム管理者']) {
@@ -122,23 +131,33 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
       'member-promotion': false, 'member-album': false, 'member-concert-record': false,
     };
     const normalContext = await browser.newContext({ viewport: { width: 761, height: 880 } });
+    const expectedActions = ['manual', 'logout', 'reload', 'improvement'];
     let expected;
     try {
       const normal = await normalContext.newPage();
       await prepare(normal, { theme: 'normal', visibility }, permission);
       await expect(normal.locator('#portalHomeMenu [data-home-tab="member-schedule"]')).toBeVisible();
+      await expect(normal.locator('#portalHomeMenu > .portal-maintenance-info-section')).toBeVisible();
       expected = await menuGroups(normal, 'portalHomeMenu');
+      await normal.locator('#portalDrawerToggle').click();
+      await expect(normal.locator('#portalDrawer')).toBeVisible();
       expect(await menuGroups(normal, 'portalDrawerMenu')).toEqual(expected);
+      expect(await menuActions(normal, 'portalHomeMenu')).toEqual(expectedActions);
+      expect(await menuActions(normal, 'portalDrawerMenu')).toEqual(expectedActions);
     } finally {
       await normalContext.close();
     }
     await prepare(page, { theme: 'eva', visibility }, permission);
     expect(expected).not.toContainEqual([]);
     const keys = expected.flat();
+    expect(keys.every(Boolean)).toBe(true);
     for (const key of Object.keys(visibility)) expect(keys).not.toContain(key);
-    expect(keys.includes('system')).toBe(permission === 'システム管理者');
-    expect(keys.includes('admin')).toBe(permission === 'システム管理者');
-    expect(keys.includes('member-payment')).toBe(permission !== 'エキストラ');
+    for (const key of ['system', 'admin', 'upload', 'sheet-admin']) {
+      expect(keys.includes(key)).toBe(permission === 'システム管理者');
+    }
+    for (const key of ['member-payment', 'member-event', 'member-date-adjustment', 'member-desired-piece']) {
+      expect(keys.includes(key)).toBe(permission !== 'エキストラ');
+    }
 
     const sidebar = page.locator('#evaSidebar');
     const drawer = page.locator('#portalDrawer');
@@ -149,8 +168,13 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
     await expect(sidebar.locator('h3').first()).toHaveCSS('font-family', /Mincho/);
     await expect(sidebar.locator('[data-home-tab="member-schedule"]')).toHaveCSS('font-family', /Mincho/);
     await expect.poll(() => menuGroups(page, 'evaSidebar')).toEqual(expected);
+    expect(await menuActions(page, 'evaSidebar')).toEqual(expectedActions);
     await expect(sidebar.getByRole('heading', { name: '記録', exact: true })).toHaveCount(0);
     await expect(page.locator('[data-eva-shortcut="member-sheet"]')).toHaveCount(0);
+    if (permission === 'エキストラ') {
+      await expect(page.locator('#evaPaymentStatus')).toBeHidden();
+      await expect(page.locator('#evaPaymentWarning')).toBeHidden();
+    }
     await page.locator('[data-eva-shortcut="member-schedule"]').click();
     await expect(page.locator('#memberScheduleTab')).toBeVisible();
     await expect(sidebar).toBeVisible();
@@ -161,6 +185,8 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
     await toggle.click();
     await expect(drawer).toBeVisible();
     expect(await menuGroups(page, 'portalDrawerMenu')).toEqual(expected);
+    expect(await menuActions(page, 'portalDrawerMenu')).toEqual(expectedActions);
+    await expect(drawer.getByRole('heading', { name: '記録', exact: true })).toHaveCount(0);
     await expect(drawer.locator('h3').first()).toHaveCSS('font-family', /Mincho/);
     await expect(drawer.locator('[data-home-tab="member-schedule"]')).toHaveCSS('font-family', /Mincho/);
     await drawer.getByRole('button', { name: 'ホーム', exact: true }).click();
@@ -181,7 +207,9 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
       await sidebar.getByRole('button', { name: 'システム管理', exact: true }).click();
       await expect(sidebar).toBeHidden();
       await page.locator('#systemPanel .toolbar').getByRole('button', { name: 'メニュー管理', exact: true }).click();
-      await expect(page.locator('#systemMenuManagementList [role="switch"]')).toHaveCount(24);
+      const switches = page.locator('#systemMenuManagementList [role="switch"]');
+      await expect(switches).toHaveCount(24);
+      expect(await switches.evaluateAll((inputs) => inputs.map((input) => input.dataset.menuKey))).toEqual(declaredKeys);
       await page.locator('#menu-visible-member-sheet').check();
       await page.locator('#menu-visible-member-schedule').uncheck();
       await page.locator('#systemMenuManagementSaveBtn').click();
@@ -192,10 +220,17 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
       await expect(page.locator('[data-eva-shortcut="member-schedule"]')).toHaveCount(0);
       await page.locator('[data-eva-shortcut="member-sheet"]').click();
       await expect(page.locator('#memberSheetTab')).toBeVisible();
+      const savedGroups = await menuGroups(page, 'evaSidebar');
       await page.setViewportSize({ width: 390, height: 844 });
       await toggle.click();
+      await expect(drawer).toBeVisible();
+      expect(await menuGroups(page, 'portalDrawerMenu')).toEqual(savedGroups);
       await expect(drawer.locator('[data-home-tab="member-schedule"]')).toHaveCount(0);
       await expect(drawer.locator('[data-home-tab="member-sheet"]')).toBeVisible();
+      await drawer.getByRole('button', { name: 'ホーム', exact: true }).click();
+      await expect(drawer).toBeHidden();
+      await expect(page.locator('[data-eva-shortcut="member-schedule"]')).toHaveCount(0);
+      await expect(page.locator('[data-eva-shortcut="member-sheet"]')).toBeVisible();
     }
   });
 }

@@ -237,8 +237,9 @@ for (const hasAlert of [true, false]) {
         await page.clock.setFixedTime(new Date(fixedToday));
         const castingGate = gate();
         const coreGate = gate();
+        const businessData = structuredClone(paymentData);
         const state = await prepare(page, {
-          theme, permission: '一般', businessData: paymentData, notices: [], coreGate,
+          theme, permission: '一般', businessData, notices: [], coreGate,
           castings: async (route) => {
             await castingGate.promise;
             return route.fulfill({ json: hasAlert ? overdueCasting : [] });
@@ -247,6 +248,7 @@ for (const hasAlert of [true, false]) {
         await login(page);
         const warning = page.locator('#evaPaymentWarning');
         const value = page.locator('#evaPaymentValue');
+        const payment = page.locator(`#${theme === 'eva' ? 'evaSidebar' : 'portalHomeMenu'} [data-home-tab="member-payment"]`);
         try {
           if (theme === 'eva') {
             await expect(value).toBeVisible();
@@ -262,21 +264,22 @@ for (const hasAlert of [true, false]) {
         await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
         await expect(page.locator('#portalHomeAnnouncements')).toContainText('お知らせはまだありません');
 
-        const verifyEVA = async () => {
-          const payment = page.locator('#evaSidebar [data-home-tab="member-payment"]');
+        const verifyPayment = async () => {
+          await expect(payment).toBeVisible();
+          if (hasAlert) await expect(payment).toHaveClass(/alert-blink/);
+          else await expect(payment).not.toHaveClass(/alert-blink/);
+          if (theme === 'normal') return;
           await expect(value).toBeVisible();
           await expect(value).toHaveText(hasAlert ? '団費・演奏会費未納' : '警告なし');
           if (hasAlert) {
             await expect(warning).toBeVisible();
             await expect(warning).toHaveCSS('border-image-source', /repeating-linear-gradient/);
-            await expect(payment).toHaveClass(/alert-blink/);
             await expect(payment).toHaveCSS('animation-name', 'none');
           } else {
             await expect(warning).toBeHidden();
-            await expect(payment).not.toHaveClass(/alert-blink/);
           }
         };
-        if (theme === 'eva') await verifyEVA();
+        await verifyPayment();
 
         const from = state.apiRequests.length;
         const revision = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/revision');
@@ -292,7 +295,7 @@ for (const hasAlert of [true, false]) {
           // Hold core until lite has reapplied its data and reset the deferred flags.
           await expect.poll(() => state.apiRequests.slice(from)).toContain('GET /api/bootstrap-core');
           expect(await page.evaluate(() => isDeferredPortalDataLoaded('castings'))).toBe(false);
-          if (theme === 'eva') await verifyEVA();
+          await verifyPayment();
         } finally {
           coreGate.release();
         }
@@ -303,7 +306,7 @@ for (const hasAlert of [true, false]) {
         )).toBe(true);
         await expect(page.locator('#portalLoadingBar')).toBeHidden();
         expect(state.bootstraps).toHaveLength(2);
-        if (theme === 'eva') await verifyEVA();
+        await verifyPayment();
         calls[theme] = state.apiRequests.slice(from).sort();
         expect(calls[theme]).toContain('GET /api/revision');
         expect(calls[theme]).toContain('GET /api/bootstrap-lite');
@@ -317,6 +320,26 @@ for (const hasAlert of [true, false]) {
           await page.locator('#portalDrawerClose').click();
           await warning.getByRole('button', { name: '支払状況', exact: true }).click();
           await expect(page.locator('#memberPaymentTab')).toBeVisible();
+          await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('castings'))).toBe(true);
+          await page.locator('.navbar-brand').click();
+          await expect(warning).toBeVisible();
+
+          // A subsequent lite payload marks both fees paid for the same member.
+          // The existing casting still applies after this refresh.
+          businessData.extras.payments = [{
+            member_id: 1, paid_until_month: '2026-12', performance_fees: { 1: true },
+          }];
+          const paidLite = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/bootstrap-lite');
+          const paidCore = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/bootstrap-core');
+          const beforePaidRefresh = state.apiRequests.length;
+          await refresh.click();
+          expect((await paidLite).ok()).toBe(true);
+          expect((await paidCore).ok()).toBe(true);
+          await expect.poll(() => page.evaluate(() => appState.dataLoaded && !appState.fullDataLoading)).toBe(true);
+          await expect(value).toHaveText('警告なし');
+          await expect(warning).toBeHidden();
+          await expect(page.locator('#portalDrawerMenu [data-home-tab="member-payment"]')).not.toHaveClass(/alert-blink/);
+          expect(state.apiRequests.slice(beforePaidRefresh)).not.toContain('GET /api/extra/castings');
         }
       } finally {
         await context.close();
@@ -400,6 +423,7 @@ test('EVA countdown uses JST dates and accessible seven-segment values', async (
   await login(page);
   const countdown = page.locator('#evaCountdown');
   await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '365日 5時間 20分');
+  await expect(countdown.locator('.eva-segments > g:has(path)')).toHaveCount(7);
   await expect(countdown.locator('.eva-segment-lit').first()).toHaveCSS('fill', 'rgb(255, 77, 67)');
   await expect(countdown).toContainText('市民ホール');
   await expect(countdown).toContainText('開場 16:45');
@@ -437,6 +461,9 @@ test('EVA countdown uses JST dates and accessible seven-segment values', async (
   await expect(countdown).toContainText('本番当日');
   await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 0時間 10分');
   await expect(page.locator('#evaPieceCount')).toHaveText('0曲');
+  await page.clock.setFixedTime(new Date('2026-12-16T15:15:00Z'));
+  await update([{ ...today, date: '2026-12-17', start_time: '00:15' }]);
+  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 0時間 0分');
 });
 
 test('EVA notices show five rows in existing order and open a detail by keyboard', async ({ page }) => {
