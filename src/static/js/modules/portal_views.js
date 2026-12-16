@@ -184,7 +184,7 @@ function ensurePortalNoticesModuleLoaded() {
 
     portalNoticesModuleLoadPromise = new Promise(function (resolve, reject) {
         var script = document.createElement('script');
-        script.src = '/static/js/modules/notices.js?v=20261019-jst1';
+        script.src = '/static/js/modules/notices.js?v=20261216-eva-home1';
         script.async = true;
         script.addEventListener('load', function () {
             if (window.__KANADE_PORTAL_NOTICES_MODULE_LOADED__) {
@@ -229,6 +229,199 @@ function portalHomeTopAnnouncements() {
     return memo.topAnnouncements;
 }
 
+
+function evaThemeActive() {
+    return typeof document !== 'undefined' && document.documentElement?.dataset?.portalTheme === 'eva';
+}
+
+function evaPerformanceAt(now) {
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(now);
+    let performance = null;
+    let hasUndatedPerformance = false;
+    for (const item of appState.performances || []) {
+        const date = String(item.date || '');
+        const midnight = new Date(date + 'T00:00:00Z');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(+midnight)
+            || midnight.toISOString().slice(0, 10) !== date) {
+            hasUndatedPerformance = true;
+        } else if (date >= today && (!performance || date < performance.date)) {
+            performance = item;
+        }
+    }
+    return { today, performance, hasUndatedPerformance };
+}
+
+function evaSevenSegment(days, hours, minutes) {
+    const digits = [days, hours, minutes].map((value) => String(value).padStart(2, '0')).join(':');
+    const litSegments = ['abcdef', 'bc', 'abdeg', 'abcdg', 'bcfg', 'acdfg', 'acdefg', 'abc', 'abcdefg', 'abcdfg'];
+    const shapes = [
+        'M7 2H33L28 7H12Z', 'M35 4L39 8V26L33 29L31 24V10Z',
+        'M33 32L39 35V53L35 57L31 51V37Z', 'M12 54H28L34 60H6Z',
+        'M7 32L10 37V51L5 57L1 53V35Z', 'M5 4L10 10V24L7 29L1 26V8Z',
+        'M11 27H29L33 30L29 33H11L7 30Z',
+    ];
+    let offset = 0;
+    const glyphs = [...digits].map((digit) => {
+        const x = offset;
+        offset += digit === ':' ? 17 : 45;
+        const glyph = digit === ':'
+            ? '<circle cx="5" cy="20" r="3"/><circle cx="5" cy="42" r="3"/>'
+            : shapes.map((shape, index) => {
+                const lit = litSegments[Number(digit)].includes('abcdefg'[index]);
+                return '<path class="' + (lit ? 'eva-segment-lit' : 'eva-segment-off') + '" d="' + shape + '"/>';
+            }).join('');
+        return '<g transform="translate(' + x + ' 0)">' + glyph + '</g>';
+    });
+    return '<svg class="eva-segments" role="img" aria-label="' + days + '日 ' + hours + '時間 ' + minutes
+        + '分" viewBox="0 0 ' + offset + ' 62">' + glyphs.join('') + '</svg>';
+}
+
+function renderEvaCountdown(now = new Date()) {
+    const container = $('evaCountdown');
+    if (!container) return;
+    const { today, performance, hasUndatedPerformance } = evaPerformanceAt(now);
+    $('evaPerformanceTitle').textContent = performance?.title || '';
+    $('evaToday').dateTime = today;
+    $('evaToday').textContent = '本日 ' + formatDateWithWeekday(today);
+    $('evaPieceCount').textContent = performance
+        ? normalizePerformancePieces(performance.pieces || []).length + '曲'
+        : (evaCollectionReceived('performances') ? '対象なし' : '未取得');
+
+    if (!performance) {
+        container.textContent = !evaCollectionReceived('performances') ? '演奏会情報を取得中'
+            : hasUndatedPerformance ? '本番日未定' : '次回演奏会情報なし';
+        return;
+    }
+    const validTime = /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/;
+    const time = performance.start_time || '';
+    const start = validTime.test(time) ? Date.parse(performance.date + 'T' + time + '+09:00') : NaN;
+    const minutes = Math.max(0, Math.ceil((start - now) / 60000));
+    const days = (Date.parse(performance.date) - Date.parse(today)) / 86400000;
+    const remaining = Number.isFinite(start)
+        ? '<p class="eva-clock-units">日 / 時 / 分</p>' + evaSevenSegment(
+            Math.floor(minutes / 1440), Math.floor(minutes / 60) % 24, minutes % 60)
+        : '<p>' + days + '日 / 開演時刻未定</p>';
+    const details = [
+        performance.venue && '会場 ' + performance.venue,
+        validTime.test(performance.open_time || '') && '開場 ' + performance.open_time,
+        Number.isFinite(start) && '開演 ' + time,
+    ].filter(Boolean);
+    container.innerHTML = '<div><h2>本番まで</h2>' + (days === 0 ? '<strong>本番当日</strong>' : '')
+        + remaining + '</div><div class="eva-performance-details"><strong>'
+        + escapeHtml(formatDateWithWeekday(performance.date)) + '</strong>'
+        + details.map((line) => '<div>' + escapeHtml(line) + '</div>').join('') + '</div>';
+    return start;
+}
+
+function evaPaymentAlert() {
+    if (!['members', 'performances', 'payments', 'castings'].every(evaCollectionReceived)
+        || !paymentMemberForPayment()) return null;
+    return paymentAlertInfo();
+}
+
+function renderEvaHomeStatus(groups) {
+    if (!evaThemeActive() || !$('evaStatus')) return;
+    const items = (groups || portalMenuGroups()).flatMap((group) => group.items);
+    const payment = items.find((item) => item.key === 'member-payment');
+    const alert = payment ? evaPaymentAlert() : null;
+    const warning = $('evaPaymentWarning');
+    const overdue = alert?.hasAlert;
+    const types = [
+        alert?.duesOverdue && '団費',
+        alert?.overduePerformanceIds.size && '演奏会費',
+    ].filter(Boolean);
+    $('evaPaymentStatus').hidden = !payment;
+    $('evaPaymentValue').textContent = alert ? (overdue ? types.join('・') + '未納' : '警告なし') : '判定待ち';
+    $('evaMemberCount').textContent = evaCollectionReceived('members') ? appState.members.length + '件' : '未取得';
+    warning.hidden = !overdue;
+    warning.replaceChildren();
+    if (overdue) {
+        const title = document.createElement('strong');
+        title.textContent = '警告　' + types.join('・') + 'の未納があります';
+        warning.append(title, evaShortcut(payment.label, () => openPortalMenuTab(payment.tab)));
+    }
+    const shortcuts = ['member-schedule', 'member-sheet']
+        .map((key) => items.find((item) => item.key === key))
+        .filter(Boolean)
+        .map((item) => evaShortcut(item.label, () => openPortalMenuTab(item.tab), item.tab));
+    $('evaShortcuts').replaceChildren(...shortcuts, evaShortcut('更新', reloadPortalFromMenu));
+}
+
+function evaShortcut(label, action, tab) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-outline-primary';
+    button.textContent = label;
+    if (tab) button.dataset.evaShortcut = tab;
+    button.addEventListener('click', action);
+    return button;
+}
+
+let evaHomeTimer;
+let evaVisibilityObserver;
+let evaDesktop;
+
+function syncEvaHomeClock() {
+    clearTimeout(evaHomeTimer);
+    evaHomeTimer = undefined;
+    if (!evaThemeActive() || document.hidden || $('memberPanel')?.hidden !== false || $('memberHomeTab')?.hidden !== false) return;
+    const now = new Date();
+    const start = renderEvaCountdown(now);
+    const delay = start > now ? (start - now) % 60000 || 60000 : 60000 - now % 60000;
+    // Align the display with the saved performance start, including seconds.
+    evaHomeTimer = setTimeout(syncEvaHomeClock, delay);
+}
+
+function syncEvaMemberVisibility() {
+    if (!evaThemeActive()) return;
+    const panel = $('memberPanel');
+    const home = $('memberHomeTab');
+    const memberVisible = panel?.hidden === false;
+    if ($('evaBrand')) $('evaBrand').hidden = !memberVisible;
+    if ($('evaSidebar')) $('evaSidebar').hidden = !memberVisible || !evaDesktop?.matches;
+    if ($('evaDashboard')) $('evaDashboard').hidden = false;
+    if (memberVisible && evaDesktop?.matches && $('portalDrawer')?.hidden === false) closePortalDrawer();
+
+    // Routes share the hidden attribute for tab, panel and history transitions.
+    evaVisibilityObserver?.disconnect();
+    evaVisibilityObserver ??= new MutationObserver(syncEvaMemberVisibility);
+    for (const element of [panel, home].filter(Boolean)) {
+        evaVisibilityObserver.observe(element, { attributes: true, attributeFilter: ['hidden'] });
+    }
+    syncEvaHomeClock();
+}
+
+function syncEvaDrawerWidth() {
+    if ($('memberPanel')?.hidden === false) closePortalDrawer();
+    syncEvaMemberVisibility();
+}
+
+function syncEvaThemeAppearance(active) {
+    if ($('portalDrawer')?.hidden === false) closePortalDrawer();
+    if (active) {
+        evaDesktop ??= window.matchMedia('(min-width: 761px)');
+        evaDesktop.addEventListener('change', syncEvaDrawerWidth);
+        document.addEventListener('visibilitychange', syncEvaHomeClock);
+        syncEvaMemberVisibility();
+    } else {
+        evaDesktop?.removeEventListener('change', syncEvaDrawerWidth);
+        document.removeEventListener('visibilitychange', syncEvaHomeClock);
+        evaVisibilityObserver?.disconnect();
+        syncEvaHomeClock();
+        for (const id of ['evaBrand', 'evaSidebar', 'evaDashboard']) {
+            if ($(id)) $(id).hidden = true;
+        }
+        $('evaSidebar')?.replaceChildren();
+        $('evaShortcuts')?.replaceChildren();
+        $('evaPaymentWarning')?.replaceChildren();
+        $('evaCountdown')?.replaceChildren();
+    }
+    renderMenuGroups($('portalHomeMenu'));
+    renderPortalDrawerMenu();
+    if (typeof renderPortalNoticeHome === 'function' && $('portalHomeAnnouncements')) {
+        renderPortalNoticeHome($('portalHomeAnnouncements'), undefined, false);
+    }
+}
 
 function renderPortalHome() {
     if (!window.__KANADE_PORTAL_NOTICES_MODULE_LOADED__) {
@@ -275,6 +468,7 @@ function renderPortalHome() {
         </section>`;
 
     renderMenuGroups(menuContainer);
+    if (evaThemeActive()) syncEvaHomeClock();
 }
 
 function sortedFlyerDistributionFacilities() {

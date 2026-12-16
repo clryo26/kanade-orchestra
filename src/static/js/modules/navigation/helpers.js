@@ -179,8 +179,28 @@ function setupPortalHome() {
     }
 
     memberPanel.insertAdjacentHTML('afterbegin', `
+        <nav id="evaSidebar" aria-label="団員メニュー" hidden></nav>
         <div id="memberHomeTab" class="tab-content">
             <section class="portal-home">
+                <div id="evaDashboard" hidden>
+                    <header class="eva-home-heading">
+                        <h1>奏楽団本部</h1>
+                        <p id="evaPerformanceTitle"></p>
+                    </header>
+                    <div class="eva-operation-bar">
+                        <h2>統合戦術盤</h2>
+                        <time id="evaToday"></time>
+                        <div id="evaShortcuts"></div>
+                    </div>
+                    <section id="evaCountdown" aria-label="本番まで"></section>
+                    <section id="evaPaymentWarning" hidden></section>
+                    <dl id="evaStatus">
+                        <div><dt>曲目</dt><dd id="evaPieceCount">未取得</dd></div>
+                        <div><dt>登録団員</dt><dd id="evaMemberCount">未取得</dd></div>
+                        <div id="evaPaymentStatus" hidden><dt>支払状況</dt><dd id="evaPaymentValue">判定待ち</dd></div>
+                        <div><dt>お知らせ</dt><dd id="evaNoticeCount">未取得</dd></div>
+                    </dl>
+                </div>
                 <div class="portal-home-section">
                     <div class="portal-home-heading">
                         <h2>お知らせ</h2>
@@ -197,6 +217,7 @@ function setupPortalHome() {
             </section>
         </div>
     `);
+    if (typeof syncEvaMemberVisibility === 'function') syncEvaMemberVisibility();
     if (!$('memberSheetViewerTab')) {
         memberPanel.insertAdjacentHTML('beforeend', `
             <div id="memberSheetViewerTab" class="tab-content" hidden>
