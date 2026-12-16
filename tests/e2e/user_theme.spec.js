@@ -66,7 +66,13 @@ async function prepare(page, opts = {}) {
       await opts.revalidationGate?.promise;
       return route.fulfill({ status: 304 });
     }
-    return route.fulfill({ json: { ...BOOTSTRAP_DATA, menu_visibility: opts.menuVisibility }, headers: { ETag: '"bootstrap-fixture"' } });
+    // The bootstrap API includes menu visibility, which renders the closed drawer.
+    const menuVisibility = opts.menuVisibility ?? { 'notification-settings': true, 'theme-settings': true };
+    await opts.bootstrapGate?.promise;
+    return route.fulfill({
+      json: { ...BOOTSTRAP_DATA, menu_visibility: menuVisibility },
+      headers: { ETag: '"bootstrap-fixture"' },
+    });
   });
   await page.route('**/api/auth/theme', (route) => {
     state.saves.push(route.request().postDataJSON());
@@ -127,10 +133,17 @@ async function openSettings(page, viaDrawer = false) {
 for (const [width, height] of [[1440, 900], [390, 844]]) {
   test(`normal startup and settings at ${width} × ${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    const state = await prepare(page);
-    await expect(themeRoot(page)).not.toHaveAttribute('data-portal-theme', 'eva');
-    await login(page);
-    await expect(memberPanel(page)).toBeVisible();
+    const bootstrapGate = gate();
+    const state = await prepare(page, { bootstrapGate });
+    const drawerToggle = page.locator('#portalDrawerToggle');
+    try {
+      await expect(themeRoot(page)).not.toHaveAttribute('data-portal-theme', 'eva');
+      await login(page);
+      await expect(memberPanel(page)).toBeVisible();
+      await expect.poll(() => state.bootstraps).toHaveLength(1);
+    } finally {
+      bootstrapGate.release();
+    }
     for (const container of ['portalHomeMenu', 'portalDrawerMenu']) {
       await expect(page.locator(`#${container} [data-home-tab="notification-settings"]`)).toHaveCount(1);
       await expect(page.locator(`#${container} [data-home-tab="theme-settings"]`)).toHaveCount(1);
@@ -139,6 +152,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       expect(tabs).toContain('notification-settings');
       expect(tabs[tabs.indexOf('notification-settings') + 1]).toBe('theme-settings');
     }
+    await expect(drawerToggle).toHaveAttribute('aria-expanded', 'false');
     await openSettings(page);
     await expect(page.getByLabel('通常', { exact: true })).toBeChecked();
     await page.goBack();
@@ -172,6 +186,7 @@ for (const revisit of [false, true]) {
         expect(state.auth).toEqual([revisit ? 'check' : 'login']);
         expect(state.bootstraps).toHaveLength(1);
         expect(state.saves).toEqual([]);
+        expect(state.apiRequests.filter((request) => request.endsWith(' /api/auth/theme'))).toEqual([]);
         requests[label] = state.apiRequests.slice().sort();
       } finally {
         await context.close();
