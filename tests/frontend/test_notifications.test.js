@@ -132,3 +132,39 @@ describe('push-only service worker', () => {
         expect(self.clients.openWindow).not.toHaveBeenCalled();
     });
 });
+
+
+test('passes bowing filters to navigation before removing them from the URL', async () => {
+    const ctx = settingsContext({ target: 'member-bowing' });
+    const url = new URL(ctx.window.location.href);
+    const filters = { performance_id: '17', piece: '交響曲 & 組曲', part: '2nd Violin' };
+    for (const [key, value] of Object.entries({ ...filters, keep: 'value' })) url.searchParams.set(key, value);
+    ctx.window.location.href = url.href;
+    const state = ctx.window.portalRuntimeContext.appState;
+    ctx.showMemberTab.mockImplementation(async () => {
+        expect(state.bowingNotificationFilters).toEqual({
+            memberId: '1', filters: { performance: '17', piece: filters.piece, part: filters.part },
+        });
+        expect(ctx.window.history.replaceState).not.toHaveBeenCalled();
+    });
+    await ctx.window.PortalNotifications.restoreTarget();
+    expect(ctx.showMemberTab).toHaveBeenCalledWith('member-bowing');
+    expect(ctx.window.history.replaceState).toHaveBeenCalledWith(ctx.window.history.state, '', 'https://portal.example/?keep=value');
+});
+
+test('uses only the three bowing filters in the portal URL when a push is opened', async () => {
+    const { self, listeners } = workerContext();
+    const filters = { performance_id: '17', piece: '交響曲 & 組曲', part: '2nd Violin', extra: 'discard' };
+    let pending;
+    const waitUntil = (task) => { pending = task; };
+    listeners.push({ data: { json: () => ({ title: 'ボウイング', target: 'member-bowing', filters }) }, waitUntil });
+    await pending;
+    const [, notification] = self.registration.showNotification.mock.calls[0];
+    listeners.notificationclick({ notification: { ...notification, close: vi.fn() }, waitUntil });
+    await pending;
+    const url = new URL(self.clients.openWindow.mock.calls[0][0]);
+    expect(url.origin).toBe('https://portal.example');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+        notification: 'member-bowing', performance_id: '17', piece: filters.piece, part: filters.part,
+    });
+});

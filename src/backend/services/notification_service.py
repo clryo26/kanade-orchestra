@@ -1,4 +1,4 @@
-"""Post-save Web Push events. Failures never roll back successful business writes."""
+"""Web Push events and delivery. Business writes complete before notification grouping."""
 from __future__ import annotations
 
 import base64
@@ -105,8 +105,30 @@ def data_changed(before: dict[str, Any], after: dict[str, Any], collection: str 
     return normalized(before) != normalized(after)
 
 
-def emit(kind: str, item: dict[str, Any], operation: str = "created") -> None:
+def _bowing_payload(item: dict[str, Any]) -> dict[str, Any]:
+    piece, part = item["piece"], item["part"]
+    name = piece if len(piece) <= 60 else piece[:59] + "…"
+    added, replaced = item["added"], item["replaced"]
+    count = added + replaced
+    if added and replaced:
+        body = f"{name}（{part}）のボウイングが{count}件追加・差し替えされました"
+    elif added:
+        body = f"{name}（{part}）にボウイングが{count}件追加されました"
+    else:
+        body = f"{name}（{part}）のボウイングが{count}件差し替えられました"
+    filters = {"part": part}
+    if item["performance_id"] is not None:
+        filters["performance_id"] = str(item["performance_id"])
+    if len(piece) <= 200:
+        filters["piece"] = piece
+    return {"body": body, "filters": filters,
+            "audience": {"part": part, "excluded_member_id": item["excluded_member_id"]}}
+
+
+def emit(kind: str, item: dict[str, Any], operation: str = "created", *, cursor=None) -> None:
     if kind not in NOTIFICATION_TYPES or not configured():
+        if cursor is not None:
+            raise RuntimeError("Notification unavailable")
         return
     try:
         org = get_current_tenant_id()
@@ -135,18 +157,24 @@ def emit(kind: str, item: dict[str, Any], operation: str = "created") -> None:
                 [org, kind, str(identity), str(version), operation], ensure_ascii=False
             ).encode()
         ).hexdigest()
-        _repo.enqueue(
-            event_id, org, kind, {"title": title, "body": body, "target": target, "tag": event_id}
-        )
+        payload = {"title": title, "body": body, "target": target, "tag": event_id}
+        if kind == "bowings":
+            payload.update(_bowing_payload(item), title=label)
+        if cursor is not None:
+            _repo.enqueue(event_id, org, kind, payload, cursor=cursor)
+            return
+        _repo.enqueue(event_id, org, kind, payload)
         orgs = _pending_orgs.get()
         if orgs is not None:
             orgs.add(org)
     except Exception as exc:
+        if cursor is not None:
+            raise
         # Exception text can contain endpoint keys/DB credentials: log type and category only.
         logger.warning("Push event enqueue failed kind=%s error=%s", kind, type(exc).__name__)
 
 
-def eligible(recipient: dict[str, Any], kind: str) -> bool:
+def eligible(recipient: dict[str, Any], kind: str, audience: dict[str, Any] | None = None) -> bool:
     if kind not in NOTIFICATION_TYPES:
         return False
     permission = str(recipient.get("permission") or "一般")
@@ -156,6 +184,15 @@ def eligible(recipient: dict[str, Any], kind: str) -> bool:
         return False
     if kind == "improvements":
         return permission == "システム管理者"
+    if kind == "bowings":
+        from .bowing_service import notification_parts
+
+        if not isinstance(audience, dict):
+            return False
+        excluded = str(audience.get("excluded_member_id") or "").lstrip("0")
+        member_id = str(recipient.get("member_id") or "").lstrip("0")
+        return (excluded.isascii() and excluded.isdecimal() and member_id.isascii() and member_id.isdecimal()
+                and member_id != excluded and audience.get("part") in notification_parts(recipient))
     return not (kind == "events" and permission == "エキストラ")
 
 
@@ -188,6 +225,12 @@ def dispatch_pending(org: str) -> None:
     try:
         with _repo.dispatch_lock(org) as acquired:
             if acquired:
+                try:
+                    from .bowing_notification_service import scan
+
+                    scan(org)
+                except Exception as exc:
+                    logger.warning("Push scan failed kind=bowings error=%s", type(exc).__name__)
                 _dispatch_locked(org)
     except Exception as exc:
         logger.warning("Push dispatch failed error=%s", type(exc).__name__)
@@ -202,10 +245,12 @@ def _dispatch_locked(org: str) -> None:
         if event["kind"] not in NOTIFICATION_TYPES:
             _repo.complete(event["id"], retired=True)
             continue
+        payload = dict(event["payload"])
+        audience = payload.pop("audience", None)
         for recipient in _repo.recipients(org, event):
             if budget <= 0 or monotonic() >= deadline:
                 return  # Leave remaining deliveries pending for the next scan.
-            if not eligible(recipient, event["kind"]) or not _repo.claim(
+            if not eligible(recipient, event["kind"], audience) or not _repo.claim(
                 event["id"], recipient["id"]
             ):
                 continue
@@ -215,7 +260,7 @@ def _dispatch_locked(org: str) -> None:
                 "keys": {"p256dh": recipient["p256dh"], "auth": recipient["auth"]},
             }
             try:
-                push_status = send_push(subscription, event["payload"])
+                push_status = send_push(subscription, payload)
             except Exception as exc:
                 response = getattr(exc, "response", None)
                 status = getattr(response, "status_code", None)
@@ -230,9 +275,8 @@ def _dispatch_locked(org: str) -> None:
                 )
                 _repo.finish(event["id"], recipient["id"], result, status)
                 logger.warning(
-                    "Push delivery failed event=%s status=%s error=%s",
-                    event["id"],
-                    status,
+                    "Push delivery failed kind=%s error=%s",
+                    event["kind"],
                     type(exc).__name__,
                 )
             else:

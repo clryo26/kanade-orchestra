@@ -5,15 +5,15 @@ const { BOOTSTRAP_DATA } = require('./fixtures/mockData');
 const concert = BOOTSTRAP_DATA.performances[0];
 const piece = 'ベト5';
 const parts = ['Cello', '1st Violin', '2nd Violin', 'Viola'];
-const metadata = { performance_id: concert.id, performance_title: concert.title, piece, revision: 3, sort_order: 0 };
+const metadata = { performance_id: concert.id, performance_title: concert.title, piece, revision: 3, sort_order: 0, can_delete: true, is_new: true };
 const image = { ...metadata, id: 71, kind: 'image', part: '1st Violin', name: '練習写真.webp' };
 const pdf = { ...metadata, id: 72, kind: 'pdf', part: '1st Violin', name: '弓順指定.pdf' };
-const readonly = { ...pdf, id: 73, part: '2nd Violin', name: '第2バイオリン.pdf' };
+const readonly = { ...pdf, id: 73, part: '2nd Violin', can_delete: false, is_new: false, name: '第2バイオリン.pdf' };
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jJQAAAABJRU5ErkJggg==', 'base64');
 const upload = (name) => ({ name, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7 fixture') });
 
 async function start(page, permission = '一般', { failList = false, onDownload } = {}) {
-  const files = [image, pdf, readonly];
+  const files = [image, pdf, readonly].map((file) => ({ ...file, can_delete: permission === '一般' && file.can_delete }));
   const requests = [];
   const scripts = [];
   page.on('request', (request) => {
@@ -29,6 +29,9 @@ async function start(page, permission = '一般', { failList = false, onDownload
     if (method === 'GET' && url.pathname === '/api/bowings') {
       if (failList) return route.fulfill({ status: 503, json: { detail: 'Fixture service unavailable' } });
       return route.fulfill({ json: { files, parts, editable_parts: permission === '一般' ? ['1st Violin'] : [] } });
+    }
+    if (method === 'POST' && url.pathname === '/api/bowings/notifications') {
+      return route.fulfill({ status: 202, json: {} });
     }
     if (method === 'GET') {
       if (url.searchParams.has('download')) await onDownload?.();
@@ -104,6 +107,8 @@ test('opens lazily, loads visible image thumbnails and restores the list after P
   const photo = host.getByRole('button', { name: /練習写真/ });
   const pdfButton = pdfRow(host, pdf.name).getByRole('button', { name: '表示', exact: true });
   await expect(pdfButton).toBeVisible();
+  await expect(photo.locator('.badge.text-bg-danger')).toHaveText('NEW');
+  await expect(pdfRow(host, pdf.name).locator('.badge.text-bg-danger')).toHaveText('NEW');
   await expect(photo.locator('img')).toHaveAttribute('src', /^blob:/);
   expect(requests.map(({ path }) => path)).toEqual(['/api/bowings', '/api/bowings/71/thumbnail']);
   await photo.click();
@@ -172,7 +177,9 @@ test('registers, replaces and deletes via the UI with the current revision and c
   await remove.click();
   await expect(updated).toHaveCount(0);
 
-  const writes = requests.filter(({ method }) => method !== 'GET');
+  const notifyRequests = requests.filter(({ path }) => path === '/api/bowings/notifications');
+  expect(notifyRequests.map(({ method }) => method)).toEqual(['POST', 'POST']);
+  const writes = requests.filter(({ method, path }) => method !== 'GET' && path !== '/api/bowings/notifications');
   expect(writes.map(({ method, path }) => [method, path])).toEqual([
     ['POST', '/api/bowings'], ['PUT', '/api/bowings/72'], ['DELETE', '/api/bowings/72'],
   ]);

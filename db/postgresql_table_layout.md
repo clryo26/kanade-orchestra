@@ -121,12 +121,14 @@ erDiagram
 
 `tuner_owners` は団員ごとの所有者（UUID）で、`member_birth`（団員の作成時刻）と照合して同じ member_id の別人に履歴を渡さない。ほかの `tuner_*` 表は owner_id で所有者を参照し、要約だけを保存する。`members` のトリガーで団員の削除・ID再利用時に失効する。DDLは `migrations/017_tuner_practice.sql`、仕様は `../docs/TUNER_ADVANCED_DATA_API_DESIGN.md` を参照。
 
-## ボウイング指定ファイル（034）
+## ボウイング指定ファイル（034・035）
 
 | 表 | 主キー・制約 | 用途 |
 |---|---|---|
 | bowings | id（BIGINT、自動採番）、file_id（UUID、一意） | 組織、演奏会ID・題名、曲、パート、見出し、並び順、種類・ファイル名・MIME・バイト数、保存先、本体と一覧用の保存名、revision、作成・更新日時。演奏会削除時は参照をNULLにする |
 | bowing_objects | (source, object_name) | 組織と登録操作・試行、実体の状態、不要にした操作、次回回収時刻と失敗回数。画像は2行、PDFは1行 |
-| bowing_operations | (organization_id, actor_key, operation_id) | create / replace / delete の要求ハッシュ、試行、期限、状態と確定結果 |
+| bowing_operations | (organization_id, actor_key, operation_id) | create / replace / delete の要求ハッシュ、試行、期限、状態と確定結果、`notified_at`（TIMESTAMPTZ、NULL可） |
 
-団員の Violin は 1st Violin と 2nd Violin、Viola・Cello・Contrabass は同名パートを編集できる。エキストラは閲覧専用。bowings の一覧索引は (organization_id, performance_id, piece, part, sort_order, id)。演奏会・曲・パートごとに複数行を許す。本番→テスト同期は bowings のみ。台帳と操作は環境ごとに保持する。
+登録・差し替えは Violin が 1st Violin と 2nd Violin、Viola・Cello・Contrabass が同名パートを操作できる。エキストラは閲覧専用。削除は登録した本人と管理者・システム管理者に限る。`bowings.created_by_member_id`（BIGINT、NULL可、外部キーなし）は新規登録時の団員IDで、APIには公開しない。空のファイルは管理者・システム管理者だけが削除できる。
+
+bowings の一覧索引は (organization_id, performance_id, piece, part, sort_order, id)。演奏会・曲・パートごとに複数行を許す。本番→テスト同期は bowings のみ。台帳と操作は環境ごとに保持する。

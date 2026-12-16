@@ -41,8 +41,11 @@ function node(tag) {
     return {
         tag, children: [], dataset: {}, handlers: {}, textContent: '', value: '',
         append(...children) {
-            for (const child of children) child.parent = this;
-            this.children.push(...children);
+            for (const child of children) {
+                const item = typeof child === 'string' ? { ...node('#text'), textContent: child } : child;
+                item.parent = this;
+                this.children.push(item);
+            }
         },
         replaceChildren(...children) {
             this.children = [];
@@ -94,9 +97,10 @@ function harness() {
 
 const parts = ['Cello', '2nd Violin', 'Viola', '1st Violin'];
 const row = { id: 7, revision: 3, part: '1st Violin', piece: '交響曲', performance_id: 1,
-    performance_title: '定期演奏会', sort_order: 0, name: '奏法.pdf', kind: 'pdf' };
+    performance_title: '定期演奏会', sort_order: 0, name: '奏法.pdf', kind: 'pdf', can_delete: true, is_new: false };
 const listing = (editableParts = ['1st Violin'], files = [row]) => json(200, { files, parts, editable_parts: editableParts });
 const file = (name) => new File(['fixture'], name, { type: 'application/pdf' });
+const hasClass = (item, className) => item?.className?.split(/\s+/).includes(className);
 const keyOf = (options) => options.headers?.['Idempotency-Key'];
 
 afterEach(() => vi.useRealTimers());
@@ -124,15 +128,20 @@ test.each([
 });
 
 test.each([
-    ['一般', ['1st Violin'], 1], ['エキストラ', [], 0], ['管理者', [], 0],
-])('uses editable_parts for write controls for %s', async (permission, editableParts, count) => {
+    ['一般', ['1st Violin'], false, 1, 0],
+    ['一般', [], true, 0, 1],
+    ['エキストラ', [], false, 0, 0],
+    ['管理者', [], true, 0, 1],
+])('uses independent replace and delete permissions for %s (%j)', async (permission, editableParts, canDelete,
+    replaceCount, deleteCount) => {
     const h = harness();
     h.appState.currentUserPermission = permission;
-    h.sheet.call.mockResolvedValueOnce(listing(editableParts, [row, { ...row, id: 8, part: '2nd Violin' }]));
+    h.sheet.call.mockResolvedValueOnce(listing(editableParts, [{ ...row, can_delete: canDelete }]));
     await h.view.open();
-    expect(h.find('button', 'ボウイングを登録').hidden).toBe(!count);
-    for (const action of ['差し替え', '削除']) {
-        expect(descendants(h.host).filter((item) => item.textContent === action)).toHaveLength(count);
+    expect(h.find('button', 'ボウイングを登録').hidden).toBe(!replaceCount);
+    for (const [action, count] of [['差し替え', replaceCount], ['削除', deleteCount]]) {
+        expect(descendants(h.host).filter((item) => item.tag === 'button' && item.textContent === action))
+            .toHaveLength(count);
     }
 });
 
@@ -140,11 +149,10 @@ test('renders image tiles before PDF rows and limits PDF write controls to edita
     const h = harness();
     const editablePdf = { ...row, heading: 'A' };
     const image = { ...editablePdf, id: 8, kind: 'image', name: '奏法.webp', sort_order: 1 };
-    const readOnlyPdf = { ...row, id: 9, part: '2nd Violin', name: '第2パート.pdf' };
+    const readOnlyPdf = { ...row, id: 9, can_delete: false, part: '2nd Violin', name: '第2パート.pdf' };
     h.sheet.call.mockResolvedValueOnce(listing(['1st Violin'], [editablePdf, image, readOnlyPdf]));
     await h.view.open();
 
-    const hasClass = (item, className) => item?.className?.split(/\s+/).includes(className);
     const nodes = descendants(h.host);
     const pdfRows = nodes.filter((item) => hasClass(item, 'list-group-item'));
     expect(pdfRows).toHaveLength(2);
@@ -342,9 +350,10 @@ function prepareRegistration(h, ...files) {
     return { form, input };
 }
 
-function mockWrites(h, handler) {
+function mockWrites(h, handler, notify = () => json(202, {})) {
     const writes = [];
     h.sheet.call.mockImplementation(async (url, options) => {
+        if (url === '/api/bowings/notifications') return notify(options);
         if (options.method) {
             const write = { key: keyOf(options), method: options.method, url, data: options.json,
                 fields: options.body, name: options.body?.get('file')?.name };
@@ -362,15 +371,15 @@ const resultFor = (h, name) => descendants(h.host).find((item) => item.tag === '
 
 test('403 refreshes edit access while preserving the Japanese rejection reason', async () => {
     const h = harness();
-    const writes = mockWrites(h, () => json(403, { detail: 'Part is read-only' }));
+    const writes = mockWrites(h, () => json(403, { detail: 'Deletion not permitted' }));
     await h.view.open();
     const respond = h.sheet.call.getMockImplementation();
     h.sheet.call.mockImplementation((url, options) =>
-        options.method ? respond(url, options) : Promise.resolve(listing([])));
+        options.method ? respond(url, options) : Promise.resolve(listing([], [{ ...row, can_delete: false }])));
     h.find('button', '削除').dispatch('click');
     await vi.waitFor(() => expect(h.find('button', 'ボウイングを登録').hidden).toBe(true));
     expect(writes).toHaveLength(1);
-    expect(resultFor(h, row.name).children[0].textContent).toContain('自分のパートだけ変更できます');
+    expect(resultFor(h, row.name).children[0].textContent).toContain('登録した本人か管理者だけです。');
     expect(h.find('button', '削除')).toBeUndefined();
 });
 
@@ -386,7 +395,10 @@ test('a failed refresh after success retries only the list', async () => {
     await h.find('button', '再試行').dispatch('click');
     expect(h.find('p', '操作は完了しました。一覧を更新できませんでした')).toBeUndefined();
     expect(writes).toHaveLength(1);
+    expect(notificationCalls(h)).toHaveLength(0);
 });
+
+const notificationCalls = (h) => h.sheet.call.mock.calls.filter(([url]) => url === '/api/bowings/notifications');
 
 test('mixed batch retries only the selected outcome, in original order and with the right key', async () => {
     const h = harness();
@@ -416,6 +428,7 @@ test('mixed batch retries only the selected outcome, in original order and with 
     h.find('button', '結果を確認').dispatch('click');
     await vi.waitFor(() => expect(resultFor(h, 'unknown.pdf').textContent).toContain('成功'));
     expect(h.sheet.call.mock.calls.some(([url]) => url === '/api/bowings/operations/' + writes[3].key)).toBe(true);
+    expect(notificationCalls(h)).toHaveLength(2);
     expect(writes.map(({ name }) => name)).toEqual(names.slice(0, 4));
     expect(h.find('button', '失敗したものを再実行').disabled).toBe(false);
     h.find('button', '失敗したものを再実行').dispatch('click');
@@ -622,4 +635,78 @@ test.each([
     expect(h.sheet.call).toHaveBeenCalledTimes(marker ? 1 : 0);
     expect(h.sandbox.window.history.pushState).not.toHaveBeenCalled();
     expect(h.sandbox.window.history.replaceState).not.toHaveBeenCalled();
+});
+
+
+test('shows the NEW badge inside image and PDF filenames', async () => {
+    const h = harness();
+    const image = { ...row, id: 8, kind: 'image', name: 'new.webp', is_new: true };
+    const old = { ...row, id: 9, name: 'old.pdf' };
+    h.sheet.call.mockImplementation(async (url) =>
+        url === '/api/bowings' ? listing(['1st Violin'], [image, { ...row, is_new: true }, old]) : json(404, {}));
+    await h.view.open();
+    const badges = descendants(h.host).filter((item) => hasClass(item, 'badge'));
+    expect(badges).toHaveLength(2);
+    expect(badges.every((badge) => badge.textContent === 'NEW' && hasClass(badge, 'text-bg-danger'))).toBe(true);
+    expect(badges.map((badge) => badge.parent.textContent).sort()).toEqual([image.name, row.name].sort());
+    expect(h.find('span', old.name).children).toHaveLength(0);
+});
+
+test('notifies only after the last successful upload, without waiting for the notification response', async () => {
+    const h = harness();
+    const last = deferred();
+    const notifying = deferred();
+    const writes = mockWrites(h, ({ key }) => writes.length === 3 ? last.promise : json(200, { operation_id: key }),
+        () => notifying.promise);
+    await h.view.open();
+    const { form } = prepareRegistration(h, ...['one.pdf', 'two.pdf', 'three.pdf'].map(file));
+    form.dispatch('submit');
+    await vi.waitFor(() => expect(writes).toHaveLength(3));
+    expect(notificationCalls(h)).toHaveLength(0);
+    last.resolve(json(200, { operation_id: writes[2].key }));
+    await vi.waitFor(() => expect(notificationCalls(h)).toHaveLength(1));
+    const [, options] = notificationCalls(h)[0];
+    expect(options).toMatchObject({ method: 'POST', timeoutMs: 240000 });
+    expect(h.find('button', 'ボウイングを登録').disabled).toBe(false);
+    h.view.reset();
+    expect(options.signal.aborted).toBe(true);
+    notifying.resolve(json(503, {}));
+});
+
+test('successful replacement requests one notification', async () => {
+    const h = harness();
+    const writes = mockWrites(h, ({ key }) => json(200, { operation_id: key }));
+    await h.view.open();
+    const input = descendants(h.host).find((item) => item.type === 'file');
+    input.files = [file('replace.pdf')];
+    input.dispatch('change');
+    await vi.waitFor(() => expect(notificationCalls(h)).toHaveLength(1));
+    expect(writes.map(({ method }) => method)).toEqual(['PUT']);
+});
+
+test.each([true, false])('consumes notification filters once and expands matching groups (%s)', async (matches) => {
+    const h = harness();
+    h.appState.currentUserMemberId = 1;
+    h.appState.bowingNotificationFilters = {
+        memberId: '1', filters: { performance: '1', piece: '交響曲', part: matches ? '1st Violin' : 'Cello' },
+    };
+    const other = { ...row, id: 8, part: '2nd Violin', name: 'other.pdf' };
+    h.sheet.call.mockImplementation(async () => listing(['1st Violin'], [row, other]));
+    await h.view.open();
+    expect(h.appState.bowingNotificationFilters).toBeUndefined();
+    expect(h.find('span', row.name)).toBeDefined();
+    if (matches) {
+        expect(h.find('span', other.name)).toBeUndefined();
+        const groups = descendants(h.host).filter((item) => item.tag === 'details');
+        expect(groups).toHaveLength(3);
+        expect(groups.every((item) => item.open)).toBe(true);
+    } else {
+        expect(h.find('span', other.name)).toBeDefined();
+    }
+    h.find('button', '解除').dispatch('click');
+    await h.view.open();
+    expect(h.find('span', other.name)).toBeDefined();
+    h.appState.bowingNotificationFilters = { memberId: '1', filters: { performance: '1' } };
+    h.view.reset();
+    expect(h.appState.bowingNotificationFilters).toBeUndefined();
 });

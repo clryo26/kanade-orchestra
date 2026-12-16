@@ -408,18 +408,21 @@ detail フィールドでメッセージを返す。
 
 ## 弦のボウイング指定ファイル
 
-全経路で `X-Device-Id` と最新の団員登録を確認する。期限内のエキストラを含む団員は閲覧できる。編集は Violin が 1st Violin・2nd Violin、Viola・Cello・Contrabass が同名パートに限る。エキストラは閲覧専用。管理者権限による例外はない。
+`X-Device-Id` で認証し、最新の団員登録を確認する。期限内のエキストラを含む団員は閲覧できる。登録・差し替えは Violin が 1st Violin・2nd Violin、Viola・Cello・Contrabass が同名パートに限り、管理者権限による例外はない。削除できるのは登録した本人（パート変更後も可）、管理者、システム管理者。同じ組織の団員IDを持たない隠しシステム管理者も削除APIを利用できる。エキストラは閲覧専用。登録者が空のファイルは管理者とシステム管理者だけが削除できる。
 
 | メソッドと経路 | 入出力 |
 |---|---|
-| GET /api/bowings | performance_id、piece、part で絞り込み可。files、parts、editable_parts を返す |
+| GET /api/bowings | performance_id、piece、part で絞り込み可。files、parts、editable_parts を返す。各ファイルには can_delete と is_new を含む。is_new はDB時計で更新から168時間以内なら真 |
 | GET /api/bowings/{id}/file | 本体。download=1 でダウンロード |
 | GET /api/bowings/{id}/thumbnail | 画像の一覧用 WebP。PDF は 404 |
 | GET /api/bowings/operations/{operation_id} | 自分の操作の状態、結果、現在の cleanup |
 | POST /api/bowings | multipart の file、performance_id、performance_title、piece、part。heading、sort_order は任意 |
 | PUT /api/bowings/{id} | multipart の file、expected_revision。heading、sort_order を省略すると元の値を維持 |
 | DELETE /api/bowings/{id} | JSON の expected_revision |
+| POST /api/bowings/notifications | 本文なし。団員本人の未通知の登録・差し替えがあり、通知が有効なら、最後の成功から約160秒後に通知走査を予約する。待機対象がなければすぐに応答する。応答は202、Cache-Control: no-store |
+
+削除は認証（401）、団員・削除権限（403）、本文の検証（422。本文を読み取れない場合は400）、冪等キー・版の欠落（428）の順に検査する。行がなければ事前の行単位の権限検査を省略し、同じキーの再送には確定済みの結果を返す。行ロック後はファイルの有無（404）、削除権限（403）、版競合（409）の順に再確認する。
 
 変更には UUID の Idempotency-Key が必要。キー・必要な版の欠落は 428、異なる内容での再送・版競合は 409。画像・PDF は各30MiBまで。画像は向き・色を補正し、メタデータを除いた長辺2400pxと400px以内のWebPを保存する。差し替え・削除確定後の cleanup は completed（古い実体はすべて削除済み）または pending（未完了）。同一操作の再送、別の変更、一覧取得後、回収スクリプトで回収を再試行する。
 
-保存名は試行ごとにサーバーが生成する UUIDv4 を含む。API は保存名・file_id・保存先を返さない。録音の再生・ダウンロード・削除・ZIP・変換・アップロード・直接アップロードの開始と完了登録、およびアルバム写真の表示・縮小・削除では、正規化後の sheets/bowings/v1 自体とその配下を読み取り・照会・書き込み・削除できない。DB 内の録音・写真参照にも適用する。他の汎用経路の網羅的な検証は今回の対象外。旧形式の宣伝画像のローカル参照は別件として残る。
+保存名は試行ごとにサーバーが生成する UUIDv4 を含む。API は保存名・file_id・保存先・登録者の団員IDを返さない。録音の再生・ダウンロード・削除・ZIP・変換・アップロード・直接アップロードの開始と完了登録、およびアルバム写真の表示・縮小・削除では、正規化後の sheets/bowings/v1 自体とその配下を読み取り・照会・書き込み・削除できない。DB 内の録音・写真参照にも適用する。他の汎用経路の網羅的な検証は今回の対象外。旧形式の宣伝画像のローカル参照は別件として残る。

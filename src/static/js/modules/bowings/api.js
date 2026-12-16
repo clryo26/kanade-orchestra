@@ -15,6 +15,7 @@
         case 401: return 'ログインの状態を確認できません。ログインし直してください。';
         case 403:
             if (detail === 'Part is read-only') return 'このパートのボウイングは変更できません。自分のパートだけ変更できます。';
+            if (detail === 'Deletion not permitted') return 'このボウイングを削除できるのは、登録した本人か管理者だけです。';
             if (detail === 'Registered member required') return '団員の登録を確認できないため、利用できません。';
             break;
         case 404:
@@ -197,6 +198,9 @@
 
     root.portalBowingApi = {
         list: (signal) => request('', { signal }),
+        notify: (signal) => request('/notifications', {
+            method: 'POST', signal, timeoutMs: 240000, noRecovery: true,
+        }).catch(() => {}),
         thumbnail: (id, signal) => request('/' + id + '/thumbnail', { signal, binary: true }),
         file: (id, signal, download = false) => request('/' + id + '/file' + (download ? '?download=1' : ''), {
             signal, binary: true, timeoutMs: longTimeout,

@@ -34,6 +34,10 @@ def local_schema_exists() -> bool:
         return conn.execute("SELECT 1 FROM sqlite_master WHERE name='bowings'").fetchone() is not None
 
 
+def _has_creator_column(conn) -> bool:
+    return any(column["name"] == "created_by_member_id" for column in conn.execute("PRAGMA table_info(bowings)"))
+
+
 @contextmanager
 def transaction(read_only_snapshot: bool = False):
     if local_json_fallback_enabled():
@@ -51,6 +55,15 @@ def transaction(read_only_snapshot: bool = False):
                 schema = schema.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ")
                 schema = schema.replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ")
                 conn.executescript("BEGIN IMMEDIATE;" + schema + "COMMIT;")
+            if not _has_creator_column(conn):
+                # Recheck under the write lock and avoid executescript's implicit commit.
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if not _has_creator_column(conn):
+                        migration = Path(__file__).resolve().parents[3] / "db/migrations/035_bowing_creator_and_notifications.sql"
+                        for statement in migration.read_text(encoding="utf-8").split(";"):
+                            if statement.strip():
+                                conn.execute(statement)
             if read_only_snapshot:
                 conn.execute("PRAGMA query_only=ON")
             conn.execute("BEGIN" if read_only_snapshot else "BEGIN IMMEDIATE")
