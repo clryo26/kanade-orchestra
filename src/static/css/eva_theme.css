@@ -353,7 +353,7 @@
     padding-inline-start: .75rem;
 }
 
-[data-portal-theme="eva"] #evaPaymentWarning {
+[data-portal-theme="eva"] #evaDashboard #evaPaymentWarning {
     border-color: #ff695f;
     border-inline-start: .8rem solid #ff695f;
     border-image: repeating-linear-gradient(135deg, #ff695f 0 6px, #47191a 6px 12px) 1;

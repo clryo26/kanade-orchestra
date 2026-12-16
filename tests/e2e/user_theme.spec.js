@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { writeFile } = require('node:fs/promises');
 const { installPortalApiMocks } = require('./fixtures/mockApi');
 const { BOOTSTRAP_DATA } = require('./fixtures/mockData');
 
@@ -51,9 +52,10 @@ async function prepare(page, opts = {}) {
   });
   await installPortalApiMocks(page);
   if (opts.businessData) {
-    await page.route('**/api/bootstrap-core', (route) => route.fulfill({
-      json: { cloudRunRevision: opts.businessData.cloudRunRevision, extras: {} },
-    }));
+    await page.route('**/api/bootstrap-core', async (route) => {
+      await opts.coreGate?.promise;
+      return route.fulfill({ json: { cloudRunRevision: opts.businessData.cloudRunRevision, extras: {} } });
+    });
   }
   if (opts.castings) await page.route('**/api/extra/castings', (route) => opts.castings(route, state));
   if (opts.notices || opts.noticeFailure) await page.route('**/api/notices', async (route) => {
@@ -193,10 +195,12 @@ for (const revisit of [false, true]) {
         // Include the existing attendance fetch scheduled after the first paint.
         const attendance = page.waitForResponse((response) =>
           new URL(response.url()).pathname === '/api/extra/absences');
-        const state = await prepare(page, { theme, revisit });
+        const state = await prepare(page, { theme, revisit, notices: [] });
         if (!revisit) await login(page);
         await attendance;
         await expect(page.locator('#portalStartupPanel')).toBeHidden();
+        await expect(page.locator('#portalHomeAnnouncements')).toContainText('お知らせはまだありません');
+        await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
         if (theme === 'eva') await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
         else expect(state.assets).toEqual([]);
         expect(state.auth).toEqual([revisit ? 'check' : 'login']);
@@ -232,8 +236,9 @@ for (const hasAlert of [true, false]) {
         const page = await context.newPage();
         await page.clock.setFixedTime(new Date(fixedToday));
         const castingGate = gate();
+        const coreGate = gate();
         const state = await prepare(page, {
-          theme, permission: '一般', businessData: paymentData, notices: [],
+          theme, permission: '一般', businessData: paymentData, notices: [], coreGate,
           castings: async (route) => {
             await castingGate.promise;
             return route.fulfill({ json: hasAlert ? overdueCasting : [] });
@@ -280,10 +285,18 @@ for (const hasAlert of [true, false]) {
         const refresh = theme === 'eva'
           ? page.locator('#evaShortcuts').getByRole('button', { name: '更新', exact: true })
           : page.locator('#portalHomeMenu [data-drawer-action="reload"]');
-        await refresh.click();
-        expect((await (await revision).json()).cloudRunRevision).toBe(paymentData.cloudRunRevision);
-        expect((await lite).status()).toBe(200);
-        await core;
+        try {
+          await refresh.click();
+          expect((await (await revision).json()).cloudRunRevision).toBe(paymentData.cloudRunRevision);
+          expect((await lite).status()).toBe(200);
+          // Hold core until lite has reapplied its data and reset the deferred flags.
+          await expect.poll(() => state.apiRequests.slice(from)).toContain('GET /api/bootstrap-core');
+          expect(await page.evaluate(() => isDeferredPortalDataLoaded('castings'))).toBe(false);
+          if (theme === 'eva') await verifyEVA();
+        } finally {
+          coreGate.release();
+        }
+        expect((await core).ok()).toBe(true);
         await expect.poll(() => page.evaluate(() =>
           appState.dataLoaded && !appState.fullDataLoading && !appState.portalRefreshInProgress
           && !appState.portalRevisionRefreshInProgress
@@ -334,6 +347,7 @@ test('EVA waits for the new account casting after logout', async ({ page }) => {
   state.memberName = '別団員';
   try {
     await login(page, '別団員');
+    await expect.poll(() => state.apiRequests.filter((request) => request === 'GET /api/extra/castings')).toHaveLength(2);
     await expect(page.locator('#evaPaymentValue')).toBeVisible();
     await expect(page.locator('#evaPaymentValue')).toHaveText('判定待ち');
     await expect(page.locator('#evaPaymentWarning')).toBeHidden();
@@ -526,20 +540,36 @@ for (const width of [1280, 390]) {
     await expect(latest).toBeVisible();
   });
 
-  test(`normal home and drawer match after EVA at width=${width}`, async ({ page }) => {
+  test(`normal home and drawer match after EVA at width=${width}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 850 });
     await page.clock.setFixedTime(new Date(fixedToday));
-    const state = await prepare(page, { notices: [] });
+    const state = await prepare(page, {
+      businessData: {
+        ...BOOTSTRAP_DATA,
+        performances: [{ ...BOOTSTRAP_DATA.performances[0], date: '2026-12-16' }],
+      },
+      notices: [{ id: 1, date: '2026-12-16', title: '練習のお知らせ', content: '本文' }],
+    });
     await login(page);
-    await expect(page.locator('#portalHomeAnnouncements')).toContainText('お知らせはまだありません');
     await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
     const capture = async () => {
+      const toggle = page.locator('#portalDrawerToggle');
+      const drawerMenu = page.locator('#portalDrawerMenu');
+      await expect(page.locator('#portalHomeCountdown')).toContainText('本番当日！頑張りましょう！！');
+      await expect(page.locator('#portalHomeNoticeList')).toContainText('練習のお知らせ');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
       await page.evaluate(async () => { await document.fonts.ready; window.scrollTo(0, 0); });
       await page.mouse.move(width - 1, 1);
       const home = await page.screenshot({ animations: 'disabled', fullPage: true });
-      await page.locator('#portalDrawerToggle').click();
+      await toggle.click();
       await expect(page.locator('#portalDrawer')).toBeVisible();
       await page.mouse.move(width - 1, 1);
+      // Opening theme settings on mobile may have scrolled its link into view.
+      await drawerMenu.evaluate((menu) => {
+        window.scrollTo(0, 0);
+        menu.scrollTo(0, 0);
+      });
+      await expect.poll(() => drawerMenu.evaluate((menu) => [window.scrollY, menu.scrollTop])).toEqual([0, 0]);
       const drawer = await page.screenshot({ animations: 'disabled', fullPage: true });
       await page.locator('#portalDrawerClose').click();
       await expect(page.locator('#portalDrawer')).toBeHidden();
@@ -554,6 +584,7 @@ for (const width of [1280, 390]) {
     await page.locator('.navbar-brand').click();
     await expect(page.locator('#evaDashboard')).toBeVisible();
     await expect(page.locator('#evaBrand')).toBeVisible();
+    await expect(page.locator('#portalHomeAnnouncements table')).toContainText('練習のお知らせ');
     await openSettings(page);
     await page.getByLabel('通常', { exact: true }).check();
     await page.locator('#portalThemeSave').click();
@@ -575,8 +606,16 @@ for (const width of [1280, 390]) {
     })).toBe(true);
     expect(await page.evaluate(() => evaHomeTimer)).toBeUndefined();
     const after = await capture();
-    expect(after.home.equals(before.home)).toBe(true);
-    expect(after.drawer.equals(before.drawer)).toBe(true);
+    for (const surface of ['home', 'drawer']) {
+      const matches = after[surface].equals(before[surface]);
+      if (!matches) {
+        await Promise.all([
+          writeFile(testInfo.outputPath(`${surface}-before-eva.png`), before[surface]),
+          writeFile(testInfo.outputPath(`${surface}-after-eva.png`), after[surface]),
+        ]);
+      }
+      expect.soft(matches, `Normal ${surface} screenshot matches after EVA`).toBe(true);
+    }
     const businessCalls = state.apiRequests.slice(from).filter((request) =>
       request !== 'PUT /api/auth/theme' && request !== 'POST /api/system/access-logs');
     expect(businessCalls).toEqual([]);
@@ -835,8 +874,9 @@ test('failed save retains the committed appearance and can be retried', async ({
   await page.reload();
   await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
   await expect(page.locator('#portalStartupPanel')).toBeHidden();
+  // Cached data can render before the background conditional request starts.
+  await expect.poll(() => state.bootstraps).toEqual([undefined, '"bootstrap-fixture"']);
   expect(state.auth).toEqual(['check', 'check']);
-  expect(state.bootstraps).toEqual([undefined, '"bootstrap-fixture"']);
 });
 
 test('a separate device uses the latest theme while revalidating its old bootstrap cache', async ({ page, browser }) => {

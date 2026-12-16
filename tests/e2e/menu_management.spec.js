@@ -108,32 +108,37 @@ test('bulk save changes only shared main menus and persists for another user', a
   }
 });
 
-function menuKeys(page, id) {
-  return page.locator(`#${id} .portal-menu-group .portal-menu-button`).evaluateAll((buttons) =>
-    buttons.map((button) => button.dataset.homeTab || (button.hasAttribute('data-home-admin') ? 'admin' : 'system')));
+function menuGroups(page, id) {
+  return page.locator(`#${id} .portal-menu-group`).evaluateAll((groups) => groups.map((group) =>
+    [...group.querySelectorAll('.portal-menu-button')].map((button) => button.dataset.homeTab
+      || (button.hasAttribute('data-home-admin') ? 'admin' : 'system'))));
 }
 
 for (const permission of ['エキストラ', '一般', 'システム管理者']) {
   test(`EVA uses the shared filtered menu in both widths for ${permission}`, async ({ page, browser }) => {
     await page.setViewportSize({ width: 761, height: 880 });
-    const visibility = { 'member-sheet': false, 'member-recording': false };
+    const visibility = {
+      'member-sheet': false, 'member-recording': false,
+      'member-promotion': false, 'member-album': false, 'member-concert-record': false,
+    };
     const normalContext = await browser.newContext({ viewport: { width: 761, height: 880 } });
     let expected;
     try {
       const normal = await normalContext.newPage();
       await prepare(normal, { theme: 'normal', visibility }, permission);
       await expect(normal.locator('#portalHomeMenu [data-home-tab="member-schedule"]')).toBeVisible();
-      expected = await menuKeys(normal, 'portalHomeMenu');
-      expect(await menuKeys(normal, 'portalDrawerMenu')).toEqual(expected);
+      expected = await menuGroups(normal, 'portalHomeMenu');
+      expect(await menuGroups(normal, 'portalDrawerMenu')).toEqual(expected);
     } finally {
       await normalContext.close();
     }
     await prepare(page, { theme: 'eva', visibility }, permission);
-    expect(expected).not.toContain('member-sheet');
-    expect(expected).not.toContain('member-recording');
-    expect(expected.includes('system')).toBe(permission === 'システム管理者');
-    expect(expected.includes('admin')).toBe(permission === 'システム管理者');
-    expect(expected.includes('member-payment')).toBe(permission !== 'エキストラ');
+    expect(expected).not.toContainEqual([]);
+    const keys = expected.flat();
+    for (const key of Object.keys(visibility)) expect(keys).not.toContain(key);
+    expect(keys.includes('system')).toBe(permission === 'システム管理者');
+    expect(keys.includes('admin')).toBe(permission === 'システム管理者');
+    expect(keys.includes('member-payment')).toBe(permission !== 'エキストラ');
 
     const sidebar = page.locator('#evaSidebar');
     const drawer = page.locator('#portalDrawer');
@@ -143,7 +148,8 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
     await expect(drawer).toBeHidden();
     await expect(sidebar.locator('h3').first()).toHaveCSS('font-family', /Mincho/);
     await expect(sidebar.locator('[data-home-tab="member-schedule"]')).toHaveCSS('font-family', /Mincho/);
-    await expect.poll(() => menuKeys(page, 'evaSidebar')).toEqual(expected);
+    await expect.poll(() => menuGroups(page, 'evaSidebar')).toEqual(expected);
+    await expect(sidebar.getByRole('heading', { name: '記録', exact: true })).toHaveCount(0);
     await expect(page.locator('[data-eva-shortcut="member-sheet"]')).toHaveCount(0);
     await page.locator('[data-eva-shortcut="member-schedule"]').click();
     await expect(page.locator('#memberScheduleTab')).toBeVisible();
@@ -154,7 +160,7 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
     await expect(drawer).toBeHidden();
     await toggle.click();
     await expect(drawer).toBeVisible();
-    expect(await menuKeys(page, 'portalDrawerMenu')).toEqual(expected);
+    expect(await menuGroups(page, 'portalDrawerMenu')).toEqual(expected);
     await expect(drawer.locator('h3').first()).toHaveCSS('font-family', /Mincho/);
     await expect(drawer.locator('[data-home-tab="member-schedule"]')).toHaveCSS('font-family', /Mincho/);
     await drawer.getByRole('button', { name: 'ホーム', exact: true }).click();
