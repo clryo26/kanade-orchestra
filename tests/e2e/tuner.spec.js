@@ -1756,7 +1756,10 @@ for (const width of [1440, 390]) {
     await page.locator('#systemPanel .toolbar').getByRole('button', { name: '実験室', exact: true }).click();
     await page.locator('#system-laboratoryTab').getByRole('button', { name: 'チューナー', exact: true }).click();
     await expectMeasuringA4(page);
-    await expect.poll(() => page.locator('link[href*="/tuner.css?"]').evaluate((link) => Boolean(link.sheet))).toBe(true);
+    await expect.poll(() => page.locator('link[href*="/tuner.css?"]').evaluate((link) => {
+      const eva = document.querySelector('link[href*="/eva_theme.css?"]');
+      return Boolean(link.sheet && eva?.sheet && (eva.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING));
+    })).toBe(true);
 
     const root = page.locator('#systemTunerHost .tuner');
     const settings = async () => {
@@ -1785,6 +1788,13 @@ for (const width of [1440, 390]) {
       await expect(references.getByText(/純正短3度/)).toBeVisible();
       await expect(root.locator('[data-tuner-legend]')).toContainText('平均律');
       await expect(root.locator('[data-tuner-legend]')).toBeVisible();
+      const legend = root.locator('[data-tuner-legend] .tuner-legend-item');
+      await expect(legend).toHaveText([
+        '実線：検出した基音', '破線：最寄りの音（平均律）の周波数', '▼：倍音（基音の整数倍）',
+      ]);
+      await expect(legend.nth(0)).toHaveCSS('color', 'rgb(255, 211, 155)');
+      await expect(legend.nth(1)).toHaveCSS('color', 'rgb(94, 227, 155)');
+      await expect(legend.nth(2)).toHaveCSS('color', high ? 'rgb(244, 232, 220)' : 'rgb(207, 187, 174)');
       await expect(root.locator('[data-tuner-judgment]')).toContainText('低い');
       await expect(root.locator('[data-tuner-judgment]')).toHaveCSS('color', 'rgb(240, 135, 36)');
       await expect(root.locator('[data-tuner-needle]')).toHaveCSS('background-color', 'rgb(240, 135, 36)');

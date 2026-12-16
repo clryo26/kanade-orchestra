@@ -563,6 +563,10 @@ for (const width of [1440, 390]) {
     await page.locator(menu).getByRole('button', { name: 'システム管理', exact: true }).click();
     await page.locator('#systemPanel .toolbar').getByRole('button', { name: '実験室', exact: true }).click();
     await page.locator('#system-laboratoryTab').getByRole('button', { name: 'メトロノーム', exact: true }).click();
+    await expect.poll(() => page.locator('link[href*="/metronome.css?"]').evaluate((link) => {
+      const eva = document.querySelector('link[href*="/eva_theme.css?"]');
+      return Boolean(link.sheet && eva?.sheet && (eva.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING));
+    })).toBe(true);
     const root = host(page).locator('[data-metronome-root]');
     const state = root.locator('[data-metronome-chip-state]');
     await expect(state).toHaveCSS('background-color', 'rgb(26, 18, 21)');
@@ -590,7 +594,7 @@ for (const width of [1440, 390]) {
     await root.locator('[data-metronome-add-bars]').click();
     const bars = root.locator('[data-metronome-bar-runs]');
     await expect(root.locator('[data-metronome-score-status]')).toContainText('2 小節を追加しました');
-    await expect(bars).toContainText('3/4');
+    await expect(bars.locator('.metronome-preset-title')).toHaveText('1～2小節：3/4');
     await expect(bars.locator('.metronome-preset').first()).toHaveCSS('background-color', 'rgb(26, 18, 21)');
     await expect(root.locator('.metronome-score-live')).toHaveCSS('background-color', 'rgb(26, 18, 21)');
     // Keep the click running during microphone setup and analysis.
@@ -599,6 +603,8 @@ for (const width of [1440, 390]) {
     await showTab(page, '練習');
     await root.locator('[data-metronome-add-step]').click();
     await expect(root.locator('[data-metronome-steps]')).toContainText('1. 演奏');
+    await showTab(page, '楽曲');
+    await expect(bars.locator('.metronome-preset-title')).toHaveText('1～2小節：3/4');
     await showTab(page, '基本');
     await play.click();
     await expect(state).toHaveText(/再生中/);

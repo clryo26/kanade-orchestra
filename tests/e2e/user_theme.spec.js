@@ -1072,17 +1072,29 @@ async function expectPageWidth(page) {
 }
 
 async function compareThemeRoundTrip(page, surface, testInfo, name) {
-  await page.mouse.move(0, 0);
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    document.activeElement?.blur();
-  });
-  const before = await surface.screenshot({ animations: 'disabled', caret: 'hide' });
+  const capture = async () => {
+    await expect(surface).toBeVisible();
+    await expect(page.locator('#portalDrawer')).toBeHidden();
+    await expect(themeRoot(page)).not.toHaveAttribute('data-eva-fonts');
+    await page.mouse.move(0, 0);
+    await surface.evaluate(async (element) => {
+      document.activeElement?.blur();
+      // EVA can move the scroll anchor on narrow screens. Start both captures
+      // from the same position before Playwright scrolls the card into view.
+      window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+      await document.fonts.ready;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const transitions = element.getAnimations({ subtree: true })
+        .filter((animation) => animation instanceof CSSTransition);
+      await Promise.allSettled(transitions.map((animation) => animation.finished));
+    });
+    return surface.screenshot({ animations: 'disabled', caret: 'hide' });
+  };
+  const before = await capture();
   await applyCoverageTheme(page, 'eva');
   await expectPageWidth(page);
   await applyCoverageTheme(page, 'normal');
-  await expect(surface).toBeVisible();
-  const after = await surface.screenshot({ animations: 'disabled', caret: 'hide' });
+  const after = await capture();
   if (!before.equals(after)) {
     await Promise.all([
       writeFile(testInfo.outputPath(name + '-before.png'), before),
@@ -1105,13 +1117,21 @@ for (const width of [1440, 390]) {
     });
     await page.route('**/api/schedules', (route) => route.fulfill({ json: schedules }));
     const statusGate = gate();
+    const notificationWrites = [];
+    let preferences = { notices: true };
     await page.route('**/api/notifications/settings', async (route) => {
       if (route.request().method() === 'PUT') {
-        await statusGate.promise;
-        return route.fulfill({ status: 500, json: { detail: '保存失敗' } });
+        const body = route.request().postDataJSON();
+        notificationWrites.push(body);
+        if (notificationWrites.length === 1) {
+          await statusGate.promise;
+          return route.fulfill({ status: 500, json: { detail: '保存失敗' } });
+        }
+        preferences = body.preferences;
+        return route.fulfill({ json: { preferences } });
       }
       return route.fulfill({ json: {
-        categories: { notices: 'お知らせ' }, preferences: { notices: true }, configured: false,
+        categories: { notices: 'お知らせ' }, preferences, configured: false,
       } });
     });
     await login(page);
@@ -1124,8 +1144,19 @@ for (const width of [1440, 390]) {
     await expect(page.locator('#notificationSaveBtn')).toBeEnabled();
     await compareThemeRoundTrip(page, page.locator('#notificationSettingsTab .card'), testInfo, 'notification-settings');
     await openCoverageMenu(page, '画面テーマ', width);
-    await expect(page.getByLabel('通常', { exact: true })).toBeChecked();
+    const normal = page.getByLabel('通常', { exact: true });
+    const eva = page.getByLabel('EVA', { exact: true });
+    await expect(normal).toBeChecked();
+    // Prevent Bootstrap's color transitions from starting during the round trip.
+    // Disabling animations only at capture can still sample the transition frame.
+    await page.addStyleTag({ content: `
+      #portalThemeForm :is(.form-check-input, .btn) { transition: none !important; }
+    ` });
     await compareThemeRoundTrip(page, page.locator('#themeSettingsTab .card'), testInfo, 'theme-settings');
+    await expect(normal).toBeChecked();
+    await expect(eva).not.toBeChecked();
+    await expect(page.locator('#portalThemeStatus')).toBeEmpty();
+    await expect(page.locator('#portalThemeSave')).toBeEnabled();
     await openCoverageMenu(page, '通知設定', width);
 
     await applyCoverageTheme(page, 'eva');
@@ -1151,6 +1182,19 @@ for (const width of [1440, 390]) {
     await expect(save).toBeEnabled();
     await expect(toggle).not.toBeChecked();
     await expectPageWidth(page);
+    await openCoverageMenu(page, '画面テーマ', width);
+    await openCoverageMenu(page, '通知設定', width);
+    await expect(toggle).toBeChecked();
+    await toggle.uncheck();
+    await save.click();
+    await expect(page.locator('#notificationStatus')).toHaveText('通知の種類を保存しました。');
+    expect(notificationWrites).toEqual([
+      { preferences: { notices: false } }, { preferences: { notices: false } },
+    ]);
+    await openCoverageMenu(page, '画面テーマ', width);
+    await openCoverageMenu(page, '通知設定', width);
+    await expect(save).toBeEnabled();
+    await expect(toggle).not.toBeChecked();
 
     await openSettings(page);
     const header = page.locator('#themeSettingsTab .card-header');
@@ -1467,6 +1511,10 @@ for (const width of [1440, 390]) {
       expect(sample).toEqual([51, 102, 204, 255]);
       const originalWidth = await canvas.evaluate((element) => element.width);
       const normal = await pixels();
+      const pageLabel = page.locator('.sheet-viewer-page-label');
+      await page.emulateMedia({ media: 'print' });
+      const normalPrintBackground = await pageLabel.evaluate((element) => getComputedStyle(element).backgroundColor);
+      await page.emulateMedia({ media: 'screen' });
       await applyCoverageTheme(page, 'eva');
       // Render a new canvas at the same scale. A comparison of the original
       // canvas buffer would miss theme-dependent changes during PDF rendering.
@@ -1478,7 +1526,7 @@ for (const width of [1440, 390]) {
       await expect(canvas).toHaveCSS('background-color', 'rgb(255, 255, 255)');
       await expect(canvas).toHaveCSS('filter', 'none');
       await expect(canvas).toHaveCSS('opacity', '1');
-      await expect(page.locator('.sheet-viewer-page-label')).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+      await expect(pageLabel).toHaveCSS('background-color', 'rgb(26, 18, 21)');
       const eva = await pixels();
       if (eva !== normal) {
         await Promise.all([
@@ -1487,6 +1535,13 @@ for (const width of [1440, 390]) {
         ]);
       }
       expect(eva === normal, label + ' pixels').toBe(true);
+      await page.emulateMedia({ media: 'print' });
+      try {
+        await expect(pageLabel).toHaveCSS('background-color', normalPrintBackground);
+        expect(await pixels(), label + ' canvas pixels in print media').toBe(normal);
+      } finally {
+        await page.emulateMedia({ media: 'screen' });
+      }
       await page.locator('#sheetViewerZoomIn').click();
       await expect(page.locator('#sheetViewerStatus')).toHaveText('1ページ');
       await expect.poll(() => canvas.evaluate((element) => element.width)).toBeGreaterThan(originalWidth);

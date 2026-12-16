@@ -71,9 +71,9 @@ describe('spectrum display ranges', () => {
 
 describe('spectrogram pixels', () => {
   it.each([
-    [false, [[0, 0, 153, 255], [140, 51, 204, 255], [255, 255, 133, 255]]],
-    [true, [[26, 18, 21, 255], [191, 108, 33, 255], [244, 232, 220, 255]]],
-  ])('keeps sampling, time window, transparency and axis filtering with EVA=%s', (eva, [weak, middle, strong]) => {
+    [false, [[0, 0, 153, 255], [140, 51, 204, 255], [255, 173, 174, 255], [255, 255, 133, 255]]],
+    [true, [[26, 18, 21, 255], [191, 108, 33, 255], [242, 176, 114, 255], [244, 232, 220, 255]]],
+  ])('keeps sampling, time window, transparency and axis filtering with EVA=%s', (eva, [weak, middle, nearPeak, strong]) => {
     const store = spectrogram.createSpectrogramStore();
     const column = (upper, lower) => {
       const values = new Float32Array(spectrogram.ROWS).fill(NaN);
@@ -84,21 +84,24 @@ describe('spectrogram pixels', () => {
     store.push(column(0, 0), 0, 7); // outside the selected window
     store.push(column(-100, NaN), 0.1, 7);
     store.push(column(0, 0), 0.2, 8); // belongs to a different axis
-    store.push(column(-50, 0), 0.3, 7);
-    const image = { data: new Uint8ClampedArray(3 * 2 * 4) };
+    store.push(column(0, 0), 0.3, 7); // skipped when six time columns fit in four pixels
+    store.push(column(-50, 0), 0.4, 7);
+    store.push(column(-20, -100), 0.5, 7);
+    store.push(column(NaN, NaN), 0.6, 7); // also skipped by horizontal sampling
+    const image = { data: new Uint8ClampedArray(4 * 2 * 4) };
     const ctx = { createImageData: vi.fn(() => image), putImageData: vi.fn() };
     const canvas = {
-      clientWidth: 3, clientHeight: 2, getContext: () => ctx,
+      clientWidth: 4, clientHeight: 2, getContext: () => ctx,
       closest: vi.fn(() => eva ? {} : null),
     };
-    spectrogram.drawSpectrogram(canvas, store, { axisId: 7, seconds: 0.3 });
+    spectrogram.drawSpectrogram(canvas, store, { axisId: 7, seconds: 0.6 });
     expect(canvas.closest).toHaveBeenCalledExactlyOnceWith('[data-portal-theme="eva"]');
-    expect(ctx.createImageData).toHaveBeenCalledExactlyOnceWith(3, 2);
+    expect(ctx.createImageData).toHaveBeenCalledExactlyOnceWith(4, 2);
     expect(ctx.putImageData).toHaveBeenCalledExactlyOnceWith(image, 0, 0);
     const transparent = [0, 0, 0, 0];
     expect(Array.from(image.data)).toEqual([
-      ...weak, ...transparent, ...middle,
-      ...transparent, ...transparent, ...strong,
+      ...weak, ...transparent, ...middle, ...nearPeak,
+      ...transparent, ...transparent, ...strong, ...weak,
     ]);
   });
 });
