@@ -12,18 +12,22 @@ var baseRenderMenuGroupsForNotices = renderMenuGroups;
 var baseRenderPortalHomeForNotices = renderPortalHome;
 
 let portalNoticesLoaded = false;
+let portalNoticesLoadFailed = false;
 let portalNoticesLoadPromise = null;
 
 async function ensurePortalNoticesLoaded(options = {}) {
     if (portalNoticesLoaded) return appState.notices || [];
     if (!portalNoticesLoadPromise) {
+        portalNoticesLoadFailed = false;
         portalNoticesLoadPromise = request('/api/notices', options)
             .then((items) => {
                 appState.notices = Array.isArray(items) ? items : [];
                 portalNoticesLoaded = true;
+                syncEvaNoticeCount();
                 return appState.notices;
             })
             .catch((error) => {
+                portalNoticesLoadFailed = true;
                 portalNoticesLoadPromise = null;
                 throw error;
             });
@@ -333,11 +337,22 @@ function portalNoticeItem(notice) {
     return item;
 }
 
-function renderPortalNoticeHome(container, options = { _requestOrigin: 'automatic' }) {
+function syncEvaNoticeCount() {
+    const count = $('evaNoticeCount');
+    if (count) count.textContent = portalNoticesLoaded ? (appState.notices || []).length + '件' : '未取得';
+}
+
+function renderPortalNoticeHome(container, options = { _requestOrigin: 'automatic' }, load = true) {
     ensurePortalNoticeHeaderActions();
+    const eva = typeof evaThemeActive === 'function' && evaThemeActive();
+    const heading = container.closest('.portal-home-section')?.querySelector('h2');
+    if (heading) heading.textContent = eva ? '通達' : 'お知らせ';
     if (!portalNoticesLoaded) {
         container.innerHTML = '<p class="text-muted mb-0">お知らせを読み込み中...</p>';
-        ensurePortalNoticesLoaded(options)
+        if (!load && portalNoticesLoadFailed) {
+            container.innerHTML = '<p class="text-danger mb-0">お知らせを取得できませんでした</p>';
+        }
+        if (load) ensurePortalNoticesLoaded(options)
             .then(() => { if (container.isConnected) renderPortalNoticeHome(container, options); })
             .catch((error) => {
                 console.warn('Portal notice load failed', error);
@@ -345,12 +360,27 @@ function renderPortalNoticeHome(container, options = { _requestOrigin: 'automati
             });
     } else {
         const items = sortedPortalNotices().slice(0, 5);
-        container.innerHTML = items.length
-            ? '<div class="list-group" id="portalHomeNoticeList"></div>'
-            : '<p class="text-muted mb-0">お知らせはまだありません</p>';
-        const list = $('portalHomeNoticeList');
-        if (list) items.forEach((notice) => list.appendChild(portalNoticeItem(notice)));
+        if (items.length && eva) {
+            container.innerHTML = '<table class="eva-notices"><thead><tr><th scope="col">日付</th><th scope="col">件名</th></tr></thead><tbody></tbody></table>';
+            const body = container.querySelector('tbody');
+            items.forEach((notice) => {
+                const row = body.insertRow();
+                row.insertCell().textContent = formatDateWithWeekday(notice.date || '');
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.textContent = notice.title || '';
+                button.addEventListener('click', () => openPortalNoticeDetail(notice.id, 'member-home'));
+                row.insertCell().append(button);
+            });
+        } else {
+            container.innerHTML = items.length
+                ? '<div class="list-group" id="portalHomeNoticeList"></div>'
+                : '<p class="text-muted mb-0">お知らせはまだありません</p>';
+            const list = $('portalHomeNoticeList');
+            if (list) items.forEach((notice) => list.appendChild(portalNoticeItem(notice)));
+        }
     }
+    syncEvaNoticeCount();
 
     const registerButton = $('portalNoticeRegisterBtn');
     if (registerButton) {

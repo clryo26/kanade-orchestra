@@ -37,7 +37,9 @@ function updateManagerNavigationVisibility() {
 }
 
 function portalMenuGroups(options = {}) {
-    const paymentAlert = paymentAlertInfo().hasAlert;
+    const paymentAlert = typeof evaThemeActive === 'function' && evaThemeActive()
+        ? Boolean(evaPaymentAlert()?.hasAlert)
+        : paymentAlertInfo().hasAlert;
     const canManageRecordingsNow = typeof canManageRecordings === 'function'
         ? canManageRecordings()
         : (canAccessAdmin() || appState.currentUserIsRecordingManager);
@@ -54,7 +56,7 @@ function portalMenuGroups(options = {}) {
     ].filter(Boolean);
     return [
         {
-            title: '練習情報',
+            title: '練習情報', evaTitle: '訓練',
             items: [
                 { tab: 'member-schedule', label: '練習予定' },
                 { tab: 'member-practice-instruction', label: '練習指示' },
@@ -63,7 +65,7 @@ function portalMenuGroups(options = {}) {
             ],
         },
         {
-            title: '演奏会情報',
+            title: '演奏会情報', evaTitle: '作戦',
             items: [
                 { tab: 'member-performance', label: '次回演奏会' },
                 { tab: 'member-flyer-distribution', label: 'チラシ配布' },
@@ -74,14 +76,14 @@ function portalMenuGroups(options = {}) {
             ],
         },
         {
-            title: '団員情報',
+            title: '団員情報', evaTitle: '人員',
             items: [
                 { tab: 'member-intro', label: '団員紹介' },
                 { tab: 'member-payment', label: '支払状況', alert: paymentAlert },
             ],
         },
         {
-            title: `${orgShortName()}情報`,
+            title: `${orgShortName()}情報`, evaTitle: '組織',
             items: [
                 { tab: 'member-event', label: 'イベント調整' },
                 { tab: 'member-sns', label: 'SNS' },
@@ -109,9 +111,13 @@ function portalMenuGroups(options = {}) {
 
 function renderMenuGroups(container) {
     if (!container) return;
-    const menuHTML = portalMenuGroups().map((group) => `
+    const eva = typeof evaThemeActive === 'function' && evaThemeActive();
+    const groups = portalMenuGroups();
+    const evaNavigation = eva && ['evaSidebar', 'portalDrawerMenu'].includes(container.id);
+    const menuHTML = groups.map((group) => `
         <section class="portal-menu-group">
-            <h3>${escapeHtml(group.title)}</h3>
+            <h3>${escapeHtml(group.title)}${evaNavigation && group.evaTitle
+                ? ` <span class="eva-menu-section-name">${escapeHtml(group.evaTitle)}</span>` : ''}</h3>
             <div class="portal-menu-grid">
                 ${group.items.map((item) => `
                     <button class="portal-menu-button${item.admin ? ' admin' : ''}${item.alert ? ' alert-blink' : ''}" type="button" ${item.tab ? `data-home-tab="${escapeHtml(item.tab)}"` : ''} ${item.action ? `data-home-${escapeHtml(item.action)}` : ''}>
@@ -135,7 +141,10 @@ function renderMenuGroups(container) {
         </section>
     `;
 
-    container.innerHTML = menuHTML + actionsHTML;
+    const home = evaNavigation
+        ? '<button class="portal-menu-button eva-menu-home" type="button" data-home-tab="member-home">ホーム</button>'
+        : '';
+    container.innerHTML = home + menuHTML + actionsHTML;
     updateCloudRunRevision();
 
     container.querySelectorAll('[data-home-tab]').forEach((button) => {
@@ -167,8 +176,7 @@ function renderMenuGroups(container) {
     const reloadButton = container.querySelector('[data-drawer-action="reload"]');
     if (reloadButton) reloadButton.addEventListener('click', (event) => {
         event.stopPropagation();
-        setLoadingBar('更新中...');
-        void refreshPortalWithRevisionCheck();
+        reloadPortalFromMenu();
     });
 
     const improvementButton = container.querySelector('[data-drawer-action="improvement"]');
@@ -178,6 +186,15 @@ function renderMenuGroups(container) {
     });
 
     updateCloudRunRevision();
+    if (eva && container.id === 'portalHomeMenu') {
+        renderMenuGroups($('evaSidebar'));
+        renderEvaHomeStatus(groups);
+    }
+}
+
+function reloadPortalFromMenu() {
+    setLoadingBar('更新中...');
+    void refreshPortalWithRevisionCheck();
 }
 
 const partInfoItems = [{ tab: 'member-bowing', label: 'ボウイング' }];

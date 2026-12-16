@@ -206,3 +206,239 @@
     --bs-table-hover-bg: var(--eva-panel);
     --bs-table-hover-color: var(--eva-text);
 }
+
+[data-portal-theme="eva"]:has(#memberPanel:not([hidden])) body > .navbar {
+    border-bottom: 1px solid var(--eva-accent) !important;
+}
+
+[data-portal-theme="eva"]:has(#evaBrand:not([hidden])) :is(#portalLogo, #portalBrandTitle) {
+    display: none;
+}
+
+[data-portal-theme="eva"] #evaBrand:not([hidden]) {
+    display: inline-flex;
+    gap: .65rem;
+    align-items: baseline;
+    color: var(--eva-accent);
+    font: 700 1.4rem var(--eva-body-font);
+    letter-spacing: .09em;
+}
+
+[data-portal-theme="eva"] #evaBrand > span {
+    font: 800 1.6rem var(--eva-heading-font);
+}
+
+[data-portal-theme="eva"] :is(#evaSidebar, #portalDrawerMenu) :is(h3, .portal-menu-button) {
+    font-family: var(--eva-heading-font);
+    font-weight: 800;
+}
+
+[data-portal-theme="eva"] :is(#evaSidebar, #portalDrawerMenu) .portal-menu-group h3 {
+    border-bottom: 1px solid var(--eva-accent);
+    color: var(--eva-accent);
+    padding-bottom: .3rem;
+}
+
+[data-portal-theme="eva"] .eva-menu-section-name {
+    float: inline-end;
+    color: var(--eva-text);
+}
+
+[data-portal-theme="eva"] :is(#evaSidebar, #portalDrawerMenu) .portal-menu-grid {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+[data-portal-theme="eva"] :is(#evaSidebar, #portalDrawerMenu) .portal-menu-button {
+    border-radius: 0;
+    min-height: 44px;
+    text-align: start;
+    overflow-wrap: anywhere;
+    border-color: var(--eva-accent);
+}
+
+[data-portal-theme="eva"] :is(#evaSidebar, #portalDrawerMenu) .alert-blink {
+    color: #ff695f !important;
+    border-color: #ff695f !important;
+}
+
+[data-portal-theme="eva"] .eva-menu-home {
+    width: 100%;
+    margin-bottom: .75rem;
+}
+
+[data-portal-theme="eva"] #portalHomeCountdown,
+[data-portal-theme="eva"] #portalHomeMenu > :is(.portal-menu-group:not(.portal-maintenance-info-section), .portal-menu-actions-section),
+[data-portal-theme="eva"] .portal-home-section:has(> #portalHomeMenu) > .portal-home-heading {
+    display: none;
+}
+
+[data-portal-theme="eva"] .portal-home-section:has(> #portalHomeMenu) {
+    order: 2;
+}
+
+[data-portal-theme="eva"] #evaDashboard:not([hidden]) {
+    display: grid;
+    gap: .8rem;
+}
+
+[data-portal-theme="eva"] #evaDashboard :is(h1, h2, p, dl, dd) {
+    margin: 0;
+}
+
+[data-portal-theme="eva"] .eva-home-heading {
+    border-bottom: 1px solid var(--eva-accent);
+    padding-block: .35rem .75rem;
+    overflow-wrap: anywhere;
+}
+
+[data-portal-theme="eva"] .eva-home-heading h1 {
+    font-size: clamp(2rem, 5vw, 4rem);
+    color: var(--eva-accent);
+    text-shadow: 0 0 .45rem #f087243d;
+}
+
+[data-portal-theme="eva"] :is(.eva-operation-bar, #evaCountdown, #evaStatus > div, #evaPaymentWarning, .portal-home-section:has(#portalHomeAnnouncements)) {
+    border: 1px solid var(--eva-accent);
+    border-radius: 0;
+    background-color: var(--eva-panel);
+    color: var(--eva-text);
+    padding: .8rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+[data-portal-theme="eva"] :is(.eva-operation-bar, #evaShortcuts, #evaPaymentWarning:not([hidden])) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .6rem;
+}
+
+[data-portal-theme="eva"] #evaShortcuts {
+    margin-inline-start: auto;
+}
+
+[data-portal-theme="eva"] #evaDashboard h2 {
+    font-size: 1.2rem;
+}
+
+[data-portal-theme="eva"] #evaCountdown {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    align-items: center;
+    gap: .8rem;
+    background-image: radial-gradient(ellipse, transparent 35%, #03010288),
+        repeating-linear-gradient(0deg, #0002 0 1px, transparent 1px 4px);
+}
+
+[data-portal-theme="eva"] .eva-clock-units {
+    color: #ffc589;
+    font-family: var(--eva-mono-font);
+}
+
+[data-portal-theme="eva"] .eva-segments {
+    display: block;
+    width: 100%;
+    max-width: 28rem;
+    fill: #ff4d43;
+    filter: drop-shadow(0 0 .2rem #ff4d4360);
+}
+
+[data-portal-theme="eva"] .eva-segment-off {
+    fill: #492227;
+}
+
+[data-portal-theme="eva"] .eva-performance-details {
+    border-inline-start: 1px solid var(--eva-accent);
+    padding-inline-start: .75rem;
+}
+
+[data-portal-theme="eva"] #evaPaymentWarning {
+    border-color: #ff695f;
+    border-inline-start: .8rem solid #ff695f;
+    border-image: repeating-linear-gradient(135deg, #ff695f 0 6px, #47191a 6px 12px) 1;
+}
+
+[data-portal-theme="eva"] #evaStatus {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+    gap: .6rem;
+}
+
+[data-portal-theme="eva"] #evaStatus dd {
+    font: 700 1.4rem var(--eva-body-font);
+    color: #ffc589;
+}
+
+[data-portal-theme="eva"] :is(#evaDashboard, #evaSidebar, #portalDrawerMenu, #portalHomeAnnouncements) button {
+    min-height: 44px;
+    border-radius: 0;
+}
+
+[data-portal-theme="eva"] :is(#evaDashboard, #evaSidebar, #portalDrawer, #portalHomeAnnouncements, .portal-title-area) :focus-visible {
+    outline: 2px solid #ffd39b;
+    outline-offset: 2px;
+}
+
+[data-portal-theme="eva"] .eva-notices {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+[data-portal-theme="eva"] .eva-notices :is(th, td) {
+    border-bottom: 1px solid var(--eva-line);
+    padding: .3rem .5rem;
+}
+
+[data-portal-theme="eva"] .eva-notices th {
+    color: #ffc589;
+}
+
+[data-portal-theme="eva"] .eva-notices button {
+    background: transparent;
+    color: var(--eva-text);
+    border: 0;
+    text-decoration: underline;
+    text-align: start;
+}
+
+@media (min-width: 761px) {
+    [data-portal-theme="eva"] #memberPanel:not([hidden]) {
+        display: grid;
+        grid-template-columns: clamp(12rem, 23vw, 17rem) minmax(0, 1fr);
+        grid-template-rows: auto 1fr;
+        column-gap: 1.25rem;
+        align-items: start;
+    }
+
+    [data-portal-theme="eva"] #memberPanel > :is(.toolbar, .tab-content) {
+        grid-column: 2;
+        min-width: 0;
+    }
+
+    [data-portal-theme="eva"] #evaSidebar:not([hidden]) {
+        grid-area: 1 / 1 / span 2;
+        border-inline-end: 1px solid var(--eva-accent);
+        padding-inline-end: .8rem;
+    }
+
+    [data-portal-theme="eva"]:has(#memberPanel:not([hidden])) :is(#portalDrawerToggle, #portalDrawer, #portalDrawerBackdrop) {
+        display: none;
+    }
+}
+
+@media (max-width: 760px) {
+    [data-portal-theme="eva"] #evaSidebar {
+        display: none;
+    }
+
+    [data-portal-theme="eva"] #evaCountdown {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    [data-portal-theme="eva"] .alert-blink {
+        animation: none;
+    }
+}

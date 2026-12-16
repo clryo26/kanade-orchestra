@@ -8,6 +8,19 @@ const declaredKeys = catalog.map((item) => item.key);
 
 async function prepare(page, state, permission = 'システム管理者') {
   await installPortalApiMocks(page, { permission });
+  if (state.theme) {
+    if (state.theme === 'eva') {
+      await page.route('https://fonts.googleapis.com/**', (route) => route.abort());
+    }
+    await page.route('**/api/auth/portal-login', (route) => route.fulfill({
+      json: {
+        authenticated: true, permission, member_id: 1, member_name: '団員テスト',
+        member_part: 'Violin', theme: state.theme,
+        is_recording_manager: permission === 'システム管理者',
+        is_sheet_manager: permission === 'システム管理者',
+      },
+    }));
+  }
   await page.route('**/api/bootstrap*', (route) => route.fulfill({
     json: { ...BOOTSTRAP_DATA, menu_visibility: state.visibility },
     headers: { ETag: JSON.stringify(state.visibility) },
@@ -94,6 +107,92 @@ test('bulk save changes only shared main menus and persists for another user', a
     await expect(page.locator(`#${container} [data-home-tab="notification-settings"]`)).toHaveCount(0);
   }
 });
+
+function menuKeys(page, id) {
+  return page.locator(`#${id} .portal-menu-group .portal-menu-button`).evaluateAll((buttons) =>
+    buttons.map((button) => button.dataset.homeTab || (button.hasAttribute('data-home-admin') ? 'admin' : 'system')));
+}
+
+for (const permission of ['エキストラ', '一般', 'システム管理者']) {
+  test(`EVA uses the shared filtered menu in both widths for ${permission}`, async ({ page, browser }) => {
+    await page.setViewportSize({ width: 761, height: 880 });
+    const visibility = { 'member-sheet': false, 'member-recording': false };
+    const normalContext = await browser.newContext({ viewport: { width: 761, height: 880 } });
+    let expected;
+    try {
+      const normal = await normalContext.newPage();
+      await prepare(normal, { theme: 'normal', visibility }, permission);
+      await expect(normal.locator('#portalHomeMenu [data-home-tab="member-schedule"]')).toBeVisible();
+      expected = await menuKeys(normal, 'portalHomeMenu');
+      expect(await menuKeys(normal, 'portalDrawerMenu')).toEqual(expected);
+    } finally {
+      await normalContext.close();
+    }
+    await prepare(page, { theme: 'eva', visibility }, permission);
+    expect(expected).not.toContain('member-sheet');
+    expect(expected).not.toContain('member-recording');
+    expect(expected.includes('system')).toBe(permission === 'システム管理者');
+    expect(expected.includes('admin')).toBe(permission === 'システム管理者');
+    expect(expected.includes('member-payment')).toBe(permission !== 'エキストラ');
+
+    const sidebar = page.locator('#evaSidebar');
+    const drawer = page.locator('#portalDrawer');
+    const toggle = page.locator('#portalDrawerToggle');
+    await expect(sidebar).toBeVisible();
+    await expect(toggle).toBeHidden();
+    await expect(drawer).toBeHidden();
+    await expect(sidebar.locator('h3').first()).toHaveCSS('font-family', /Mincho/);
+    await expect(sidebar.locator('[data-home-tab="member-schedule"]')).toHaveCSS('font-family', /Mincho/);
+    await expect.poll(() => menuKeys(page, 'evaSidebar')).toEqual(expected);
+    await expect(page.locator('[data-eva-shortcut="member-sheet"]')).toHaveCount(0);
+    await page.locator('[data-eva-shortcut="member-schedule"]').click();
+    await expect(page.locator('#memberScheduleTab')).toBeVisible();
+    await expect(sidebar).toBeVisible();
+
+    await page.setViewportSize({ width: 760, height: 844 });
+    await expect(sidebar).toBeHidden();
+    await expect(drawer).toBeHidden();
+    await toggle.click();
+    await expect(drawer).toBeVisible();
+    expect(await menuKeys(page, 'portalDrawerMenu')).toEqual(expected);
+    await expect(drawer.locator('h3').first()).toHaveCSS('font-family', /Mincho/);
+    await expect(drawer.locator('[data-home-tab="member-schedule"]')).toHaveCSS('font-family', /Mincho/);
+    await drawer.getByRole('button', { name: 'ホーム', exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await expect(page.locator('#evaDashboard')).toBeVisible();
+    await expect(page.locator('[data-eva-shortcut="member-sheet"]')).toHaveCount(0);
+    await toggle.click();
+    await page.setViewportSize({ width: 1280, height: 880 });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(drawer).toBeHidden();
+    await toggle.click();
+    await page.locator('#portalDrawerClose').click();
+    await expect(drawer).toBeHidden();
+
+    if (permission === 'システム管理者') {
+      await page.setViewportSize({ width: 1280, height: 880 });
+      await sidebar.getByRole('button', { name: 'システム管理', exact: true }).click();
+      await expect(sidebar).toBeHidden();
+      await page.locator('#systemPanel .toolbar').getByRole('button', { name: 'メニュー管理', exact: true }).click();
+      await expect(page.locator('#systemMenuManagementList [role="switch"]')).toHaveCount(24);
+      await page.locator('#menu-visible-member-sheet').check();
+      await page.locator('#menu-visible-member-schedule').uncheck();
+      await page.locator('#systemMenuManagementSaveBtn').click();
+      await expect(page.locator('#systemMenuManagementStatus')).toHaveText('保存しました。');
+      await page.locator('.navbar-brand').click();
+      await expect(sidebar.locator('[data-home-tab="member-schedule"]')).toHaveCount(0);
+      await expect(sidebar.locator('[data-home-tab="member-sheet"]')).toBeVisible();
+      await expect(page.locator('[data-eva-shortcut="member-schedule"]')).toHaveCount(0);
+      await page.locator('[data-eva-shortcut="member-sheet"]').click();
+      await expect(page.locator('#memberSheetTab')).toBeVisible();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await toggle.click();
+      await expect(drawer.locator('[data-home-tab="member-schedule"]')).toHaveCount(0);
+      await expect(drawer.locator('[data-home-tab="member-sheet"]')).toBeVisible();
+    }
+  });
+}
 
 test('save failure preserves published settings and leaves switches editable', async ({ page }) => {
   const state = { visibility: Object.fromEntries(catalog.map((item) => [item.key, true])), failSave: true };

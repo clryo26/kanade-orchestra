@@ -417,7 +417,14 @@ function resetDeferredPortalDataFlags() {
     deferredPortalDataGeneration += 1;
 }
 
+// Receipt follows the account, independently of the deferred refetch generation.
+const evaCollectionReceipts = new Map();
+function evaCollectionReceived(name) {
+    return evaCollectionReceipts.get(name) === portalExtraAuthContext();
+}
+
 function resetPortalDataForAccountChange() {
+    evaCollectionReceipts.clear();
     window.PortalBowings?.reset?.();
     // Replace account-specific arrays without mutating cached/shared data.
     // Keep common collections and login-screen part/organization settings.
@@ -713,6 +720,12 @@ function applyBootstrapData(data) {
         authDevices: Object.prototype.hasOwnProperty.call(data, 'auth_devices') ? (data.auth_devices || []) : (appState.authDevices || []),
         cloudRunRevision: appState.cloudRunRevision || data.cloudRunRevision || ''
     });
+    for (const [name, items] of Object.entries({
+        members: data.members, performances: data.performances,
+        payments: extras.payments, castings: extras.castings,
+    })) {
+        if (Array.isArray(items)) evaCollectionReceipts.set(name, portalExtraAuthContext());
+    }
     refreshPartSelectOptions();
     refreshVenueOptions();
     applyOrgSettings();
@@ -780,7 +793,16 @@ async function loadEvents(options = {}) {
 }
 
 async function loadMembers() {
-    appState.members = normalizeMemberSummaryCollection(await request('/api/members'));
+    const authContext = portalExtraAuthContext();
+    const members = await request('/api/members');
+    appState.members = normalizeMemberSummaryCollection(members);
+    if (authContext === portalExtraAuthContext() && Array.isArray(members)) {
+        evaCollectionReceipts.set('members', authContext);
+        if (typeof evaThemeActive === 'function' && evaThemeActive()) {
+            renderMenuGroups($('portalHomeMenu'));
+            renderPortalDrawerMenu();
+        }
+    }
     renderMembers();
     renderPaymentAdmin();
 }
@@ -1139,6 +1161,9 @@ async function loadExtraDataBatch(collectionNames, options, allowContextRetry, i
         if (stateKey) {
             appState[stateKey] = value || [];
             if (key === 'payments') allPaymentsHeldAuthContext = portalExtraLatest.get(key).authContext;
+            if ((key === 'castings' || key === 'payments') && Array.isArray(value)) {
+                evaCollectionReceipts.set(key, currentAuthContext);
+            }
             markDeferredPortalDataLoaded(stateKey);
             portalExtraLatest.get(key).applied = true;
         }

@@ -35,7 +35,7 @@ function gate() {
 async function prepare(page, opts = {}) {
   const state = {
     theme: Object.hasOwn(opts, 'theme') ? opts.theme : 'normal',
-    memberId: opts.memberId || 1,
+    memberId: opts.memberId || 1, memberName: '団員テスト',
     assets: [], auth: [], saves: [], bootstraps: [], cssAttempts: 0, failSave: false,
   };
   const apiRequests = [];
@@ -46,10 +46,22 @@ async function prepare(page, opts = {}) {
   state.apiRequests = apiRequests;
   const deviceId = opts.deviceId || 'theme-test-browser';
   const device = () => ({
-    authenticated_at: generation, member_id: state.memberId, member_name: '団員テスト',
-    member_part: 'Violin', permission: 'エキストラ', theme: state.theme,
+    authenticated_at: generation, member_id: state.memberId, member_name: state.memberName,
+    member_part: 'Violin', permission: opts.permission || 'エキストラ', theme: state.theme,
   });
   await installPortalApiMocks(page);
+  if (opts.businessData) {
+    await page.route('**/api/bootstrap-core', (route) => route.fulfill({
+      json: { cloudRunRevision: opts.businessData.cloudRunRevision, extras: {} },
+    }));
+  }
+  if (opts.castings) await page.route('**/api/extra/castings', (route) => opts.castings(route, state));
+  if (opts.notices || opts.noticeFailure) await page.route('**/api/notices', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    await opts.noticeGate?.promise;
+    if (opts.noticeFailure) return route.fulfill({ status: 403, json: { detail: 'fixture' } });
+    return route.fulfill({ json: opts.notices });
+  });
   await page.route('**/api/auth/portal-login', (route) => {
     state.auth.push('login');
     return route.fulfill({ json: { authenticated: true, ...device() } });
@@ -62,7 +74,7 @@ async function prepare(page, opts = {}) {
   await page.route('**/api/bootstrap-lite', async (route) => {
     const validator = route.request().headers()['if-none-match'];
     state.bootstraps.push(validator);
-    if (validator === '"bootstrap-fixture"') {
+    if (validator === '"bootstrap-fixture"' && !opts.businessData) {
       await opts.revalidationGate?.promise;
       return route.fulfill({ status: 304 });
     }
@@ -70,7 +82,7 @@ async function prepare(page, opts = {}) {
     const menuVisibility = opts.menuVisibility ?? { 'notification-settings': true, 'theme-settings': true };
     await opts.bootstrapGate?.promise;
     return route.fulfill({
-      json: { ...BOOTSTRAP_DATA, menu_visibility: menuVisibility },
+      json: { ...(opts.businessData || BOOTSTRAP_DATA), menu_visibility: menuVisibility },
       headers: { ETag: '"bootstrap-fixture"' },
     });
   });
@@ -113,8 +125,8 @@ async function prepare(page, opts = {}) {
   return state;
 }
 
-async function login(page) {
-  await page.fill('#portalNameInput', '団員テスト');
+async function login(page, name = '団員テスト') {
+  await page.fill('#portalNameInput', name);
   await page.selectOption('#portalPartInput', { label: 'Violin' });
   await page.fill('#portalPasswordInput', 'dummy-pass');
   await page.click('#portalLoginBtn');
@@ -124,8 +136,12 @@ const memberPanel = (page) => page.locator('#memberPanel');
 const themeRoot = (page) => page.locator('html');
 
 async function openSettings(page, viaDrawer = false) {
-  if (viaDrawer) await page.locator('#portalDrawerToggle').click();
-  const container = viaDrawer ? 'portalDrawerMenu' : 'portalHomeMenu';
+  await expect(memberPanel(page)).toBeVisible();
+  const eva = await themeRoot(page).getAttribute('data-portal-theme') === 'eva';
+  const desktop = await page.evaluate(() => matchMedia('(min-width: 761px)').matches);
+  const drawer = eva ? !desktop : viaDrawer;
+  if (drawer) await page.locator('#portalDrawerToggle').click();
+  const container = drawer ? 'portalDrawerMenu' : (eva ? 'evaSidebar' : 'portalHomeMenu');
   await page.locator(`#${container} [data-home-tab="theme-settings"]`).click();
   await expect(page.locator('#themeSettingsTab')).toBeVisible();
 }
@@ -197,6 +213,376 @@ for (const revisit of [false, true]) {
   });
 }
 
+const fixedToday = '2026-12-16T03:00:00Z';
+const paymentData = {
+  ...BOOTSTRAP_DATA,
+  performances: [{ ...BOOTSTRAP_DATA.performances[0], date: '2026-04-10' }],
+  members: [...BOOTSTRAP_DATA.members, { ...BOOTSTRAP_DATA.members[0], id: 2, name: '別団員' }],
+  extras: { ...BOOTSTRAP_DATA.extras, payments: [] },
+};
+delete paymentData.extras.castings;
+const overdueCasting = [{ performance_id: 1, members: [{ member_id: 1 }] }];
+
+for (const hasAlert of [true, false]) {
+  test(`home refresh preserves payment judgment and APIs (alert=${hasAlert})`, async ({ browser }) => {
+    const calls = {};
+    for (const theme of ['normal', 'eva']) {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 850 }, reducedMotion: 'reduce' });
+      try {
+        const page = await context.newPage();
+        await page.clock.setFixedTime(new Date(fixedToday));
+        const castingGate = gate();
+        const state = await prepare(page, {
+          theme, permission: '一般', businessData: paymentData, notices: [],
+          castings: async (route) => {
+            await castingGate.promise;
+            return route.fulfill({ json: hasAlert ? overdueCasting : [] });
+          },
+        });
+        await login(page);
+        const warning = page.locator('#evaPaymentWarning');
+        const value = page.locator('#evaPaymentValue');
+        try {
+          if (theme === 'eva') {
+            await expect(value).toBeVisible();
+            await expect(value).toHaveText('判定待ち');
+            await expect(warning).toBeHidden();
+            await expect(page.locator('#evaSidebar [data-home-tab="member-payment"]')).not.toHaveClass(/alert-blink/);
+          }
+          await expect.poll(() => state.apiRequests).toContain('GET /api/extra/castings');
+        } finally {
+          castingGate.release();
+        }
+        await expect.poll(() => page.evaluate(() => evaCollectionReceived('castings'))).toBe(true);
+        await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
+        await expect(page.locator('#portalHomeAnnouncements')).toContainText('お知らせはまだありません');
+
+        const verifyEVA = async () => {
+          const payment = page.locator('#evaSidebar [data-home-tab="member-payment"]');
+          await expect(value).toBeVisible();
+          await expect(value).toHaveText(hasAlert ? '団費・演奏会費未納' : '警告なし');
+          if (hasAlert) {
+            await expect(warning).toBeVisible();
+            await expect(warning).toHaveCSS('border-image-source', /repeating-linear-gradient/);
+            await expect(payment).toHaveClass(/alert-blink/);
+            await expect(payment).toHaveCSS('animation-name', 'none');
+          } else {
+            await expect(warning).toBeHidden();
+            await expect(payment).not.toHaveClass(/alert-blink/);
+          }
+        };
+        if (theme === 'eva') await verifyEVA();
+
+        const from = state.apiRequests.length;
+        const revision = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/revision');
+        const lite = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/bootstrap-lite');
+        const core = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/bootstrap-core');
+        const refresh = theme === 'eva'
+          ? page.locator('#evaShortcuts').getByRole('button', { name: '更新', exact: true })
+          : page.locator('#portalHomeMenu [data-drawer-action="reload"]');
+        await refresh.click();
+        expect((await (await revision).json()).cloudRunRevision).toBe(paymentData.cloudRunRevision);
+        expect((await lite).status()).toBe(200);
+        await core;
+        await expect.poll(() => page.evaluate(() =>
+          appState.dataLoaded && !appState.fullDataLoading && !appState.portalRefreshInProgress
+          && !appState.portalRevisionRefreshInProgress
+        )).toBe(true);
+        await expect(page.locator('#portalLoadingBar')).toBeHidden();
+        expect(state.bootstraps).toHaveLength(2);
+        if (theme === 'eva') await verifyEVA();
+        calls[theme] = state.apiRequests.slice(from).sort();
+        expect(calls[theme]).toContain('GET /api/revision');
+        expect(calls[theme]).toContain('GET /api/bootstrap-lite');
+        expect(calls[theme]).not.toContain('GET /api/extra/castings');
+        if (theme === 'eva' && hasAlert) {
+          await page.setViewportSize({ width: 390, height: 850 });
+          await page.locator('#portalDrawerToggle').click();
+          const payment = page.locator('#portalDrawerMenu [data-home-tab="member-payment"]');
+          await expect(payment).toHaveClass(/alert-blink/);
+          await expect(payment).toHaveCSS('animation-name', 'none');
+          await page.locator('#portalDrawerClose').click();
+          await warning.getByRole('button', { name: '支払状況', exact: true }).click();
+          await expect(page.locator('#memberPaymentTab')).toBeVisible();
+        }
+      } finally {
+        await context.close();
+      }
+    }
+    expect(calls.eva).toEqual(calls.normal);
+  });
+}
+
+test('EVA waits for the new account casting after logout', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(fixedToday));
+  const nextCasting = gate();
+  const state = await prepare(page, {
+    theme: 'eva', permission: '一般', businessData: paymentData,
+    castings: async (route, current) => {
+      if (current.memberId === 2) await nextCasting.promise;
+      // The new member receives the same casting list and is absent from it.
+      return route.fulfill({ json: overdueCasting });
+    },
+  });
+  await login(page);
+  await expect(page.locator('#evaPaymentWarning')).toBeVisible();
+  await page.locator('#evaSidebar [data-drawer-action="logout"]').click();
+  await expect(page.locator('#portalLoginBtn')).toBeVisible();
+  await expect(page.locator('#evaSidebar')).toBeHidden();
+  expect(await page.evaluate(() => evaHomeTimer)).toBeUndefined();
+  state.memberId = 2;
+  state.memberName = '別団員';
+  try {
+    await login(page, '別団員');
+    await expect(page.locator('#evaPaymentValue')).toBeVisible();
+    await expect(page.locator('#evaPaymentValue')).toHaveText('判定待ち');
+    await expect(page.locator('#evaPaymentWarning')).toBeHidden();
+    await expect(page.locator('#evaSidebar [data-home-tab="member-payment"]')).not.toHaveClass(/alert-blink/);
+  } finally {
+    nextCasting.release();
+  }
+  await expect(page.locator('#evaPaymentValue')).toHaveText('警告なし');
+  await expect(page.locator('#evaPaymentWarning')).toBeHidden();
+});
+
+for (const visible of [false, true]) {
+  test(`failed casting request keeps the EVA payment state safe (visible=${visible})`, async ({ page }) => {
+    let casts = 0;
+    await prepare(page, {
+      theme: 'eva', permission: '一般', businessData: paymentData, notices: [],
+      menuVisibility: { 'member-payment': visible },
+      castings: (route) => {
+        casts++;
+        return route.fulfill({ status: 403, json: { detail: 'fixture' } });
+      },
+    });
+    await login(page);
+    await expect(page.locator('#evaNoticeCount')).toHaveText('0件');
+    await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
+    if (visible) {
+      await expect.poll(() => casts).toBe(1);
+      await expect(page.locator('#toastArea')).toContainText('一部データの読込に失敗しました: castings');
+      await expect(page.locator('#evaPaymentValue')).toHaveText('判定待ち');
+    } else {
+      await expect(page.locator('#evaPaymentStatus')).toBeHidden();
+      await expect(page.locator('#evaSidebar [data-home-tab="member-payment"]')).toHaveCount(0);
+      expect(casts).toBe(0);
+    }
+    await expect(page.locator('#evaPaymentWarning')).toBeHidden();
+  });
+}
+
+test('EVA countdown uses JST dates and accessible seven-segment values', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-16T02:59:00Z') });
+  await page.clock.pauseAt(new Date(fixedToday));
+  const future = {
+    id: 1, date: '2027-12-16', title: '次回演奏会', start_time: '17:20', open_time: '16:45', venue: '市民ホール',
+    pieces: [{ title: '交響曲' }, { name: '協奏曲' }, { composer: '曲名未登録' }],
+  };
+  await prepare(page, {
+    theme: 'eva', notices: [],
+    businessData: { ...BOOTSTRAP_DATA, performances: [future] },
+  });
+  await login(page);
+  const countdown = page.locator('#evaCountdown');
+  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '365日 5時間 20分');
+  await expect(countdown.locator('.eva-segment-lit').first()).toHaveCSS('fill', 'rgb(255, 77, 67)');
+  await expect(countdown).toContainText('市民ホール');
+  await expect(countdown).toContainText('開場 16:45');
+  await expect(countdown).toContainText('開演 17:20');
+  await expect(page.locator('#evaPieceCount')).toHaveText('2曲');
+  await expect(page.locator('#evaMemberCount')).toHaveText('1件');
+
+  const update = (performances) => page.evaluate((items) => {
+    appState.performances = items;
+    renderPortalHome();
+  }, performances);
+  const today = { ...future, id: 2, date: '2026-12-16', start_time: '13:20' };
+  await update([future, today]);
+  await expect(countdown).toContainText('本番当日');
+  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 1時間 20分');
+  await page.clock.runFor(60000);
+  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 1時間 19分');
+  await page.clock.setFixedTime(new Date('2026-12-16T05:00:00Z'));
+  await page.locator('#evaSidebar [data-home-tab="member-schedule"]').click();
+  await expect.poll(() => page.evaluate(() => evaHomeTimer === undefined)).toBe(true);
+  await page.locator('#evaSidebar [data-home-tab="member-home"]').click();
+  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 0時間 0分');
+  await update([{ ...today, start_time: '25:00' }]);
+  await expect(countdown).toContainText('0日 / 開演時刻未定');
+  await update([{ ...today, date: '2026-02-30' }]);
+  await expect(countdown).toHaveText('本番日未定');
+  await update([{ ...today, date: '2026-12-15' }]);
+  await expect(countdown).toHaveText('次回演奏会情報なし');
+  await update([]);
+  await expect(countdown).toHaveText('次回演奏会情報なし');
+  await expect(countdown).not.toContainText(/NaN|Invalid Date/);
+  await page.clock.setFixedTime(new Date('2026-12-16T15:05:00Z'));
+  await update([{ ...today, date: '2026-12-17', start_time: '00:15', pieces: [] }]);
+  await expect(page.locator('#evaToday')).toHaveAttribute('datetime', '2026-12-17');
+  await expect(countdown).toContainText('本番当日');
+  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 0時間 10分');
+  await expect(page.locator('#evaPieceCount')).toHaveText('0曲');
+});
+
+test('EVA notices show five rows in existing order and open a detail by keyboard', async ({ page }) => {
+  const notices = Array.from({ length: 6 }, (_, index) => ({
+    id: index + 1, date: `2026-12-0${index + 1}`, created_at: `2026-12-0${index + 1}T00:00:00Z`,
+    title: `通達 ${index + 1}`, content: '本文',
+  }));
+  const noticeGate = gate();
+  await prepare(page, { theme: 'eva', notices, noticeGate });
+  try {
+    await login(page);
+    await expect(page.locator('#portalHomeAnnouncements')).toContainText('お知らせを読み込み中');
+    await expect(page.locator('#evaNoticeCount')).toHaveText('未取得');
+  } finally {
+    noticeGate.release();
+  }
+  const table = page.locator('#portalHomeAnnouncements table');
+  await expect(table.getByRole('columnheader')).toHaveText(['日付', '件名']);
+  await expect(table.getByRole('button')).toHaveText(['通達 6', '通達 5', '通達 4', '通達 3', '通達 2']);
+  await expect(page.locator('#evaNoticeCount')).toHaveText('6件');
+  const latest = table.getByRole('button', { name: '通達 6' });
+  await latest.focus();
+  await latest.press('Enter');
+  await expect(page.locator('#notice-detailTab')).toBeVisible();
+  await expect(page.locator('#noticeDetailContent')).toContainText('本文');
+  await page.locator('#noticeDetailBackBtn').click();
+  await expect(table).toBeVisible();
+  await expect(page.locator('#portalNoticeRegisterBtn')).toBeHidden();
+  await page.locator('#portalNoticeHistoryBtn').click();
+  await expect(page.locator('#noticeHistoryList').getByRole('button')).toHaveCount(6);
+});
+
+test('EVA distinguishes failed notice loading from an empty received collection', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(fixedToday));
+  await prepare(page, {
+    theme: 'eva', noticeFailure: true,
+    businessData: { ...BOOTSTRAP_DATA, members: [] },
+  });
+  await login(page);
+  await expect(page.locator('#portalHomeAnnouncements')).toContainText('お知らせを取得できませんでした');
+  await expect(page.locator('#evaNoticeCount')).toHaveText('未取得');
+  await expect(page.locator('#evaMemberCount')).toHaveText('0件');
+  await expect(page.locator('#portalNoticeHistoryBtn')).toBeVisible();
+});
+
+test('EVA notice count follows registration and deletion by a permitted member', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(fixedToday));
+  await prepare(page, { theme: 'eva', permission: '一般', notices: [] });
+  await page.route('**/api/notices', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    return route.fulfill({
+      json: { ...route.request().postDataJSON(), id: 7, created_by_member_id: 1 },
+    });
+  });
+  await page.route('**/api/notices/7', (route) => {
+    expect(route.request().method()).toBe('DELETE');
+    return route.fulfill({ json: { ok: true } });
+  });
+  await login(page);
+  const count = page.locator('#evaNoticeCount');
+  await expect(count).toHaveText('0件');
+  await page.locator('#portalNoticeRegisterBtn').click();
+  await page.locator('#noticeTitle').fill('新しい通達');
+  await page.locator('#noticeContent').fill('通達の本文');
+  await page.locator('#noticeSaveBtn').click();
+  await expect(count).toHaveText('1件');
+  await page.locator('#portalHomeAnnouncements').getByRole('button', { name: '新しい通達' }).click();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.locator('#noticeDeleteBtn').click();
+  await expect(count).toHaveText('0件');
+  await expect(page.locator('#portalHomeAnnouncements')).toContainText('お知らせはまだありません');
+});
+
+for (const width of [1280, 390]) {
+  test(`EVA home maintenance details and history are accessible at width=${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await prepare(page, { theme: 'eva', notices: [] });
+    await login(page);
+    await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
+
+    const [announcement] = BOOTSTRAP_DATA.announcements;
+    const section = page.locator('#portalHomeMenu > .portal-maintenance-info-section');
+    const latest = section.locator('#portalMaintenanceInfoList').getByText(announcement.title, { exact: true });
+    const historyButton = section.getByRole('button', { name: '過去の情報', exact: true });
+    await expect(latest).toBeVisible();
+    await expect(historyButton).toBeVisible();
+    await latest.click();
+    await expect(page.locator('#annDetailContent')).toBeVisible();
+    await expect(page.locator('#annDetailContent')).toContainText(announcement.content);
+    await page.locator('#annDetailBackBtn').click();
+    await expect(latest).toBeVisible();
+
+    await historyButton.click();
+    const history = page.locator('#maintenance-historyTab');
+    await expect(history).toBeVisible();
+    await history.locator('#maintenanceHistoryList').getByText(announcement.title, { exact: true }).click();
+    await expect(page.locator('#annDetailContent')).toContainText(announcement.content);
+    await page.locator('#annDetailBackBtn').click();
+    await expect(history).toBeVisible();
+    await history.getByRole('button', { name: 'ポータルメニューに戻る' }).click();
+    await expect(latest).toBeVisible();
+  });
+
+  test(`normal home and drawer match after EVA at width=${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await page.clock.setFixedTime(new Date(fixedToday));
+    const state = await prepare(page, { notices: [] });
+    await login(page);
+    await expect(page.locator('#portalHomeAnnouncements')).toContainText('お知らせはまだありません');
+    await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
+    const capture = async () => {
+      await page.evaluate(async () => { await document.fonts.ready; window.scrollTo(0, 0); });
+      await page.mouse.move(width - 1, 1);
+      const home = await page.screenshot({ animations: 'disabled', fullPage: true });
+      await page.locator('#portalDrawerToggle').click();
+      await expect(page.locator('#portalDrawer')).toBeVisible();
+      await page.mouse.move(width - 1, 1);
+      const drawer = await page.screenshot({ animations: 'disabled', fullPage: true });
+      await page.locator('#portalDrawerClose').click();
+      await expect(page.locator('#portalDrawer')).toBeHidden();
+      return { home, drawer };
+    };
+    const before = await capture();
+    const from = state.apiRequests.length;
+    await openSettings(page);
+    await page.getByLabel('EVA', { exact: true }).check();
+    await page.locator('#portalThemeSave').click();
+    await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
+    await page.locator('.navbar-brand').click();
+    await expect(page.locator('#evaDashboard')).toBeVisible();
+    await expect(page.locator('#evaBrand')).toBeVisible();
+    await openSettings(page);
+    await page.getByLabel('通常', { exact: true }).check();
+    await page.locator('#portalThemeSave').click();
+    await expect(themeRoot(page)).not.toHaveAttribute('data-portal-theme', 'eva');
+    await page.locator('.navbar-brand').click();
+    await expect(page.locator('#toastArea .alert')).toHaveCount(0, { timeout: 7000 });
+    for (const id of ['evaBrand', 'evaSidebar', 'evaDashboard']) {
+      await expect(page.locator(`#${id}`)).toBeHidden();
+    }
+    await expect(themeRoot(page)).not.toHaveAttribute('data-eva-fonts');
+    expect(await page.evaluate(() => {
+      const containers = ['evaBrand', 'evaSidebar', 'evaDashboard'].map((id) => document.getElementById(id));
+      const elements = containers.flatMap((container) =>
+        [...container.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')]);
+      return elements.every((element) => {
+        element.focus();
+        return document.activeElement !== element;
+      });
+    })).toBe(true);
+    expect(await page.evaluate(() => evaHomeTimer)).toBeUndefined();
+    const after = await capture();
+    expect(after.home.equals(before.home)).toBe(true);
+    expect(after.drawer.equals(before.drawer)).toBe(true);
+    const businessCalls = state.apiRequests.slice(from).filter((request) =>
+      request !== 'PUT /api/auth/theme' && request !== 'POST /api/system/access-logs');
+    expect(businessCalls).toEqual([]);
+  });
+}
+
 test('EVA home surfaces and primary button states use readable colors', async ({ page }) => {
   await prepare(page, { theme: 'eva', revisit: true });
   await expect(memberPanel(page)).toBeVisible();
@@ -205,7 +591,7 @@ test('EVA home surfaces and primary button states use readable colors', async ({
   const text = 'rgb(244, 232, 220)';
   const background = 'rgb(6, 4, 5)';
   const accent = 'rgb(240, 135, 36)';
-  for (const selector of ['.portal-home-section', '.portal-countdown-card']) {
+  for (const selector of ['.portal-home-section', '#evaCountdown']) {
     const surface = page.locator(selector).first();
     await expect(surface).toBeVisible();
     await expect(surface).toHaveCSS('background-color', panel);
@@ -314,6 +700,16 @@ test('EVA publishes only after its CSS and fonts are ready', async ({ page }) =>
   for (const family of ['body', 'heading', 'mono']) {
     await expect(themeRoot(page)).toHaveAttribute('data-eva-fonts', new RegExp(`\\b${family}\\b`));
   }
+  for (const selector of ['h3', '[data-home-tab="member-schedule"]']) {
+    await expect(page.locator(`#evaSidebar ${selector}`).first()).toHaveCSS('font-family', /Shippori Mincho B1/);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#portalDrawerToggle').click();
+  for (const selector of ['h3', '[data-home-tab="member-schedule"]']) {
+    await expect(page.locator(`#portalDrawerMenu ${selector}`).first()).toHaveCSS('font-family', /Shippori Mincho B1/);
+  }
+  await page.locator('#portalDrawerClose').click();
+  await page.setViewportSize({ width: 1280, height: 850 });
   expect(state.auth).toEqual(['check']);
   expect(state.bootstraps).toHaveLength(1);
   await openSettings(page, true);
@@ -348,6 +744,10 @@ for (const asset of ['fontCss', 'font']) {
       }
       await expect(themeRoot(page)).toHaveAttribute('data-eva-fonts', '');
       await expect(page.locator('body')).not.toHaveCSS('font-family', /Barlow Condensed/);
+      await expect(page.locator('#evaSidebar .portal-menu-button').first()).toHaveCSS('font-family', /Mincho/);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('#portalDrawerToggle').click();
+      await expect(page.locator('#portalDrawerMenu .portal-menu-button').first()).toHaveCSS('font-family', /Mincho/);
     });
   }
 }
@@ -473,7 +873,7 @@ test('a separate device uses the latest theme while revalidating its old bootstr
     // The cached menu is already usable while the network response is held.
     await expect(page.locator('#portalStartupPanel')).toBeHidden();
     await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
-    await expect(page.locator('#portalHomeMenu [data-home-tab="notification-settings"]')).toBeVisible();
+    await expect(page.locator('#evaSidebar [data-home-tab="notification-settings"]')).toBeVisible();
     await expect(page.locator('#portalHomeMenu [data-home-tab="theme-settings"]')).toHaveCount(0);
   } finally {
     revalidationGate.release();

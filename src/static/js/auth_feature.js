@@ -25,12 +25,16 @@ function resetPortalTheme() {
 function setPortalThemeAppearance(theme, fonts = []) {
     const root = typeof document === 'undefined' ? null : document.documentElement;
     if (!root?.setAttribute || !root?.removeAttribute) return;
+    const wasEva = root.dataset?.portalTheme === 'eva';
     if (theme === 'eva') {
         root.setAttribute('data-portal-theme', theme);
         root.setAttribute('data-eva-fonts', fonts.join(' '));
     } else {
         root.removeAttribute('data-portal-theme');
         root.removeAttribute('data-eva-fonts');
+    }
+    if ((wasEva || theme === 'eva') && typeof syncEvaThemeAppearance === 'function') {
+        syncEvaThemeAppearance(theme === 'eva');
     }
 }
 
@@ -101,7 +105,7 @@ function prepareEvaTheme(state) {
     state.assetAttempt = attempt;
     state.assets = (async () => {
         const fonts = prepareEvaFonts(attempt.signal);
-        if (!await loadThemeStylesheet('/static/css/eva_theme.css?v=20261216-2', 5000, attempt.signal)) {
+        if (!await loadThemeStylesheet('/static/css/eva_theme.css?v=20261216-eva-home2', 5000, attempt.signal)) {
             cancel();
             if (state.assetAttempt === attempt) state.assets = null;
             return null;
