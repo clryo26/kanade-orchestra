@@ -212,6 +212,9 @@ jobs:
       - name: Run JST PostgreSQL concurrency and file operation tests
         run: uv run pytest -q tests/backend/test_db_item_repository_postgres.py tests/backend/test_auth_session_postgres.py tests/backend/test_access_logs_list_lock_postgres.py tests/backend/test_portal_file_operations_postgres.py
 
+      - name: Run PostgreSQL user theme tests
+        run: uv run pytest -q tests/backend/test_user_theme_postgres.py
+
       - name: Run backend DB profile tests with coverage
         # Include sheet storage/cleanup/ZIP regressions in the measured profile;
         # these services are now part of the production coverage denominator.

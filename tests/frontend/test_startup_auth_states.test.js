@@ -361,3 +361,128 @@ describe('isPortalAuthenticated 3状態', () => {
         expect(appState.lastEssentialDataLoadedAt).toBe(0);
     });
 });
+
+describe('theme checks follow the active session', () => {
+    function themeSandbox(fetchImpl) {
+        const harness = buildAuthSandbox({ deviceId: 'dev-abc', authKey: 'true', fetchImpl });
+        const { sandbox } = harness;
+        const attributes = new Map();
+        const radios = ['normal', 'eva'].map((value) => ({ value }));
+        const status = {};
+        const save = {};
+        const elements = {
+            portalThemeForm: { querySelectorAll: () => radios },
+            portalThemeStatus: status, portalThemeSave: save,
+        };
+        sandbox.portalRuntimeContext.getById = (id) => elements[id];
+        sandbox.document = { documentElement: {
+            setAttribute: (name, value) => attributes.set(name, value),
+            removeAttribute: (name) => attributes.delete(name),
+        } };
+        loadAuthModules(sandbox);
+        return { ...harness, attributes, radios, status, save };
+    }
+
+    test('null retains the confirmed setting for the same generation and recovery restores editing', async () => {
+        const mkResponse = (theme) => ({
+            ok: true, status: 200,
+            json: async () => ({
+                authenticated: true, device: { member_id: 1, authenticated_at: 'same-session', theme },
+            }),
+        });
+        const fetchImpl = vi.fn()
+            .mockResolvedValueOnce(mkResponse('eva'))
+            .mockResolvedValueOnce(mkResponse(null))
+            .mockResolvedValueOnce(mkResponse('normal'));
+        const { sandbox, appState, attributes, radios, status, save } = themeSandbox(fetchImpl);
+        await sandbox.isPortalAuthenticated();
+        appState.portalTheme.published = true;
+        sandbox.applyPortalTheme(appState.portalTheme, 'eva', []);
+        await sandbox.isPortalAuthenticated({ forceVerify: true });
+        expect(attributes.get('data-portal-theme')).toBe('eva');
+        expect(radios[1].checked).toBe(true);
+        expect(save.disabled).toBe(true);
+        expect(status.textContent).toContain('最後に確認できた設定');
+        await sandbox.isPortalAuthenticated(); // A skipped check cannot restore editability.
+        expect(save.disabled).toBe(true);
+        await sandbox.isPortalAuthenticated({ forceVerify: true });
+        expect(attributes.has('data-portal-theme')).toBe(false);
+        expect(radios[0].checked).toBe(true);
+        expect(save.disabled).toBe(false);
+        expect(fetchImpl).toHaveBeenCalledTimes(3);
+    });
+
+    test('a new generation loses the previous result when the new theme is unknown', () => {
+        const { sandbox, appState, radios, save, attributes } = themeSandbox();
+        sandbox.applyPortalAuthDevice({ member_id: 1, authenticated_at: 'previous', theme: 'eva' });
+        appState.portalTheme.published = true;
+        sandbox.applyPortalTheme(appState.portalTheme, 'eva', []);
+        sandbox.applyPortalAuthDevice({ member_id: 1, authenticated_at: 'new-session', theme: null });
+        expect(attributes.has('data-portal-theme')).toBe(false);
+        expect(radios.some((radio) => radio.checked)).toBe(false);
+        expect(save.disabled).toBe(true);
+    });
+
+    test('late authentication and asset results cannot undo a saved theme or restore a logged-out theme', async () => {
+        const { sandbox, appState, attributes } = themeSandbox();
+        sandbox.applyPortalAuthDevice({ member_id: 1, authenticated_at: 'same', theme: 'normal' });
+        appState.portalTheme.published = true;
+        const oldRevision = appState.portalTheme.revision++;
+        sandbox.receivePortalTheme('eva', oldRevision);
+        expect(appState.portalTheme.saved).toBe('normal');
+        let release;
+        sandbox.prepareEvaTheme = vi.fn(() => new Promise((resolve) => { release = resolve; }));
+        sandbox.receivePortalTheme('eva');
+        sandbox.clearPortalAuthState();
+        release(['body']);
+        await Promise.resolve();
+        expect(attributes.has('data-portal-theme')).toBe(false);
+        expect(appState.portalTheme).toBeNull();
+    });
+
+    test('a session check started before a successful save cannot replace the newly committed appearance', async () => {
+        let finishCheck;
+        const fetchImpl = vi.fn((url) => {
+            if (url === '/api/auth/theme') {
+                return Promise.resolve({ ok: true, json: async () => ({ theme: 'eva' }) });
+            }
+            return new Promise((resolve) => { finishCheck = resolve; });
+        });
+        const { sandbox, appState, attributes, radios } = themeSandbox(fetchImpl);
+        sandbox.applyPortalAuthDevice({ member_id: 1, authenticated_at: 'same', theme: 'normal' });
+        sandbox.prepareEvaTheme = vi.fn().mockResolvedValue(['body']);
+        appState.portalTheme.published = true;
+        const check = sandbox.isPortalAuthenticated({ forceVerify: true });
+        appState.portalTheme.draft = 'eva';
+        await sandbox.savePortalTheme(appState.portalTheme, 'same');
+        finishCheck({ ok: true, status: 200, json: async () => ({
+            authenticated: true, device: { member_id: 1, authenticated_at: 'same', theme: 'normal' },
+        }) });
+        await check;
+        sandbox.renderPortalThemeSettings(true);
+        expect(attributes.get('data-portal-theme')).toBe('eva');
+        expect(radios[1].checked).toBe(true);
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+
+    test('logout immediately removes EVA and ignores a save response delivered after logout', async () => {
+        let finishSave;
+        const fetchImpl = vi.fn(() => new Promise((resolve) => { finishSave = resolve; }));
+        const { sandbox, appState, attributes, radios, save } = themeSandbox(fetchImpl);
+        sandbox.showPortalLogin = vi.fn();
+        sandbox.applyPortalAuthDevice({ member_id: 1, authenticated_at: 'same', theme: 'eva' });
+        sandbox.applyPortalTheme(appState.portalTheme, 'eva', []);
+        appState.portalTheme.draft = 'normal';
+        const saving = sandbox.savePortalTheme(appState.portalTheme, 'same');
+        expect(save.disabled).toBe(true);
+        await sandbox.logoutPortal();
+        expect(sandbox.showPortalLogin).toHaveBeenCalledOnce();
+        expect(attributes.has('data-portal-theme')).toBe(false);
+        expect(radios.some((radio) => radio.checked)).toBe(false);
+        finishSave({ ok: true, json: async () => ({ theme: 'normal' }) });
+        await saving;
+        expect(appState.portalTheme).toBeNull();
+        expect(save.disabled).toBe(true);
+        expect(sandbox.showAlert).not.toHaveBeenCalled();
+    });
+});

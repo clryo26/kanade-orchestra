@@ -744,6 +744,7 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
     // Leaving the PDF viewer by any route releases the document, its worker
     // and the canvases (the back buttons did it, the menu did not).
     if (tabName !== 'member-sheet-viewer' && typeof clearSheetViewer === 'function' && appState.sheetPdfUrl) clearSheetViewer();
+    if (tabName === 'theme-settings') renderPortalThemeSettings(true);
     if (tabName === 'notification-settings') {
         try {
             await ensureNotificationsLoaded();

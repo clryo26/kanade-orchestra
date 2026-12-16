@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict
 
 from .auth_helpers import (
     find_member_by_login_name,
@@ -11,11 +12,13 @@ from .auth_helpers import (
     member_display_name,
     member_part,
 )
+from .core.auth_dependencies import get_device_auth
 from .models.schemas import MemberPasswordSetupRequest, PortalLoginRequest
 from .services.auth_session_fallback import fallback_auth_device, forget_auth_device, remember_auth_device
 from .services.auth_session_fallback import list_fallback_auth_devices
 from .services.auth_service import normalized_permission
 from .services.security_service import hash_password, is_hashed_password, is_password_placeholder, verify_password
+from .services.user_theme_service import save_device_theme, theme_for_device
 from .utils.datetime_utils import format_instant, instant_sort_key, jst_now
 
 router = APIRouter(prefix="/api/auth")
@@ -189,6 +192,8 @@ async def portal_login(login: PortalLoginRequest, request: Request) -> dict[str,
         "is_sheet_manager": payload["is_sheet_manager"],
         "hidden_user": payload["hidden_user"],
         "auth_device_fallback": used_fallback_session,
+        "authenticated_at": payload.get("authenticated_at"),
+        "theme": None if used_fallback_session else theme_for_device(payload, db_mode=persistence_api().db_data_enabled()),
     }
 
 
@@ -213,8 +218,37 @@ async def set_member_password(payload: MemberPasswordSetupRequest) -> dict[str, 
     return {"password_registered": True, "member_id": member.get("id")}
 
 
+class ThemeUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    theme: Literal["normal", "eva"]
+
+
+@router.put("/theme")
+def update_theme(
+    payload: ThemeUpdate,
+    x_device_id: str = Header(default="", alias="X-Device-Id"),
+    generation: str = Header(default="", alias="X-Auth-Generation"),
+) -> dict[str, str]:
+    try:
+        device = get_device_auth(x_device_id)
+        db_mode = persistence_api().db_data_enabled()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="画面テーマを保存できませんでした。再試行してください。") from None
+    return {"theme": save_device_theme(device, generation, payload.theme, db_mode=db_mode)}
+
+
 @router.get("/devices/{device_id}")
-async def get_auth_device(device_id: str) -> dict[str, Any]:
+async def get_auth_device(
+    device_id: str, x_device_id: str = Header(default="", alias="X-Device-Id"),
+) -> dict[str, Any]:
+    def authenticated(device: dict[str, Any], *, fallback: bool = False) -> dict[str, Any]:
+        if device_id == x_device_id:
+            device = {**device, "theme": theme_for_device(device, db_mode=db_mode, fallback=fallback)}
+        return {"authenticated": True, "device": device}
+
+    db_mode = False
     try:
         api = persistence_api()
         db_mode = api.db_data_enabled()
@@ -225,14 +259,14 @@ async def get_auth_device(device_id: str) -> dict[str, Any]:
     except Exception:
         fallback = fallback_auth_device(device_id)
         if fallback:
-            return {"authenticated": True, "device": fallback}
+            return authenticated(fallback, fallback=True)
         raise
     if not db_mode:
         item = next((device for device in devices if device.get("device_id") == device_id), None)
     if not item:
         fallback = fallback_auth_device(device_id)
         if fallback:
-            return {"authenticated": True, "device": fallback}
+            return authenticated(fallback, fallback=True)
         return {"authenticated": False}
 
     member_id = item.get("member_id")
@@ -264,22 +298,23 @@ async def get_auth_device(device_id: str) -> dict[str, Any]:
             touched = api.db_touch_auth_device(device_id, item.get("member_id"), item)
         except Exception:
             remember_auth_device({**item, "last_seen_at": format_instant(jst_now())})
-            return {"authenticated": True, "device": item}
+            return authenticated(item, fallback=True)
         if touched is None:
             # A newer login or a logout changed this device meanwhile. Never
             # write this older snapshot back; answer from the current row.
             current = api.db_load_auth_device(device_id)
             if not current:
                 return {"authenticated": False}
-            return {"authenticated": True, "device": current}
-        return {"authenticated": True, "device": {**touched, **{k: item[k] for k in ("member_name", "member_part", "permission", "system_access_until", "is_recording_manager", "is_sheet_manager") if k in item}}}
+            return authenticated(current)
+        return authenticated({**touched, **{k: item[k] for k in ("member_name", "member_part", "permission", "system_access_until", "is_recording_manager", "is_sheet_manager") if k in item}})
 
     item["last_seen_at"] = format_instant(jst_now())
     try:
         save_auth_device(item)
     except Exception:
         remember_auth_device(item)
-    return {"authenticated": True, "device": item}
+        return authenticated(item, fallback=True)
+    return authenticated(item)
 
 
 @router.get("/devices")

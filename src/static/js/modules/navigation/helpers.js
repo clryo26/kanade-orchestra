@@ -86,6 +86,7 @@ function accessLogPanelLabel(panelId) {
 function toPascalTab(value) {
     const map = {
         'notification-settings': 'notificationSettings',
+        'theme-settings': 'themeSettings',
         upload: 'upload',
         performance: 'performance',
         'concert-record-admin': 'concertRecordAdmin',
