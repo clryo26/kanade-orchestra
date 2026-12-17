@@ -522,3 +522,127 @@ test('members without the system administrator permission do not get the metrono
   expect(await page.evaluate(() => typeof window.PortalMetronomeLauncher)).toBe('undefined');
   await expect(page.locator('[data-tab="system-metronome"]')).toHaveCount(0);
 });
+
+
+tunerLayoutTest('EVA warning chips when metronome CSS was loaded in the normal theme', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 850 });
+  await installPortalApiMocks(page, { permission: 'システム管理者' });
+  await page.route('https://fonts.googleapis.com/**', (route) => route.abort());
+  await login(page);
+  await openMetronome(page);
+  await expect.poll(() => page.locator('link[href*="/metronome.css?"]').evaluate((link) => Boolean(link.sheet))).toBe(true);
+  await expect(page.locator('link[href*="/eva_theme.css?"]')).toHaveCount(0);
+  await page.evaluate(() => receivePortalTheme('eva'));
+  await expect(page.locator('html')).toHaveAttribute('data-portal-theme', 'eva');
+
+  const root = host(page).locator('[data-metronome-root]');
+  const chip = root.locator('[data-metronome-chip-state]');
+  await expect(chip).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+  // Exercise the CSS state contract on the mounted chip without an audio interruption or a second tab.
+  for (const state of ['interrupted', 'waiting', 'busy']) {
+    await root.evaluate((element, value) => { element.dataset.state = value; }, state);
+    await expect(chip).toHaveCSS('background-color', 'rgb(48, 32, 25)');
+    await expect(chip).toHaveCSS('border-top-color', 'rgb(240, 135, 36)');
+    await expect(chip).toHaveCSS('color', 'rgb(244, 232, 220)');
+  }
+});
+
+for (const width of [1440, 390]) {
+  tunerLayoutTest('EVA metronome transport, tabs and analysis at ' + width + 'px', async ({ page, context }) => {
+    tunerLayoutTest.setTimeout(90000);
+    await page.setViewportSize({ width, height: 850 });
+    await context.grantPermissions(['microphone']);
+    await instrument(page);
+    await installPortalApiMocks(page, { permission: 'システム管理者' });
+    await page.route('https://fonts.googleapis.com/**', (route) => route.abort());
+    await login(page);
+    await page.evaluate(() => receivePortalTheme('eva'));
+    await expect(page.locator('html')).toHaveAttribute('data-portal-theme', 'eva');
+    const menu = width === 390 ? '#portalDrawerMenu' : '#evaSidebar';
+    if (width === 390) await page.click('#portalDrawerToggle');
+    await page.locator(menu).getByRole('button', { name: 'システム管理', exact: true }).click();
+    await page.locator('#systemPanel .toolbar').getByRole('button', { name: '実験室', exact: true }).click();
+    await page.locator('#system-laboratoryTab').getByRole('button', { name: 'メトロノーム', exact: true }).click();
+    await expect.poll(() => page.locator('link[href*="/metronome.css?"]').evaluate((link) => {
+      const eva = document.querySelector('link[href*="/eva_theme.css?"]');
+      return Boolean(link.sheet && eva?.sheet && (eva.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING));
+    })).toBe(true);
+    const root = host(page).locator('[data-metronome-root]');
+    const state = root.locator('[data-metronome-chip-state]');
+    await expect(state).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+    const play = root.locator('[data-metronome-play]');
+    await play.click();
+    await expect(state).toHaveText(/再生中/);
+    await expect(state).toHaveCSS('color', 'rgb(94, 227, 155)');
+    await expect(root.locator('[data-metronome-position]')).toContainText('小節');
+    await expect(root.locator('.metronome-pendulum-bob')).toHaveCSS('background-color', 'rgb(240, 135, 36)');
+    await play.click();
+    await expect(state).toHaveText('停止中');
+    expect((await probe(page)).gum).toBe(0);
+
+    for (const name of ['基本', '拍子・リズム', '高度なリズム', '練習', '楽曲', '設定', '演奏解析']) {
+      await showTab(page, name);
+      const tab = root.getByRole('tab', { name, exact: true });
+      await expect(tab).toHaveCSS('color', 'rgb(240, 135, 36)');
+      await expect(tab).toHaveCSS('border-bottom-color', 'rgb(240, 135, 36)');
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))
+        .toBeLessThanOrEqual(1);
+    }
+    await showTab(page, '楽曲');
+    await root.locator('[data-metronome-score-meter]').fill('3/4');
+    await root.locator('[data-metronome-score-count]').fill('2');
+    await root.locator('[data-metronome-add-bars]').click();
+    const bars = root.locator('[data-metronome-bar-runs]');
+    await expect(root.locator('[data-metronome-score-status]')).toContainText('2 小節を追加しました');
+    await expect(bars.locator('.metronome-preset-title')).toHaveText('1～2小節：3/4');
+    await expect(bars.locator('.metronome-preset').first()).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+    await expect(root.locator('.metronome-score-live')).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+    // Keep the click running during microphone setup and analysis.
+    await root.locator('[data-metronome-score-enabled]').uncheck();
+    await expect(bars).toContainText('3/4');
+    await showTab(page, '練習');
+    await root.locator('[data-metronome-add-step]').click();
+    await expect(root.locator('[data-metronome-steps]')).toContainText('1. 演奏');
+    await showTab(page, '楽曲');
+    await expect(bars.locator('.metronome-preset-title')).toHaveText('1～2小節：3/4');
+    await showTab(page, '基本');
+    await play.click();
+    await expect(state).toHaveText(/再生中/);
+    await showTab(page, '演奏解析');
+    await root.locator('[data-metronome-mic]').click();
+    await expect(root.locator('[data-metronome-chip-input]')).toContainText('使用中');
+    await root.locator('[data-metronome-analysis-start]').click();
+    await root.locator('[data-metronome-analysis-stop]').click();
+    const result = root.locator('[data-metronome-analysis-result] .metronome-table').first();
+    await expect(result).toContainText('有効な拍');
+    await expect(result).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+    await root.getByRole('button', { name: 'マイクを止める', exact: true }).click();
+    await expect.poll(async () => (await probe(page)).tracks.every((track) => track === 'ended')).toBe(true);
+    await expect(state).toHaveText(/再生中/);
+    await showTab(page, '基本');
+    await play.click();
+    await expect(state).toHaveText('停止中');
+    await showTab(page, '演奏解析');
+    await root.getByRole('button', { name: 'チューナーを表示する', exact: true }).click();
+    const start = root.getByRole('button', { name: 'チューナーで測定を始める', exact: true });
+    await expect(start).toHaveCSS('color', 'rgb(240, 135, 36)');
+    expect((await probe(page)).gum).toBe(1);
+    const tuner = root.locator('[data-tuner-root]');
+    await start.click();
+    await page.waitForFunction(() => Boolean(window.PortalTunerLauncher));
+    // A cold launcher asks for another explicit tap after its script loads.
+    if (await root.getByText('チューナーを準備しています。もう一度押してください。', { exact: true }).isVisible()) {
+      await start.click();
+    }
+    await expect(tuner).toHaveCSS('background-color', 'rgb(26, 18, 21)');
+    await expect(tuner.locator('[data-tuner-canvas]')).toHaveCSS('background-color', 'rgb(6, 4, 5)');
+    await expect(tuner.locator('[data-tuner-chip-mic]')).toContainText('使用中');
+    await expect(tuner.locator('[data-tuner-note]')).toHaveText('A4', { timeout: 15000 });
+    await expect.poll(async () => Number.parseFloat(await tuner.locator('[data-tuner-frequency]').textContent()))
+      .toBeCloseTo(440, 0);
+    await expect.poll(async () => (await probe(page)).gum).toBe(2);
+    await root.getByRole('button', { name: 'チューナーを閉じる', exact: true }).click();
+    await expect(tuner).toHaveCount(0);
+    await expect.poll(async () => (await probe(page)).tracks).toEqual(['ended', 'ended']);
+  });
+}
