@@ -169,6 +169,33 @@ function recordAccessLog(panelId, tabName) {
     }
 }
 
+function mountEvaHome() {
+    if (!$('memberHomeTab') || $('evaDashboard')) return;
+    $('memberHomeTab').insertAdjacentHTML('beforebegin', '<nav id="evaSidebar" aria-label="団員メニュー" hidden></nav>');
+    $('memberHomeTab').querySelector('.portal-home').insertAdjacentHTML('afterbegin', `
+        <div id="evaDashboard" hidden>
+            <header class="eva-home-heading">
+                <h1>奏楽団本部</h1>
+                <p>次期作戦目標: <span id="evaPerformanceTitle"></span></p>
+            </header>
+            <div class="eva-operation-bar">
+                <h2>統合戦術盤</h2>
+                <time id="evaToday"></time>
+                <div id="evaShortcuts"></div>
+            </div>
+            <section id="evaCountdown" aria-label="本番まで"></section>
+            <section id="evaNextPractice" aria-label="次回全体訓練期日"><h2>次回全体訓練期日</h2><div id="evaPracticeDetails"></div><div id="evaAttendance"></div></section>
+            <section id="evaPaymentWarning" hidden></section>
+            <dl id="evaStatus">
+                <div><dt>作戦対象数</dt><dd id="evaPieceCount">未取得</dd></div>
+                <div><dt>作戦参加人数</dt><dd id="evaParticipantCount">未設定</dd></div>
+                <div id="evaPaymentStatus" hidden><dt>支払状況</dt><dd id="evaPaymentValue">判定待ち</dd></div>
+                <div><dt>通知情報</dt><dd id="evaNoticeCount">未取得</dd></div>
+            </dl>
+        </div>
+    `);
+}
+
 function setupPortalHome() {
     const memberPanel = $('memberPanel');
     if (!memberPanel || $('memberHomeTab')) return;
@@ -179,28 +206,8 @@ function setupPortalHome() {
     }
 
     memberPanel.insertAdjacentHTML('afterbegin', `
-        <nav id="evaSidebar" aria-label="団員メニュー" hidden></nav>
         <div id="memberHomeTab" class="tab-content">
             <section class="portal-home">
-                <div id="evaDashboard" hidden>
-                    <header class="eva-home-heading">
-                        <h1>奏楽団本部</h1>
-                        <p id="evaPerformanceTitle"></p>
-                    </header>
-                    <div class="eva-operation-bar">
-                        <h2>統合戦術盤</h2>
-                        <time id="evaToday"></time>
-                        <div id="evaShortcuts"></div>
-                    </div>
-                    <section id="evaCountdown" aria-label="本番まで"></section>
-                    <section id="evaPaymentWarning" hidden></section>
-                    <dl id="evaStatus">
-                        <div><dt>曲目</dt><dd id="evaPieceCount">未取得</dd></div>
-                        <div><dt>登録団員</dt><dd id="evaMemberCount">未取得</dd></div>
-                        <div id="evaPaymentStatus" hidden><dt>支払状況</dt><dd id="evaPaymentValue">判定待ち</dd></div>
-                        <div><dt>お知らせ</dt><dd id="evaNoticeCount">未取得</dd></div>
-                    </dl>
-                </div>
                 <div class="portal-home-section">
                     <div class="portal-home-heading">
                         <h2>お知らせ</h2>

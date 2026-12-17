@@ -184,7 +184,7 @@ function ensurePortalNoticesModuleLoaded() {
 
     portalNoticesModuleLoadPromise = new Promise(function (resolve, reject) {
         var script = document.createElement('script');
-        script.src = '/static/js/modules/notices.js?v=20261216-eva-home1';
+        script.src = '/static/js/modules/notices.js?v=20261218-eva-v7';
         script.async = true;
         script.addEventListener('load', function () {
             if (window.__KANADE_PORTAL_NOTICES_MODULE_LOADED__) {
@@ -235,10 +235,13 @@ function evaThemeActive() {
 }
 
 function evaPerformanceAt(now) {
-    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(now);
+    const today = evaJstDate(now);
+    const performances = appState.performances || [];
+    const memo = portalHomeMemoState();
+    if (memo.evaResult?.today === today && memo.evaPerformances === performances) return memo.evaResult;
     let performance = null;
     let hasUndatedPerformance = false;
-    for (const item of appState.performances || []) {
+    for (const item of performances) {
         const date = String(item.date || '');
         const midnight = new Date(date + 'T00:00:00Z');
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(+midnight)
@@ -248,12 +251,40 @@ function evaPerformanceAt(now) {
             performance = item;
         }
     }
-    return { today, performance, hasUndatedPerformance };
+    memo.evaPerformances = performances;
+    memo.evaResult = { today, performance, hasUndatedPerformance };
+    return memo.evaResult;
 }
 
-function evaSevenSegment(days, hours, minutes) {
-    const digits = [days, hours, minutes].map((value) => String(value).padStart(2, '0')).join(':');
-    const litSegments = ['abcdef', 'bc', 'abdeg', 'abcdg', 'bcfg', 'acdfg', 'acdefg', 'abc', 'abcdefg', 'abcdfg'];
+const evaDateFormatter = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' });
+
+function evaJstDate(now) {
+    return evaDateFormatter.format(now);
+}
+
+function evaNormalizedTime(value) {
+    const match = String(value || '').trim().match(/^(\d{1,2}:\d{2})(:[0-5]\d)?$/);
+    const time = normalizeClockText(match?.[1]);
+    return time ? time + (match[2] || '') : '';
+}
+
+function evaClockTime(value) {
+    return evaNormalizedTime(value).slice(0, 5) || '未定';
+}
+
+function evaPerformanceTiles(performance, home = false) {
+    const values = [
+        [home ? '日付' : 'DATE', formatDateWithWeekday(performance.date)],
+        [home ? '開場' : 'OPEN', evaClockTime(performance.open_time)],
+        [home ? '開演' : 'START', evaClockTime(performance.start_time)],
+        [home ? '会場' : 'LOCATION', performance.venue || '未定'],
+    ];
+    return '<dl class="eva-performance-details">' + values.map(([label, value]) =>
+        '<div><dt>' + label + '</dt><dd>' + escapeHtml(value) + '</dd></div>').join('')
+        + '</dl><p class="eva-conductor">作戦総指揮: ' + escapeHtml(performance.conductor || '未定') + '</p>';
+}
+
+function evaClockGlyphs(digits) {
     const shapes = [
         'M7 2H33L28 7H12Z', 'M35 4L39 8V26L33 29L31 24V10Z',
         'M33 32L39 35V53L35 57L31 51V37Z', 'M12 54H28L34 60H6Z',
@@ -263,53 +294,136 @@ function evaSevenSegment(days, hours, minutes) {
     let offset = 0;
     const glyphs = [...digits].map((digit) => {
         const x = offset;
-        offset += digit === ':' ? 17 : 45;
-        const glyph = digit === ':'
-            ? '<circle cx="5" cy="20" r="3"/><circle cx="5" cy="42" r="3"/>'
-            : shapes.map((shape, index) => {
-                const lit = litSegments[Number(digit)].includes('abcdefg'[index]);
-                return '<path class="' + (lit ? 'eva-segment-lit' : 'eva-segment-off') + '" d="' + shape + '"/>';
-            }).join('');
+        offset += digit === ':' || digit === '.' ? 17 : 45;
+        const glyph = digit === ':' ? '<circle cx="5" cy="20" r="3"/><circle cx="5" cy="42" r="3"/>'
+            : digit === '.' ? '<circle cx="5" cy="56" r="3"/>'
+            : shapes.map((shape) => '<path d="' + shape + '"/>').join('');
         return '<g transform="translate(' + x + ' 0)">' + glyph + '</g>';
     });
-    return '<svg class="eva-segments" role="img" aria-label="' + days + '日 ' + hours + '時間 ' + minutes
-        + '分" viewBox="0 0 ' + offset + ' 62">' + glyphs.join('') + '</svg>';
+    return '<svg class="eva-segments" role="img" viewBox="0 0 ' + offset + ' 62">' + glyphs.join('') + '</svg>';
+}
+
+function updateEvaClock(container, remaining) {
+    const units = [Math.floor(remaining / 8640000), Math.floor(remaining / 360000) % 24,
+        Math.floor(remaining / 6000) % 60, Math.floor(remaining / 100) % 60, remaining % 100];
+    const formatted = units.map(value => String(value).padStart(2, '0'));
+    const digits = formatted.slice(0, 4).join(':') + '.' + formatted[4];
+    let svg = container.querySelector('.eva-segments');
+    if (!svg || svg.dataset.digits?.length !== digits.length) {
+        container.innerHTML = '<p class="eva-clock-units">日 / 時 / 分 / 秒</p>' + evaClockGlyphs(digits);
+        svg = container.querySelector('.eva-segments');
+    }
+    if (svg.dataset.digits === digits) return;
+    const lit = ['abcdef', 'bc', 'abdeg', 'abcdg', 'bcfg', 'acdfg', 'acdefg', 'abc', 'abcdefg', 'abcdfg'];
+    [...svg.children].forEach((glyph, i) => {
+        if (digits[i] === svg.dataset.digits?.[i]) return;
+        [...glyph.children].forEach((segment, index) => {
+            if (lit[digits[i]]) segment.setAttribute('class',
+                lit[digits[i]].includes('abcdefg'[index]) ? 'eva-segment-lit' : 'eva-segment-off');
+        });
+    });
+    svg.dataset.digits = digits;
+    const label = units[0] + '日 ' + units[1] + '時間 ' + units[2] + '分 ' + units[3] + '秒';
+    if (svg.getAttribute('aria-label') !== label) svg.setAttribute('aria-label', label);
+}
+
+function evaParticipantCount(performance) {
+    if (!performance?.id) return '未設定';
+    if (!evaCollectionReceived('castings')) return evaHomeCollectionLabel('castings');
+    const participants = new Set();
+    for (const row of appState.castings || []) {
+        if (String(row.performance_id) !== String(performance.id)) continue;
+        for (const member of row.members || []) {
+            const id = String(member.member_id ?? '').trim();
+            if (id && ['string', 'number'].includes(typeof member.member_id)) participants.add('id:' + id);
+        }
+        for (const extra of row.extras || []) {
+            const name = String(extra.name || '').trim();
+            if (name) participants.add(JSON.stringify([name, String(extra.part || '').trim()]));
+        }
+    }
+    return participants.size ? participants.size + '名' : '未設定';
+}
+
+function evaAttendanceLabel(response) {
+    const labels = { present: '出席', late: '遅刻', leave_early: '早退' };
+    const time = ['late', 'leave_early'].includes(response.status) ? evaClockTime(response.planned_time) : '未定';
+    return (labels[response.status] || '欠席') + (time === '未定' ? '' : ' ' + time);
+}
+
+function renderEvaHomeData(now = new Date(), target = evaPerformanceAt(now)) {
+    if (!evaHomeVisible() || !$('evaStatus')) return;
+    const { today, performance } = target;
+    $('evaPerformanceTitle').textContent = performance?.title || '未定';
+    $('evaToday').dateTime = today;
+    $('evaToday').textContent = '本日 ' + formatDateWithWeekday(today);
+    $('evaPieceCount').textContent = performance ? normalizePerformancePieces(performance.pieces || []).length + '曲'
+        : (evaCollectionReceived('performances') ? '対象なし' : '未取得');
+    $('evaParticipantCount').textContent = evaParticipantCount(performance);
+    const startTime = schedule => {
+        const time = evaNormalizedTime(schedule.start_time) || evaNormalizedTime(splitTimeRange(schedule.time).start);
+        return time ? time.padEnd(8, ':00') : '24:00:00';
+    };
+    const schedulesReceived = evaCollectionReceived('schedules');
+    const schedule = schedulesReceived ? (appState.schedules || [])
+        .filter(item => isValidPerformanceDate(item.date) && item.date >= today)
+        .sort((a, b) => a.date.localeCompare(b.date) || startTime(a).localeCompare(startTime(b)))[0] : null;
+    const details = $('evaPracticeDetails');
+    if (schedule) {
+        const values = [
+            ['練習予定日', formatDateWithWeekday(schedule.date)],
+            ['時刻', scheduleTimeLabel(schedule) || '未定'],
+            ['練習場所', schedule.venue || '未定'],
+        ];
+        details.innerHTML = values.map(([label, value]) => '<div><span>' + label + '</span><strong>'
+            + escapeHtml(value) + '</strong></div>').join('');
+    } else {
+        details.textContent = schedulesReceived ? '予定なし' : evaHomeCollectionLabel('schedules');
+    }
+    const attendance = $('evaAttendance');
+    attendance.hidden = !schedule;
+    if (schedule) {
+        const received = evaCollectionReceived('absences');
+        const responses = received ? (appState.absences || []).filter(item =>
+            String(item.schedule_id) === String(schedule.id)) : [];
+        const memberId = String(appState.currentUserMemberId || '');
+        const name = currentUserMemberName();
+        // Match absenceBelongsToCurrentUser even before absences.js is loaded.
+        const response = responses.find(item => memberId
+            ? String(item.member_id || '') === memberId
+            : !item.member_id && name && item.name === name);
+        attendance.textContent = '作戦参加予定: ' + (response
+            ? evaAttendanceLabel(response)
+            : received ? '未登録' : evaHomeCollectionLabel('absences'));
+    }
 }
 
 function renderEvaCountdown(now = new Date()) {
-    const container = $('evaCountdown');
+    const home = $('memberHomeTab')?.hidden === false;
+    const container = $(home ? 'evaCountdown' : 'evaPerformanceCountdown');
     if (!container) return;
-    const { today, performance, hasUndatedPerformance } = evaPerformanceAt(now);
-    $('evaPerformanceTitle').textContent = performance?.title || '';
-    $('evaToday').dateTime = today;
-    $('evaToday').textContent = '本日 ' + formatDateWithWeekday(today);
-    $('evaPieceCount').textContent = performance
-        ? normalizePerformancePieces(performance.pieces || []).length + '曲'
-        : (evaCollectionReceived('performances') ? '対象なし' : '未取得');
-
-    if (!performance) {
-        container.textContent = !evaCollectionReceived('performances') ? '演奏会情報を取得中'
-            : hasUndatedPerformance ? '本番日未定' : '次回演奏会情報なし';
-        return;
+    const target = evaPerformanceAt(now);
+    const { today, performance, hasUndatedPerformance } = target;
+    if (container.evaTarget !== performance || container.evaDate !== today || !container.firstChild) {
+        container.evaTarget = performance;
+        container.evaDate = today;
+        container.innerHTML = '<div><h2>本番まで</h2>'
+            + (performance?.date === today ? '<strong>本番当日</strong>' : '')
+            + '<div class="eva-clock-value"></div></div>' + (home && performance ? '<div>' + evaPerformanceTiles(performance, true) + '</div>' : '');
+        if (home) renderEvaHomeData(now, target);
     }
-    const validTime = /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/;
-    const time = performance.start_time || '';
-    const start = validTime.test(time) ? Date.parse(performance.date + 'T' + time + '+09:00') : NaN;
-    const minutes = Math.max(0, Math.ceil((start - now) / 60000));
-    const days = (Date.parse(performance.date) - Date.parse(today)) / 86400000;
-    const remaining = Number.isFinite(start)
-        ? '<p class="eva-clock-units">日 / 時 / 分</p>' + evaSevenSegment(
-            Math.floor(minutes / 1440), Math.floor(minutes / 60) % 24, minutes % 60)
-        : '<p>' + days + '日 / 開演時刻未定</p>';
-    const details = [
-        performance.venue && '会場 ' + performance.venue,
-        validTime.test(performance.open_time || '') && '開場 ' + performance.open_time,
-        Number.isFinite(start) && '開演 ' + time,
-    ].filter(Boolean);
-    container.innerHTML = '<div><h2>本番まで</h2>' + (days === 0 ? '<strong>本番当日</strong>' : '')
-        + remaining + '</div><div class="eva-performance-details"><strong>'
-        + escapeHtml(formatDateWithWeekday(performance.date)) + '</strong>'
-        + details.map((line) => '<div>' + escapeHtml(line) + '</div>').join('') + '</div>';
+    const clock = container.querySelector('.eva-clock-value');
+    const startTime = evaNormalizedTime(performance?.start_time);
+    const start = startTime ? Date.parse(performance.date + 'T' + startTime + '+09:00') : NaN;
+    if (Number.isFinite(start)) {
+        updateEvaClock(clock, Math.max(0, Math.floor((start - now) / 10)));
+    } else {
+        const label = performance
+            ? (Date.parse(performance.date) - Date.parse(today)) / 86400000 + '日 / 開演時刻未定'
+            : !evaCollectionReceived('performances') ? '演奏会情報を取得中'
+                : hasUndatedPerformance ? '本番日未定' : '次回演奏会情報なし';
+        if (clock.textContent !== label || clock.firstElementChild) clock.textContent = label;
+    }
     return start;
 }
 
@@ -332,7 +446,7 @@ function renderEvaHomeStatus(groups) {
     ].filter(Boolean);
     $('evaPaymentStatus').hidden = !payment;
     $('evaPaymentValue').textContent = alert ? (overdue ? types.join('・') + '未納' : '警告なし') : '判定待ち';
-    $('evaMemberCount').textContent = evaCollectionReceived('members') ? appState.members.length + '件' : '未取得';
+    renderEvaHomeData();
     warning.hidden = !overdue;
     warning.replaceChildren();
     if (overdue) {
@@ -340,11 +454,11 @@ function renderEvaHomeStatus(groups) {
         title.textContent = '警告　' + types.join('・') + 'の未納があります';
         warning.append(title, evaShortcut(payment.label, () => openPortalMenuTab(payment.tab)));
     }
-    const shortcuts = ['member-schedule', 'member-sheet']
+    const shortcuts = ['member-schedule', 'member-practice-instruction', 'member-recording']
         .map((key) => items.find((item) => item.key === key))
         .filter(Boolean)
         .map((item) => evaShortcut(item.label, () => openPortalMenuTab(item.tab), item.tab));
-    $('evaShortcuts').replaceChildren(...shortcuts, evaShortcut('更新', reloadPortalFromMenu));
+    $('evaShortcuts').replaceChildren(...shortcuts);
 }
 
 function evaShortcut(label, action, tab) {
@@ -364,16 +478,24 @@ let evaDesktop;
 function syncEvaHomeClock() {
     clearTimeout(evaHomeTimer);
     evaHomeTimer = undefined;
-    if (!evaThemeActive() || document.hidden || $('memberPanel')?.hidden !== false || $('memberHomeTab')?.hidden !== false) return;
+    if (!evaThemeActive() || document.hidden || $('memberPanel')?.hidden !== false
+        || ![$('memberHomeTab'), $('memberPerformanceTab')].some(tab => tab?.hidden === false)) return;
     const now = new Date();
+    const today = evaJstDate(now);
+    const performances = $('evaPerformanceCountdown');
+    if (performances?.evaRenderDate && performances.evaRenderDate !== today) {
+        renderMemberPerformances();
+        return;
+    }
     const start = renderEvaCountdown(now);
-    const delay = start > now ? (start - now) % 60000 || 60000 : 60000 - now % 60000;
-    // Align the display with the saved performance start, including seconds.
+    const midnight = Date.parse(today + 'T00:00:00+09:00') + 86400000;
+    const delay = start > now ? Math.min(10, midnight - now) : midnight - now;
     evaHomeTimer = setTimeout(syncEvaHomeClock, delay);
 }
 
 function syncEvaMemberVisibility() {
     if (!evaThemeActive()) return;
+    mountEvaHome();
     const panel = $('memberPanel');
     const home = $('memberHomeTab');
     const memberVisible = panel?.hidden === false;
@@ -385,10 +507,11 @@ function syncEvaMemberVisibility() {
     // Routes share the hidden attribute for tab, panel and history transitions.
     evaVisibilityObserver?.disconnect();
     evaVisibilityObserver ??= new MutationObserver(syncEvaMemberVisibility);
-    for (const element of [panel, home].filter(Boolean)) {
+    for (const element of [panel, home, $('memberPerformanceTab')].filter(Boolean)) {
         evaVisibilityObserver.observe(element, { attributes: true, attributeFilter: ['hidden'] });
     }
     syncEvaHomeClock();
+    if (typeof syncEvaHomeDataLoads === 'function') syncEvaHomeDataLoads();
 }
 
 function syncEvaDrawerWidth() {
@@ -396,7 +519,10 @@ function syncEvaDrawerWidth() {
     syncEvaMemberVisibility();
 }
 
-function syncEvaThemeAppearance(active) {
+function syncEvaThemeAppearance(active, authReset = false) {
+    clearTimeout(evaHomeTimer);
+    if (typeof syncEvaRecordingAppearance === 'function') syncEvaRecordingAppearance(active, authReset);
+    if (typeof renderMemberPerformances === 'function' && $('memberPerfInfo')) renderMemberPerformances();
     if ($('portalDrawer')?.hidden === false) closePortalDrawer();
     if (active) {
         evaDesktop ??= window.matchMedia('(min-width: 761px)');
@@ -408,13 +534,10 @@ function syncEvaThemeAppearance(active) {
         document.removeEventListener('visibilitychange', syncEvaHomeClock);
         evaVisibilityObserver?.disconnect();
         syncEvaHomeClock();
-        for (const id of ['evaBrand', 'evaSidebar', 'evaDashboard']) {
-            if ($(id)) $(id).hidden = true;
-        }
-        $('evaSidebar')?.replaceChildren();
-        $('evaShortcuts')?.replaceChildren();
-        $('evaPaymentWarning')?.replaceChildren();
-        $('evaCountdown')?.replaceChildren();
+        if ($('evaBrand')) $('evaBrand').hidden = true;
+        $('evaSidebar')?.remove();
+        $('evaDashboard')?.remove();
+        if (typeof resetEvaHomeDataView === 'function') resetEvaHomeDataView();
     }
     renderMenuGroups($('portalHomeMenu'));
     renderPortalDrawerMenu();
@@ -468,7 +591,10 @@ function renderPortalHome() {
         </section>`;
 
     renderMenuGroups(menuContainer);
-    if (evaThemeActive()) syncEvaHomeClock();
+    if (evaThemeActive()) {
+        syncEvaHomeClock();
+        if (typeof syncEvaHomeDataLoads === 'function') syncEvaHomeDataLoads();
+    }
 }
 
 function sortedFlyerDistributionFacilities() {

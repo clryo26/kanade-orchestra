@@ -15,7 +15,7 @@ function ensureRecordingsFeatureLoaded() {
 
     recordingsFeatureLoadPromise = new Promise((resolve, reject) => {
         const script = document.createElement('script');
-        script.src = '/static/js/recordings_feature.js?v=20261019-dl1';
+        script.src = '/static/js/recordings_feature.js?v=20261218-eva-v7';
         script.async = true;
         script.addEventListener('load', () => resolve(), { once: true });
         script.addEventListener('error', () => {

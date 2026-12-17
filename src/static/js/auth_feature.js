@@ -17,12 +17,12 @@ function portalThemeState() {
 function resetPortalTheme() {
     appState.portalTheme?.controller.abort();
     appState.portalTheme = null;
-    setPortalThemeAppearance('normal');
+    setPortalThemeAppearance('normal', [], true);
     window.portalStartup?.clearThemeRetry?.();
     renderPortalThemeSettings();
 }
 
-function setPortalThemeAppearance(theme, fonts = []) {
+function setPortalThemeAppearance(theme, fonts = [], authReset = false) {
     const root = typeof document === 'undefined' ? null : document.documentElement;
     if (!root?.setAttribute || !root?.removeAttribute) return;
     const wasEva = root.dataset?.portalTheme === 'eva';
@@ -34,7 +34,9 @@ function setPortalThemeAppearance(theme, fonts = []) {
         root.removeAttribute('data-eva-fonts');
     }
     if ((wasEva || theme === 'eva') && typeof syncEvaThemeAppearance === 'function') {
-        syncEvaThemeAppearance(theme === 'eva');
+        syncEvaThemeAppearance(theme === 'eva', authReset);
+    } else if (authReset && typeof syncEvaRecordingAppearance === 'function') {
+        syncEvaRecordingAppearance(false, true);
     }
 }
 
@@ -105,7 +107,7 @@ function prepareEvaTheme(state) {
     state.assetAttempt = attempt;
     state.assets = (async () => {
         const fonts = prepareEvaFonts(attempt.signal);
-        if (!await loadThemeStylesheet('/static/css/eva_theme.css?v=20261216-eva-screens3', 5000, attempt.signal)) {
+        if (!await loadThemeStylesheet('/static/css/eva_theme.css?v=20261218-eva-v7', 5000, attempt.signal)) {
             cancel();
             if (state.assetAttempt === attempt) state.assets = null;
             return null;
@@ -117,6 +119,11 @@ function prepareEvaTheme(state) {
 
 function applyPortalTheme(state, theme, fonts) {
     state.applied = theme;
+    if (theme === 'eva' && state.published && appState.evaHomeReadyAuth
+        && typeof portalExtraAuthContext === 'function') {
+        // A refreshed auth generation can publish a theme without re-entering the portal.
+        appState.evaHomeReadyAuth = portalExtraAuthContext();
+    }
     setPortalThemeAppearance(theme, fonts);
     if (theme === 'normal') {
         state.assetAttempt?.abort();

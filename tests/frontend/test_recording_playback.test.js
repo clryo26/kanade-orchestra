@@ -70,3 +70,127 @@ describe('recording playback position', () => {
         expect(audio.src).toMatch(/^\/second.mp3\?/);
     });
 });
+
+describe('EVA recording controls', () => {
+    function evaSetup() {
+        const { context, state, audio, listeners, item } = setup();
+        const controls = new Map();
+        for (const selector of ['.eva-play', 'input', '.eva-recording-time', '.eva-native-controls']) {
+            const control = new EventTarget();
+            control.setAttribute = (key, value) => { control[key] = value; };
+            controls.set(selector, control);
+        }
+        const classes = new Set();
+        const bar = { querySelector: selector => controls.get(selector), remove: vi.fn() };
+        context.AbortController = AbortController;
+        context.evaThemeActive = () => true;
+        context.document.createElement = tag => tag === 'audio' ? audio : bar;
+        const events = new EventTarget();
+        const addListener = audio.addEventListener;
+        audio.addEventListener = (name, callback, options) => {
+            if (options) events.addEventListener(name, callback, options);
+            else addListener(name, callback);
+        };
+        audio.classList = { add: name => classes.add(name), remove: name => classes.delete(name), has: name => classes.has(name) };
+        audio.duration = NaN;
+        audio.seekable = { length: 0, start: () => 5, end: () => 50 };
+        audio.removeAttribute = vi.fn();
+        const track = item('/fixture.wav');
+        track.closest = () => true;
+        track.querySelector('.recording-player-area').insertBefore = vi.fn();
+        return { context, state, audio, listeners, track, controls, bar, events, item };
+    }
+
+    test('metadata enables seeking, playback controls stay in sync, and normal preserves playback', async () => {
+        const { context, state, audio, track, controls, bar, events } = evaSetup();
+        await context.startRecordingPlayback(track);
+        const slider = controls.get('input');
+        const time = controls.get('.eva-recording-time');
+        const play = controls.get('.eva-play');
+        expect(slider.disabled).toBe(true);
+        expect(time.textContent).toBe('0:00 / --:--');
+        expect(play.textContent).toBe('一時停止');
+        audio.duration = 60;
+        audio.seekable.length = 1;
+        events.dispatchEvent(new Event('loadedmetadata'));
+        expect(slider.disabled).toBe(false);
+        slider.value = 30;
+        slider.dispatchEvent(new Event('input'));
+        expect(audio.currentTime).toBe(30);
+        expect(time.textContent).toBe('0:30 / 1:00');
+        expect(slider['aria-valuetext']).toBe('0:30');
+        slider.value = 55;
+        slider.dispatchEvent(new Event('input'));
+        expect(audio.currentTime).toBe(30);
+        expect(slider.value).toBe(30);
+        play.dispatchEvent(new Event('click'));
+        events.dispatchEvent(new Event('pause'));
+        expect(audio.paused).toBe(true);
+        expect(play.textContent).toBe('再生');
+        play.dispatchEvent(new Event('click'));
+        events.dispatchEvent(new Event('play'));
+        expect(play.textContent).toBe('一時停止');
+        expect(audio.currentTime).toBe(30);
+        expect(audio.load).toHaveBeenCalledOnce();
+        await Promise.resolve();
+        context.syncEvaRecordingAppearance(false);
+        expect(bar.remove).toHaveBeenCalledOnce();
+        expect(audio.classList.has('eva-native-audio-hidden')).toBe(false);
+        expect(state.currentAudio).toBe(audio);
+        expect(audio.currentTime).toBe(30);
+        expect(audio.paused).toBe(false);
+        audio.currentTime = 32;
+        events.dispatchEvent(new Event('timeupdate'));
+        expect(time.textContent).toBe('0:30 / 1:00');
+        slider.value = 40;
+        slider.dispatchEvent(new Event('input'));
+        expect(audio.currentTime).toBe(32);
+    });
+
+    test('continuous playback replaces the active bar and an audio error clears it', async () => {
+        const { context, state, audio, listeners, track, bar, item } = evaSetup();
+        const next = item('/next.wav');
+        next.closest = () => true;
+        next.querySelector('.recording-player-area').insertBefore = vi.fn();
+        context.document.querySelectorAll = () => [track, next];
+        state.continuousPlayback = true;
+        await context.startRecordingPlayback(track);
+        await listeners.ended();
+        expect(state.currentRecordingItem).toBe(next);
+        expect(audio.src).toMatch(/^\/next\.wav\?/);
+        expect(bar.remove).toHaveBeenCalledTimes(1);
+        listeners.error();
+        expect(state.currentAudio).toBeNull();
+        expect(bar.remove).toHaveBeenCalledTimes(2);
+        expect(context.showAlert).toHaveBeenCalledOnce();
+    });
+
+    test('auth reset invalidates pending playback and old audio events', async () => {
+        const { context, state, audio, listeners, track, bar } = evaSetup();
+        let resolvePlay;
+        audio.play.mockImplementationOnce(() => new Promise(resolve => { resolvePlay = resolve; }));
+        const playing = context.startRecordingPlayback(track);
+        context.syncEvaRecordingAppearance(false, true);
+        expect(audio.paused).toBe(true);
+        expect(audio.removeAttribute).toHaveBeenCalledWith('src');
+        expect(bar.remove).toHaveBeenCalledOnce();
+        resolvePlay();
+        await expect(playing).resolves.toBe(false);
+        listeners.error();
+        await listeners.ended();
+        expect(context.showAlert).not.toHaveBeenCalled();
+        expect(state.currentAudio).toBeNull();
+    });
+
+    test('auth reset after returning to normal still ends the former EVA session', async () => {
+        const { context, state, audio, track, bar } = evaSetup();
+        await context.startRecordingPlayback(track);
+        context.syncEvaRecordingAppearance(false);
+        expect(audio.paused).toBe(false);
+        context.syncEvaRecordingAppearance(false, true);
+        expect(audio.paused).toBe(true);
+        expect(audio.removeAttribute).toHaveBeenCalledWith('src');
+        expect(bar.remove).toHaveBeenCalledOnce();
+        expect(state.currentAudio).toBeNull();
+    });
+});

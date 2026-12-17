@@ -212,7 +212,7 @@ var memberFeatureScripts = {
     recording: [
         '/static/js/modules/scores/sheet_api.js?v=20261018-1',
         '/static/js/modules/scores/save_dialog.js?v=20261019-dl2',
-        '/static/js/modules/recordings.js?v=20261019-dl1',
+        '/static/js/modules/recordings.js?v=20261218-eva-v7',
     ],
     // The sheet library loads its own viewer (no other screen has to be
     // opened first). scores.js stays last and defines nothing.

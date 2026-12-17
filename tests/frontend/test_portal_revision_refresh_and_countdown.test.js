@@ -100,20 +100,21 @@ describe('changed asset versions', () => {
     const indexHtml = readSource('src/index.html');
 
     test.each([
-        '/static/js/modules/bootstrap_loader.js?v=20261216-eva-home1',
-        '/static/js/modules/navigation/helpers.js?v=20261216-eva-home1',
-        '/static/js/auth_feature.js?v=20261216-eva-screens3',
-        '/static/js/modules/navigation/menu.js?v=20261216-eva-home1',
-        '/static/js/modules/navigation/events.js?v=20261216-1',
+        '/static/js/modules/bootstrap_loader.js?v=20261218-eva-v7',
+        '/static/js/modules/navigation/helpers.js?v=20261218-eva-v7',
+        '/static/js/auth_feature.js?v=20261218-eva-v7',
+        '/static/js/modules/navigation/menu.js?v=20261218-eva-v7',
+        '/static/js/modules/navigation/events.js?v=20261218-eva-v7',
+        '/static/js/modules/navigation/routes.js?v=20261218-eva-v7',
         '/static/js/modules/admin_system/diagnostics.js?v=20261019-jst1',
-        '/static/js/modules/portal_views.js?v=20261216-eva-home1',
-        '/static/js/modules/members/render.js?v=20261020-member2',
+        '/static/js/modules/portal_views.js?v=20261218-eva-v7',
+        '/static/js/modules/members/render.js?v=20261218-eva-v7',
     ])('includes %s', (assetUrl) => {
         expect(indexHtml).toContain(assetUrl);
     });
 
     test('requests the matching EVA stylesheet revision', () => {
         const authFeature = readSource('src/static/js/auth_feature.js');
-        expect(authFeature).toContain("loadThemeStylesheet('/static/css/eva_theme.css?v=20261216-eva-screens3'");
+        expect(authFeature).toContain("loadThemeStylesheet('/static/css/eva_theme.css?v=20261218-eva-v7'");
     });
 });

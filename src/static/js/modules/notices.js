@@ -346,7 +346,7 @@ function renderPortalNoticeHome(container, options = { _requestOrigin: 'automati
     ensurePortalNoticeHeaderActions();
     const eva = typeof evaThemeActive === 'function' && evaThemeActive();
     const heading = container.closest('.portal-home-section')?.querySelector('h2');
-    if (heading) heading.textContent = eva ? '通達' : 'お知らせ';
+    if (heading) heading.textContent = eva ? '通知情報' : 'お知らせ';
     if (!portalNoticesLoaded) {
         container.innerHTML = '<p class="text-muted mb-0">お知らせを読み込み中...</p>';
         if (!load && portalNoticesLoadFailed) {
