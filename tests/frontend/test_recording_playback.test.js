@@ -196,6 +196,23 @@ describe('EVA recording controls', () => {
         expect(context.showAlert).toHaveBeenCalledOnce();
     });
 
+    test('a rejected play clears the EVA controls and restores the row button', async () => {
+        const { context, state, audio, track, controls, bar } = evaSetup();
+        audio.play.mockRejectedValueOnce(new Error('fixture playback failure'));
+
+        await expect(context.startRecordingPlayback(track)).resolves.toBe(false);
+
+        expect(audio.paused).toBe(true);
+        expect(bar.remove).toHaveBeenCalledOnce();
+        expect(track.querySelector('.play-recording-btn').textContent).toBe('再生');
+        expect(state.currentAudio).toBeNull();
+        expect(state.currentRecordingItem).toBeNull();
+        expect(context.showAlert.mock.calls).toEqual([['再生できませんでした: fixture playback failure', 'danger']]);
+
+        controls.get('.eva-play').dispatchEvent(new Event('click'));
+        expect(audio.play).toHaveBeenCalledOnce();
+    });
+
     test('auth reset invalidates pending playback and old audio events', async () => {
         const { context, state, audio, track, bar } = evaSetup();
         let resolvePlay;

@@ -632,6 +632,29 @@ test('EVA shows the earliest JST practice and updates attendance independently o
   expect(casts).toBe(2);
 });
 
+test('EVA keeps the practice and participant count visible when attendance fails', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date(fixedToday));
+  const schedule = { ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-16', venue: '出欠取得失敗時の練習会場' };
+  const extras = { ...upcomingPaymentData.extras };
+  delete extras.absences;
+  const state = await prepare(page, {
+    theme: 'eva', notices: [],
+    businessData: { ...upcomingPaymentData, extras, schedules: [schedule] },
+    castings: route => route.fulfill({ json: [{ performance_id: 99, members: [{ member_id: 1 }] }] }),
+  });
+  await page.route('**/api/schedules', route => route.fulfill({ json: [schedule] }));
+  await page.route('**/api/extra/absences', route => route.fulfill({ status: 403, json: { detail: 'fixture' } }));
+  await login(page);
+  await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 取得できません');
+  await expect(page.locator('#evaPracticeDetails')).toContainText(schedule.venue);
+  await expect(page.locator('#evaParticipantCount')).toHaveText('1名');
+  await expect(page.locator('#evaCountdown .eva-segments')).toBeVisible();
+  expect(state.apiRequests.filter(request => request === 'GET /api/extra/absences')).toHaveLength(1);
+  await openCoverageMenu(page, '次回演奏会', 1440);
+  await expect(page.locator('#memberPerformanceTab')).toBeVisible();
+});
+
 test('EVA home retries a pending schedule after bootstrap-lite advances the generation', async ({ page }) => {
   await page.clock.setFixedTime(new Date(fixedToday));
   const oldSchedules = gate();
@@ -1653,7 +1676,19 @@ async function compareThemeRoundTrip(page, surface, testInfo, name, expectCaptur
         .filter((animation) => animation instanceof CSSTransition);
       await Promise.allSettled(transitions.map((animation) => animation.finished));
     });
-    return surface.screenshot({ animations: 'disabled', caret: 'hide' });
+    const screenshot = () => surface.screenshot({ animations: 'disabled', caret: 'hide' });
+    let frame = await screenshot();
+    if (expectCaptureState) {
+      // The native player and surrounding controls can repaint after a layout
+      // change. Wait for identical consecutive captures in this theme.
+      await expect.poll(async () => {
+        const nextFrame = await screenshot();
+        const stable = frame.equals(nextFrame);
+        frame = nextFrame;
+        return stable;
+      }).toBe(true);
+    }
+    return frame;
   };
   const before = await capture();
   await applyCoverageTheme(page, 'eva');
@@ -1919,12 +1954,17 @@ for (const width of [1440, 390]) {
     const source = await audio.getAttribute('src');
     expect(new URL(source, 'https://portal.test').pathname)
       .toBe(new URL(BOOTSTRAP_DATA.recordings.files[0].play_url, 'https://portal.test').pathname);
+    await nativeControls.click();
+    await expect(nativeControls).toHaveAttribute('aria-expanded', 'false');
+    await expect(audio).toBeHidden();
     const positionBeforeNormal = await audio.evaluate((element) => element.currentTime);
     const playingAudio = await audio.elementHandle();
     await applyCoverageTheme(page, 'normal');
     await expect(pieceGroup).toHaveJSProperty('open', true);
     await expect(play).toHaveText('一時停止');
     await expect(playback).toHaveCount(0);
+    await expect(audio).toBeVisible();
+    await expect(audio).toHaveJSProperty('controls', true);
     await expect(audio).toHaveAttribute('src', source);
     await expect(audio).toHaveJSProperty('paused', false);
     expect(await playingAudio.evaluate(element => element === document.querySelector('#songTreeMember audio'))).toBe(true);
@@ -1934,13 +1974,14 @@ for (const width of [1440, 390]) {
     await play.click();
     await expect(play).toHaveText('再生');
     await expect(audio).toHaveJSProperty('paused', true);
-    // The pause position depends on how long the continuity assertions take.
-    // Start the comparison from a settled, nonzero native timeline position.
-    await audio.evaluate((element) => new Promise((resolve) => {
-      if (!element.seeking && element.currentTime === 10) return resolve();
+    // Capture the paused native timeline at its midpoint so Chromium's thumb
+    // alignment after a layout change does not shift the progress edge.
+    const capturePosition = 15;
+    await audio.evaluate((element, position) => new Promise((resolve) => {
+      if (!element.seeking && element.currentTime === position) return resolve();
       element.addEventListener('seeked', () => resolve(), { once: true });
-      element.currentTime = 10;
-    }));
+      element.currentTime = position;
+    }), capturePosition);
     await compareThemeRoundTrip(page, recordings, testInfo, 'member-recordings', async () => {
       await expect(pieceGroup).toHaveJSProperty('open', true);
       await expect(play).toHaveText('再生');
@@ -1949,7 +1990,8 @@ for (const width of [1440, 390]) {
       await expect(audio).toHaveJSProperty('controls', true);
       await expect(audio).toHaveJSProperty('paused', true);
       await expect(audio).toHaveJSProperty('seeking', false);
-      await expect(audio).toHaveJSProperty('currentTime', 10);
+      await expect(audio).toHaveJSProperty('currentTime', capturePosition);
+      await expect(audio).toHaveJSProperty('duration', 30);
       await expect(audio).toHaveAttribute('src', source);
     });
     const dialog = page.locator('.sheet-save-dialog');
