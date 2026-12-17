@@ -632,6 +632,51 @@ test('EVA shows the earliest JST practice and updates attendance independently o
   expect(casts).toBe(2);
 });
 
+test('EVA home retries a pending schedule after bootstrap-lite advances the generation', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(fixedToday));
+  const oldSchedules = gate();
+  const newSchedules = gate();
+  const { schedules: [fixture], ...data } = BOOTSTRAP_DATA;
+  const schedule = { ...fixture, date: '2026-12-16', venue: '再取得後の練習会場' };
+  const retiredSchedule = { ...schedule, venue: '更新前の練習会場' };
+  const state = await prepare(page, {
+    theme: 'eva', notices: [], businessData: { ...data, extras: { ...data.extras, absences: [] } },
+  });
+  let schedulesRequests = 0;
+  await page.route('**/api/schedules', async (route) => {
+    const first = ++schedulesRequests === 1;
+    await (first ? oldSchedules : newSchedules).promise;
+    await route.fulfill({ json: [first ? retiredSchedule : schedule] });
+  });
+  const practice = page.locator('#evaPracticeDetails');
+  try {
+    await login(page);
+    await expect(page.locator('#portalStartupPanel')).toBeHidden();
+    await expect(practice).toHaveText('取得中');
+    await expect.poll(() => schedulesRequests).toBe(1);
+
+    // Apply the lite response without the manual refresh handler's home reset.
+    const generationBefore = await page.evaluate(() => currentDeferredPortalDataGeneration());
+    await page.evaluate(() => loadEssentialData({ forceRevalidate: true }));
+    expect(state.bootstraps).toHaveLength(2);
+    expect(await page.evaluate(() => currentDeferredPortalDataGeneration())).toBeGreaterThan(generationBefore);
+    expect(schedulesRequests).toBe(1);
+
+    oldSchedules.release();
+    await expect.poll(() => schedulesRequests).toBe(2);
+    await expect(practice).toHaveText('取得中');
+    newSchedules.release();
+    await expect(practice).toContainText(schedule.venue);
+    await expect(practice).not.toContainText(retiredSchedule.venue);
+    await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 未登録');
+    expect(await page.evaluate(() => appState.schedules.map(item => item.venue))).toEqual([schedule.venue]);
+    expect(schedulesRequests).toBe(2);
+  } finally {
+    oldSchedules.release();
+    newSchedules.release();
+  }
+});
+
 test('EVA attendance keeps the four choices and reflects a registration and an edit on home', async ({ page }) => {
   await page.clock.setFixedTime(new Date(fixedToday));
   const schedule = { ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-16' };
@@ -641,13 +686,19 @@ test('EVA attendance keeps the four choices and reflects a registration and an e
   const writes = [];
   let absences = [];
   const followup = gate();
+  let followupRequested = false;
   await page.route('**/static/js/modules/attendance_followup.js?*', async route => {
+    followupRequested = true;
     await followup.promise;
     await route.continue();
   });
   await prepare(page, {
     theme: 'eva', permission: '一般', notices: [],
     businessData: { ...BOOTSTRAP_DATA, schedules: [schedule] },
+  });
+  await page.route('**/api/schedules', (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    return route.fulfill({ json: [schedule] });
   });
   await page.route('**/api/extra/absences', (route) => {
     if (route.request().method() === 'GET') return route.fulfill({ json: absences });
@@ -663,27 +714,48 @@ test('EVA attendance keeps the four choices and reflects a registration and an e
     return route.fulfill({ json: absences[0] });
   });
   const attendance = page.locator('#evaAttendance');
-  const form = page.locator('#memberSchedInfo [data-attendance-form]');
+  const scheduleTab = page.locator('#memberScheduleTab');
+  const card = scheduleTab.locator('#memberSchedInfo .schedule-card').filter({
+    has: page.locator(`[data-google-calendar="${schedule.id}"]`),
+  });
+  const form = card.locator(`[data-attendance-form][data-attendance-schedule-id="${schedule.id}"]`);
   const time = form.locator('[data-attendance-time]');
   const save = form.locator('[data-attendance-save]');
   const radio = (name) => form.getByRole('radio', { name, exact: true });
+  const expectRadioLayout = async () => {
+    const radios = form.getByRole('radio');
+    await expect(radios).toHaveCount(4);
+    expect(await radios.evaluateAll(inputs => inputs.map(input => input.value)))
+      .toEqual(['present', 'absent', 'late', 'leave_early']);
+    await radio('出席').check();
+    for (const name of ['出席', '欠席', '遅刻', '早退']) {
+      await expect(radio(name)).toHaveCSS('border-radius', '0px');
+      await expect(radio(name)).toHaveCSS('border-top-style', 'solid');
+    }
+    await expect(radio('出席')).toHaveCSS('background-image', /radial-gradient/);
+    const positions = await radios.evaluateAll(inputs => inputs.map(input => input.getBoundingClientRect().top));
+    expect(positions).toEqual([...new Set(positions)].sort((a, b) => a - b));
+  };
   try {
     await login(page);
     await expect(attendance).toHaveText('作戦参加予定: 未登録');
     await openCoverageMenu(page, '練習予定', 1440);
+    await expect(scheduleTab).toBeVisible();
+    await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('schedules'))).toBe(true);
+    await expect(card).toBeVisible();
+    await expect(form).toBeVisible();
+    await expect.poll(() => followupRequested).toBe(true);
     await expect(form.locator('[data-attendance-status-grid]')).toBeVisible();
-    await radio('出席').check();
-    await expect(radio('出席')).toHaveCSS('border-radius', '0px');
-    await expect(radio('出席')).toHaveCSS('background-image', /radial-gradient/);
-    const positions = await form.getByRole('radio').evaluateAll(inputs => inputs.map(input => input.getBoundingClientRect().top));
-    expect(new Set(positions).size).toBe(4);
+    await expectRadioLayout();
   } finally {
     followup.release();
   }
-  await page.getByRole('dialog', { name: '出欠登録のお願い' }).getByRole('button', { name: '閉じる' }).click();
   await expect(form.locator('.attendance-status-layout')).toBeVisible();
-  await expect(form.getByRole('radio')).toHaveCount(4);
-  await radio('出席').check();
+  const reminder = page.getByRole('dialog', { name: '出欠登録のお願い' });
+  await expect(reminder).toBeVisible();
+  await reminder.getByRole('button', { name: '閉じる' }).click();
+  await expect(reminder).toBeHidden();
+  await expectRadioLayout();
   await radio('出席').press('ArrowDown');
   await expect(radio('欠席')).toBeChecked();
   await radio('欠席').press('ArrowDown');
@@ -708,7 +780,12 @@ test('EVA attendance keeps the four choices and reflects a registration and an e
   await expect(radio('遅刻')).toBeChecked();
   await expect(time).toHaveValue('14:00');
   await radio('早退').check();
-  await time.fill('');
+  await time.fill('15:00');
+  await radio('欠席').check();
+  await expect(time).toBeHidden();
+  await expect(time).toHaveValue('');
+  await radio('早退').check();
+  await expect(time).toBeVisible();
   const missingTime = page.locator('#toastArea').getByText('予定時刻を入力してください', { exact: true });
   await save.click();
   await expect(missingTime.last()).toBeVisible();
@@ -946,9 +1023,10 @@ for (const width of [1440, 1280, 390]) {
     await page.clock.setFixedTime(new Date(fixedToday));
     const extras = { ...BOOTSTRAP_DATA.extras };
     delete extras.castings;
+    const schedules = [{ ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-27' }];
     const state = await prepare(page, {
       businessData: {
-        ...BOOTSTRAP_DATA, extras,
+        ...BOOTSTRAP_DATA, extras, schedules,
         performances: [{ ...BOOTSTRAP_DATA.performances[0], date: '2026-12-16', start_time: '14:00' }],
       },
       castings: route => route.fulfill({ json: [
@@ -960,8 +1038,10 @@ for (const width of [1440, 1280, 390]) {
       ] }),
       notices: [{ id: 1, date: '2026-12-16', title: '練習のお知らせ', content: '本文' }],
     });
+    await page.route('**/api/schedules', route => route.fulfill({ json: schedules }));
     await login(page);
     await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
+    await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('schedules'))).toBe(true);
     const capture = async () => {
       const toggle = page.locator('#portalDrawerToggle');
       const drawerMenu = page.locator('#portalDrawerMenu');
@@ -1002,6 +1082,9 @@ for (const width of [1440, 1280, 390]) {
     await expect(page.locator('#portalHomeAnnouncements table')).toContainText('練習のお知らせ');
     await expect(page.locator('#evaParticipantCount')).toHaveText('4名');
     await expectWithinPageWidth(page.locator('#evaCountdown .eva-segments'));
+    const attendance = page.locator('#evaAttendance');
+    await expect(attendance).toHaveText('作戦参加予定: 未登録');
+    await expectWithinPageWidth(attendance);
     await expectPageWidth(page);
     await expect(page.locator('.portal-home-section:has(#portalHomeAnnouncements) h2')).toHaveText('通知情報');
     await expect(page.locator('#evaShortcuts button')).toHaveText(['練習予定', '練習指示', '録音部屋']);
@@ -1018,6 +1101,7 @@ for (const width of [1440, 1280, 390]) {
       await expect(page.locator(`#${id}`)).toBeHidden();
     }
     await expect(themeRoot(page)).not.toHaveAttribute('data-eva-fonts');
+    await expect(page.locator('.portal-home-section:has(#portalHomeAnnouncements) h2')).toHaveText('お知らせ');
     expect(await page.evaluate(() => {
       const containers = ['evaBrand', 'evaSidebar', 'evaDashboard'].map((id) => document.getElementById(id));
       const elements = containers.filter(Boolean).flatMap((container) =>
@@ -1744,7 +1828,23 @@ for (const width of [1440, 390]) {
     wave.writeUInt16LE(16, 34);
     wave.write('data', 36);
     wave.writeUInt32LE(wave.length - 44, 40);
-    await page.route('**/api/recordings/play/**', (route) => route.fulfill({ contentType: 'audio/wav', body: wave }));
+    await page.route('**/api/recordings/play/**', (route) => {
+      const range = route.request().headers().range;
+      const headers = { 'Accept-Ranges': 'bytes' };
+      if (!range) return route.fulfill({ headers, contentType: 'audio/wav', body: wave });
+
+      const match = /^bytes=(\d+)-(\d*)$/.exec(range);
+      const start = match ? Number(match[1]) : wave.length;
+      const end = match?.[2] ? Math.min(Number(match[2]), wave.length - 1) : wave.length - 1;
+      if (start > end) {
+        return route.fulfill({ status: 416, headers: { ...headers, 'Content-Range': `bytes */${wave.length}` } });
+      }
+      return route.fulfill({
+        status: 206, contentType: 'audio/wav',
+        headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${wave.length}` },
+        body: wave.subarray(start, end + 1),
+      });
+    });
     await openCoverageMenu(page, '録音部屋', width);
     const recordings = page.locator('#memberRecordingTab');
     const filter = recordings.locator('#memberRecordingQueryFilter');
@@ -1779,23 +1879,51 @@ for (const width of [1440, 390]) {
     await expectWithinPageWidth(seek);
     await expect(playback.locator('.eva-recording-time')).toContainText('/ 0:30');
     await playback.getByRole('button', { name: '一時停止', exact: true }).click();
-    await seek.fill('10');
+    await expect(audio).toHaveJSProperty('paused', true);
+    await expect.poll(() => audio.evaluate((element) => {
+      const { seekable } = element;
+      for (let i = 0; i < seekable.length; i += 1) {
+        if (seekable.start(i) <= 10 && 10 <= seekable.end(i)) return true;
+      }
+      return false;
+    })).toBe(true);
+    const seekToTen = () => audio.evaluate((element) => new Promise((resolve) => {
+      element.addEventListener('seeked', () => resolve(), { once: true });
+      const slider = element.parentElement.querySelector('.eva-recording-bar input[type="range"]');
+      slider.value = '10';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+    }));
+    await seekToTen();
     await expect(audio).toHaveJSProperty('currentTime', 10);
     await expect(playback.locator('.eva-recording-time')).toHaveText('0:10 / 0:30');
+    await expect(seek).toHaveAttribute('aria-valuetext', '0:10');
+    await seek.press('Home');
+    await expect.poll(() => audio.evaluate((element) => !element.seeking && element.currentTime === 0)).toBe(true);
+    await expect(playback.locator('.eva-recording-time')).toHaveText('0:00 / 0:30');
+    await expect(seek).toHaveAttribute('aria-valuetext', '0:00');
+    await seekToTen();
     await playback.getByRole('button', { name: '再生', exact: true }).click();
     await expect(audio).toHaveJSProperty('paused', false);
+    expect(await audio.evaluate((element) => element.currentTime)).toBeGreaterThanOrEqual(10);
     await expectPageWidth(page);
-    await playback.getByRole('button', { name: '標準コントロール' }).click();
+    const nativeControls = playback.getByRole('button', { name: '標準コントロール' });
+    await expect(nativeControls).toHaveAttribute('aria-expanded', 'false');
+    await nativeControls.click();
+    await expect(nativeControls).toHaveAttribute('aria-expanded', 'true');
     await expect(audio).toBeVisible();
+    await expect(audio).toHaveJSProperty('controls', true);
     const source = await audio.getAttribute('src');
     expect(new URL(source, 'https://portal.test').pathname)
       .toBe(new URL(BOOTSTRAP_DATA.recordings.files[0].play_url, 'https://portal.test').pathname);
+    const positionBeforeNormal = await audio.evaluate((element) => element.currentTime);
     await applyCoverageTheme(page, 'normal');
     await expect(pieceGroup).toHaveJSProperty('open', true);
     await expect(play).toHaveText('一時停止');
     await expect(playback).toHaveCount(0);
     await expect(audio).toHaveAttribute('src', source);
     await expect(audio).toHaveJSProperty('paused', false);
+    expect(await audio.evaluate((element) => element.currentTime)).toBeGreaterThanOrEqual(positionBeforeNormal);
+    await expect.poll(() => audio.evaluate((element) => element.currentTime)).toBeGreaterThan(positionBeforeNormal);
     await play.click();
     await expect(play).toHaveText('再生');
     await expect(audio).toHaveJSProperty('paused', true);

@@ -807,6 +807,9 @@ async function loadPerformances() {
 }
 
 function loadSchedules(options = {}) {
+    const auth = portalExtraAuthContext();
+    const generation = deferredPortalDataGeneration;
+    const responseEpoch = window.portalResponseEpoch || 0;
     const entry = { context: portalExtraContext(), promise: fetchPortalSchedules(options, arguments.length > 0) };
     evaScheduleRequest = entry;
     const view = appState.evaHomeDataView;
@@ -815,11 +818,20 @@ function loadSchedules(options = {}) {
         evaScheduleRequest = null;
         const activeView = appState.evaHomeDataView;
         const status = activeView?.loads.get('schedules');
-        if (status && entry.context === portalExtraContext() && evaHomeVisible()
-            && (activeView === view || status.promise === entry.promise)) {
-            status.failed = !evaCollectionReceived('schedules');
-            renderEvaHomeData();
+        if (!status || activeView.auth !== auth || auth !== portalExtraAuthContext() || !evaHomeVisible()
+            || responseEpoch !== (window.portalResponseEpoch || 0)
+            || (activeView !== view && status.promise !== entry.promise)) return;
+
+        if (generation !== deferredPortalDataGeneration && !evaCollectionReceived('schedules')
+            && !status.retriedAfterRefetch) {
+            // Bootstrap can advance the generation without supplying schedules.
+            // Revalidate once so the discarded payload is not reused from cache.
+            status.retriedAfterRefetch = true;
+            status.promise = loadSchedules({ _requestOrigin: 'automatic', _forceRevalidate: true });
+            return;
         }
+        status.failed = !evaCollectionReceived('schedules');
+        renderEvaHomeData();
     };
     entry.promise.then(finish, finish);
     return entry.promise;
@@ -828,6 +840,7 @@ function loadSchedules(options = {}) {
 async function fetchPortalSchedules(options, handleFailure) {
     // Save-triggered reloads own a newer sequence; old requests must not undo them.
     const auth = portalExtraAuthContext();
+    const forEvaHome = evaHomeVisible();
     const seq = ++loadSchedulesSequence;
     const generation = deferredPortalDataGeneration;
     const picked = pickDeferredRequestOptions(options);
@@ -844,7 +857,8 @@ async function fetchPortalSchedules(options, handleFailure) {
         if (typeof renderAbsenceView === 'function') renderAbsenceView();
         return true;
     } catch (error) {
-        if (seq !== loadSchedulesSequence || generation !== deferredPortalDataGeneration || auth !== portalExtraAuthContext()) return false;
+        if (forEvaHome && (seq !== loadSchedulesSequence || generation !== deferredPortalDataGeneration
+            || auth !== portalExtraAuthContext())) return false;
         if (!handleFailure) throw error;
         if (!error?.portalRetryWait) {
             showAlert('一部データの読込に失敗しました: schedules', 'warning');
