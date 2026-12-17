@@ -1632,17 +1632,21 @@ async function expectWithinPageWidth(control) {
   })).toBe(true);
 }
 
-async function compareThemeRoundTrip(page, surface, testInfo, name) {
+async function compareThemeRoundTrip(page, surface, testInfo, name, expectCaptureState) {
   const capture = async () => {
     await expect(surface).toBeVisible();
     await expect(page.locator('#portalDrawer')).toBeHidden();
     await expect(themeRoot(page)).not.toHaveAttribute('data-eva-fonts');
+    await expectCaptureState?.();
     await page.mouse.move(0, 0);
-    await surface.evaluate(async (element) => {
+    await surface.evaluate(() => {
       document.activeElement?.blur();
-      // EVA can move the scroll anchor on narrow screens. Start both captures
-      // from the same position before Playwright scrolls the card into view.
+      // EVA can move the scroll anchor on narrow screens.
       window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    });
+    // Settle the scrolled position before waiting for the capture frames.
+    await surface.scrollIntoViewIfNeeded();
+    await surface.evaluate(async (element) => {
       await document.fonts.ready;
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const transitions = element.getAnimations({ subtree: true })
@@ -1916,18 +1920,38 @@ for (const width of [1440, 390]) {
     expect(new URL(source, 'https://portal.test').pathname)
       .toBe(new URL(BOOTSTRAP_DATA.recordings.files[0].play_url, 'https://portal.test').pathname);
     const positionBeforeNormal = await audio.evaluate((element) => element.currentTime);
+    const playingAudio = await audio.elementHandle();
     await applyCoverageTheme(page, 'normal');
     await expect(pieceGroup).toHaveJSProperty('open', true);
     await expect(play).toHaveText('一時停止');
     await expect(playback).toHaveCount(0);
     await expect(audio).toHaveAttribute('src', source);
     await expect(audio).toHaveJSProperty('paused', false);
+    expect(await playingAudio.evaluate(element => element === document.querySelector('#songTreeMember audio'))).toBe(true);
+    await playingAudio.dispose();
     expect(await audio.evaluate((element) => element.currentTime)).toBeGreaterThanOrEqual(positionBeforeNormal);
     await expect.poll(() => audio.evaluate((element) => element.currentTime)).toBeGreaterThan(positionBeforeNormal);
     await play.click();
     await expect(play).toHaveText('再生');
     await expect(audio).toHaveJSProperty('paused', true);
-    await compareThemeRoundTrip(page, recordings, testInfo, 'member-recordings');
+    // The pause position depends on how long the continuity assertions take.
+    // Start the comparison from a settled, nonzero native timeline position.
+    await audio.evaluate((element) => new Promise((resolve) => {
+      if (!element.seeking && element.currentTime === 10) return resolve();
+      element.addEventListener('seeked', () => resolve(), { once: true });
+      element.currentTime = 10;
+    }));
+    await compareThemeRoundTrip(page, recordings, testInfo, 'member-recordings', async () => {
+      await expect(pieceGroup).toHaveJSProperty('open', true);
+      await expect(play).toHaveText('再生');
+      await expect(playback).toHaveCount(0);
+      await expect(audio).toBeVisible();
+      await expect(audio).toHaveJSProperty('controls', true);
+      await expect(audio).toHaveJSProperty('paused', true);
+      await expect(audio).toHaveJSProperty('seeking', false);
+      await expect(audio).toHaveJSProperty('currentTime', 10);
+      await expect(audio).toHaveAttribute('src', source);
+    });
     const dialog = page.locator('.sheet-save-dialog');
     try {
       await dateDownload.click();

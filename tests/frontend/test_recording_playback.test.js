@@ -73,6 +73,28 @@ describe('recording playback position', () => {
         expect(state.currentRecordingItem).toBe(next);
         expect(audio.src).toMatch(/^\/second.mp3\?/);
     });
+
+    test('normal theme cleanup preserves playback started in the standard player', async () => {
+        const { context, state, audio, item } = setup();
+        const track = item('/recording.mp3');
+        await context.startRecordingPlayback(track);
+        audio.pause();
+        audio.currentTime = 12;
+        await audio.play();
+        const source = audio.src;
+
+        context.syncEvaRecordingAppearance(false, true);
+
+        expect(state.currentAudio).toBe(audio);
+        expect(state.currentRecordingItem).toBe(track);
+        expect(audio.controls).toBe(true);
+        expect(audio.hidden).toBe(false);
+        expect(audio.src).toBe(source);
+        expect(audio.currentTime).toBe(12);
+        expect(audio.paused).toBe(false);
+        expect(audio.load).toHaveBeenCalledOnce();
+        expect(state.currentPlayButton.textContent).toBe('一時停止');
+    });
 });
 
 describe('EVA recording controls', () => {
