@@ -162,6 +162,7 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
     const sidebar = page.locator('#evaSidebar');
     const drawer = page.locator('#portalDrawer');
     const toggle = page.locator('#portalDrawerToggle');
+    const shortcuts = page.locator('#evaShortcuts button');
     await expect(sidebar).toBeVisible();
     await expect(toggle).toBeHidden();
     await expect(drawer).toBeHidden();
@@ -170,7 +171,9 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
     await expect.poll(() => menuGroups(page, 'evaSidebar')).toEqual(expected);
     expect(await menuActions(page, 'evaSidebar')).toEqual(expectedActions);
     await expect(sidebar.getByRole('heading', { name: '記録', exact: true })).toHaveCount(0);
+    await expect(sidebar.locator('[data-home-tab="member-sheet"]')).toHaveCount(0);
     await expect(page.locator('[data-eva-shortcut="member-sheet"]')).toHaveCount(0);
+    await expect(shortcuts).toHaveText(['練習予定', '練習指示']);
     if (permission === 'エキストラ') {
       await expect(page.locator('#evaPaymentStatus')).toBeHidden();
       await expect(page.locator('#evaPaymentWarning')).toBeHidden();
@@ -186,6 +189,7 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
     await expect(drawer).toBeVisible();
     expect(await menuGroups(page, 'portalDrawerMenu')).toEqual(expected);
     expect(await menuActions(page, 'portalDrawerMenu')).toEqual(expectedActions);
+    await expect(drawer.locator('[data-home-tab="member-sheet"]')).toHaveCount(0);
     await expect(drawer.getByRole('heading', { name: '記録', exact: true })).toHaveCount(0);
     await expect(drawer.locator('h3').first()).toHaveCSS('font-family', /Mincho/);
     await expect(drawer.locator('[data-home-tab="member-schedule"]')).toHaveCSS('font-family', /Mincho/);
@@ -218,19 +222,30 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
       await expect(sidebar.locator('[data-home-tab="member-schedule"]')).toHaveCount(0);
       await expect(sidebar.locator('[data-home-tab="member-sheet"]')).toBeVisible();
       await expect(page.locator('[data-eva-shortcut="member-schedule"]')).toHaveCount(0);
-      await page.locator('[data-eva-shortcut="member-sheet"]').click();
+      await expect(page.locator('[data-eva-shortcut="member-sheet"]')).toHaveCount(0);
+      await expect(shortcuts).toHaveText(['練習指示']);
+      await sidebar.locator('[data-home-tab="member-sheet"]').click();
       await expect(page.locator('#memberSheetTab')).toBeVisible();
       const savedGroups = await menuGroups(page, 'evaSidebar');
+      await page.locator('.navbar-brand').click();
+      await expect(page.locator('#evaDashboard')).toBeVisible();
+      await expect(page.locator('#memberSheetTab')).toBeHidden();
       await page.setViewportSize({ width: 390, height: 844 });
       await toggle.click();
       await expect(drawer).toBeVisible();
       expect(await menuGroups(page, 'portalDrawerMenu')).toEqual(savedGroups);
       await expect(drawer.locator('[data-home-tab="member-schedule"]')).toHaveCount(0);
       await expect(drawer.locator('[data-home-tab="member-sheet"]')).toBeVisible();
+      await drawer.locator('[data-home-tab="member-sheet"]').click();
+      await expect(drawer).toBeHidden();
+      await expect(page.locator('#memberSheetTab')).toBeVisible();
+      await toggle.click();
       await drawer.getByRole('button', { name: 'ホーム', exact: true }).click();
       await expect(drawer).toBeHidden();
+      await expect(page.locator('#evaDashboard')).toBeVisible();
       await expect(page.locator('[data-eva-shortcut="member-schedule"]')).toHaveCount(0);
-      await expect(page.locator('[data-eva-shortcut="member-sheet"]')).toBeVisible();
+      await expect(page.locator('[data-eva-shortcut="member-sheet"]')).toHaveCount(0);
+      await expect(shortcuts).toHaveText(['練習指示']);
     }
   });
 }

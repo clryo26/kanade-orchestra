@@ -117,6 +117,24 @@ function renderMemberViews() {
 function renderMemberPerformances() {
     const container = $('memberPerfInfo');
     const upcomingPerformances = appState.performances.filter((perf) => isUpcomingPerformanceDate(perf.date));
+    if (typeof evaThemeActive === 'function' && evaThemeActive()) {
+        container.innerHTML = '<section id="evaPerformanceCountdown" aria-label="本番まで"></section>'
+            + upcomingPerformances.map(perf => {
+                const rows = (perf.pieces || []).map((piece, index) =>
+                    '<tr><th scope="row">' + String(index + 1).padStart(2, '0') + '</th><td>'
+                    + escapeHtml(performancePieceFormalLabel(piece)) + '</td></tr>').join('');
+                const flyer = perf.flyer_image ? '<img src="' + escapeHtml(perf.flyer_image)
+                    + '" alt="チラシ画像" class="performance-flyer-preview" loading="lazy">' : '';
+                return '<article class="info-block eva-performance"><h5>' + escapeHtml(perf.title || '演奏会')
+                    + '</h5>' + evaPerformanceTiles(perf)
+                    + '<table class="eva-piece-table"><thead><tr><th scope="col">番号</th>'
+                    + '<th scope="col">作戦対象（曲目）</th></tr></thead><tbody>' + rows + '</tbody></table>'
+                    + flyer + '</article>';
+            }).join('');
+        $('evaPerformanceCountdown').evaRenderDate = evaJstDate(new Date());
+        syncEvaHomeClock();
+        return;
+    }
     if (!upcomingPerformances.length) {
         container.innerHTML = '<p class="text-muted mb-0">演奏会情報はまだありません</p>';
         return;

@@ -116,8 +116,7 @@ function renderMenuGroups(container) {
     const evaNavigation = eva && ['evaSidebar', 'portalDrawerMenu'].includes(container.id);
     const menuHTML = groups.map((group) => `
         <section class="portal-menu-group">
-            <h3>${escapeHtml(group.title)}${evaNavigation && group.evaTitle
-                ? ` <span class="eva-menu-section-name">${escapeHtml(group.evaTitle)}</span>` : ''}</h3>
+            <h3>${escapeHtml((evaNavigation && group.evaTitle) || group.title)}</h3>
             <div class="portal-menu-grid">
                 ${group.items.map((item) => `
                     <button class="portal-menu-button${item.admin ? ' admin' : ''}${item.alert ? ' alert-blink' : ''}" type="button" ${item.tab ? `data-home-tab="${escapeHtml(item.tab)}"` : ''} ${item.action ? `data-home-${escapeHtml(item.action)}` : ''}>

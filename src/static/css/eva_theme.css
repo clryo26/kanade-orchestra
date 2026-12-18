@@ -239,11 +239,6 @@
     padding-bottom: .3rem;
 }
 
-[data-portal-theme="eva"] .eva-menu-section-name {
-    float: inline-end;
-    color: var(--eva-text);
-}
-
 [data-portal-theme="eva"] :is(#evaSidebar, #portalDrawerMenu) .portal-menu-grid {
     grid-template-columns: minmax(0, 1fr);
 }
@@ -916,4 +911,221 @@
         border-color: var(--eva-success);
         color: var(--eva-success);
     }
+}
+
+
+[data-portal-theme="eva"] :is(#evaSidebar, #portalDrawerMenu) [data-drawer-action="manual"] {
+    --eva-menu-action-color: #f08724;
+}
+
+[data-portal-theme="eva"] :is(#evaSidebar, #portalDrawerMenu) [data-drawer-action="logout"] {
+    --eva-menu-action-color: #ff4d43;
+}
+
+[data-portal-theme="eva"] :is(#evaSidebar, #portalDrawerMenu) [data-drawer-action="reload"] {
+    --eva-menu-action-color: #5ee39b;
+}
+
+[data-portal-theme="eva"] :is(#evaSidebar, #portalDrawerMenu) [data-drawer-action]:is(
+    [data-drawer-action="manual"], [data-drawer-action="logout"], [data-drawer-action="reload"]) {
+    color: var(--eva-menu-action-color) !important;
+    border-color: var(--eva-menu-action-color) !important;
+}
+
+[data-portal-theme="eva"] :is(#evaSidebar, #portalDrawerMenu) [data-drawer-action]:is(
+    [data-drawer-action="manual"], [data-drawer-action="logout"], [data-drawer-action="reload"]):is(:hover, :focus-visible) {
+    background: var(--eva-menu-action-color) !important;
+    color: #161014 !important;
+}
+
+[data-portal-theme="eva"] #evaDashboard :is(.eva-home-heading p, #evaShortcuts button, #evaPaymentWarning button) {
+    font-family: "Shippori Mincho B1", "Yu Mincho", "Hiragino Mincho ProN", serif !important;
+}
+
+[data-portal-theme="eva"] :is(#evaNextPractice, #evaPerformanceCountdown, #memberPerfInfo .eva-performance) {
+    border: 1px solid var(--eva-accent);
+    padding: .8rem;
+    background: var(--eva-panel);
+    overflow-wrap: anywhere;
+    min-width: 0;
+}
+
+[data-portal-theme="eva"] #evaNextPractice {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .35rem 1rem;
+}
+
+[data-portal-theme="eva"] #evaNextPractice h2 {
+    flex-basis: 100%;
+}
+
+[data-portal-theme="eva"] #evaAttendance {
+    margin-inline-start: auto;
+}
+
+[data-portal-theme="eva"] :is(#evaCountdown, #memberPerfInfo) .eva-performance-details {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+    gap: .4rem;
+    border: 0;
+    padding: 0;
+}
+
+[data-portal-theme="eva"] :is(#evaCountdown, #memberPerfInfo) .eva-performance-details > div {
+    border: 1px solid var(--eva-accent);
+    padding: .35rem;
+    min-width: 0;
+}
+
+[data-portal-theme="eva"] :is(#evaCountdown, #memberPerfInfo) .eva-performance-details dt {
+    color: #ffc589;
+    font-family: var(--eva-mono-font);
+}
+
+[data-portal-theme="eva"] #memberPerfInfo .eva-piece-table {
+    width: 100%;
+    margin-block: .75rem;
+}
+
+[data-portal-theme="eva"] #memberPerfInfo .eva-piece-table :is(th, td) {
+    border: 1px solid var(--eva-accent);
+    padding: .4rem;
+}
+
+[data-portal-theme="eva"] #memberPerfInfo .eva-piece-table th:first-child {
+    width: 4em;
+}
+
+[data-portal-theme="eva"] #memberPerfInfo .eva-performance img {
+    max-width: 100%;
+    height: auto;
+}
+
+[data-portal-theme="eva"] #memberScheduleTab [data-attendance-form] :is([role="radiogroup"], .attendance-status-row) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: .35rem;
+}
+
+[data-portal-theme="eva"] #memberScheduleTab [data-attendance-status-grid] > div {
+    width: auto;
+}
+
+[data-portal-theme="eva"] #memberScheduleTab [data-attendance-form] .form-check {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    gap: .6rem;
+    padding: .35rem .6rem;
+    border: 1px solid var(--eva-accent);
+}
+
+[data-portal-theme="eva"] #memberScheduleTab [data-attendance-form] input[type="radio"] {
+    appearance: none;
+    width: 1.2rem;
+    height: 1.2rem;
+    border-radius: 0;
+    border: 1px solid var(--eva-accent);
+    margin: 0;
+    flex: none;
+}
+
+[data-portal-theme="eva"] #memberScheduleTab [data-attendance-form] input[type="radio"]:checked {
+    background-color: var(--eva-panel) !important;
+    background-image: radial-gradient(circle, var(--eva-accent) 0 38%, transparent 43%) !important;
+}
+
+[data-portal-theme="eva"] #memberScheduleTab [data-attendance-time-row][hidden],
+[data-portal-theme="eva"] #songTreeMember .eva-native-audio-hidden {
+    display: none !important;
+}
+
+[data-portal-theme="eva"] #songTreeMember .eva-recording-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem;
+    padding: .5rem;
+    border: 1px solid var(--eva-accent);
+    color: var(--eva-text);
+    background: var(--eva-panel);
+}
+
+[data-portal-theme="eva"] #songTreeMember .eva-recording-bar :is(button, input) {
+    min-height: 44px;
+}
+
+[data-portal-theme="eva"] #songTreeMember .eva-recording-bar input {
+    flex: 1 1 9rem;
+    min-width: 0;
+    max-width: 100%;
+    accent-color: var(--eva-accent);
+    appearance: none;
+    background: transparent;
+}
+
+[data-portal-theme="eva"] #songTreeMember .eva-recording-bar input::-webkit-slider-runnable-track {
+    height: .45rem;
+    background: linear-gradient(to right, var(--eva-accent) var(--eva-recording-progress, 0%), #49312b 0);
+}
+
+[data-portal-theme="eva"] #songTreeMember .eva-recording-bar input::-webkit-slider-thumb {
+    appearance: none;
+    width: 1.1rem;
+    height: 1.1rem;
+    margin-top: -.325rem;
+    border: 1px solid #ffd39b;
+    background: var(--eva-accent);
+}
+
+[data-portal-theme="eva"] #songTreeMember .eva-recording-bar input::-moz-range-track {
+    height: .45rem;
+    background: #49312b;
+}
+
+[data-portal-theme="eva"] #songTreeMember .eva-recording-bar input::-moz-range-progress {
+    height: .45rem;
+    background: var(--eva-accent);
+}
+
+[data-portal-theme="eva"] #songTreeMember .eva-recording-bar input::-moz-range-thumb {
+    width: 1.1rem;
+    height: 1.1rem;
+    border: 1px solid #ffd39b;
+    border-radius: 0;
+    background: var(--eva-accent);
+}
+
+[data-portal-theme="eva"] #songTreeMember .eva-recording-time {
+    font-family: var(--eva-mono-font);
+}
+
+@media (max-width: 760px) {
+    [data-portal-theme="eva"] #evaAttendance {
+        flex-basis: 100%;
+        margin-inline-start: 0;
+    }
+}
+
+
+[data-portal-theme="eva"] #evaPracticeDetails {
+    display: grid;
+    flex: 1 1 24rem;
+    gap: .4rem;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+}
+
+[data-portal-theme="eva"] #evaPracticeDetails > div {
+    display: grid;
+    border-inline-start: 1px solid var(--eva-accent);
+    padding-inline: .5rem;
+}
+
+[data-portal-theme="eva"] #evaPracticeDetails span {
+    color: #ffc589;
+}
+
+[data-portal-theme="eva"] #evaPracticeDetails strong {
+    font-family: "Shippori Mincho B1", "Yu Mincho", serif;
 }

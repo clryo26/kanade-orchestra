@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 function readSource(relativePath) {
     return fs.readFileSync(
@@ -72,6 +73,48 @@ describe('portal revision-aware refresh contract', () => {
     });
 });
 
+describe('normal schedule refresh failures', () => {
+    test.each(['save-triggered', 'deferred'])(
+        'preserves the %s failure after the deferred generation advances', async (caller) => {
+            const error = new Error('schedule request failed');
+            let rejectRequest;
+            const pendingResponse = new Promise((_, reject) => { rejectRequest = reject; });
+            const schedules = [{ id: 'held' }];
+            const appState = { schedules };
+            const getById = () => ({ hidden: false });
+            const context = {
+                window: { portalRuntimeContext: { appState, getById } },
+                document: { addEventListener: vi.fn() },
+                evaThemeActive: () => false,
+                request: vi.fn().mockReturnValue(pendingResponse),
+                showAlert: vi.fn(),
+            };
+            vm.runInNewContext(readSource('src/static/js/modules/bootstrap_loader.js'), context);
+
+            const saving = caller === 'save-triggered';
+            const options = { _requestOrigin: 'automatic' };
+            const loading = saving ? context.loadSchedules() : context.loadSchedules(options);
+            expect(context.request.mock.calls).toEqual([
+                saving ? ['/api/schedules'] : ['/api/schedules', options],
+            ]);
+            context.resetDeferredPortalDataFlags();
+            rejectRequest(error);
+
+            if (saving) {
+                await expect(loading).rejects.toBe(error);
+                expect(context.showAlert).not.toHaveBeenCalled();
+            } else {
+                await expect(loading).resolves.toBe(false);
+                expect(context.showAlert.mock.calls).toEqual([
+                    ['一部データの読込に失敗しました: schedules', 'warning'],
+                ]);
+            }
+            expect(appState.schedules).toBe(schedules);
+            expect(context.isDeferredPortalDataLoaded('schedules')).toBe(false);
+        }
+    );
+});
+
 describe('performance countdown contract', () => {
     const portalViews = readSource(
         'src/static/js/modules/portal_views.js'
@@ -100,20 +143,21 @@ describe('changed asset versions', () => {
     const indexHtml = readSource('src/index.html');
 
     test.each([
-        '/static/js/modules/bootstrap_loader.js?v=20261216-eva-home1',
-        '/static/js/modules/navigation/helpers.js?v=20261216-eva-home1',
-        '/static/js/auth_feature.js?v=20261216-eva-screens3',
-        '/static/js/modules/navigation/menu.js?v=20261216-eva-home1',
-        '/static/js/modules/navigation/events.js?v=20261216-1',
+        '/static/js/modules/bootstrap_loader.js?v=20261218-eva-v7-r2',
+        '/static/js/modules/navigation/helpers.js?v=20261218-eva-v7',
+        '/static/js/auth_feature.js?v=20261218-eva-v7',
+        '/static/js/modules/navigation/menu.js?v=20261218-eva-v7',
+        '/static/js/modules/navigation/events.js?v=20261218-eva-v7',
+        '/static/js/modules/navigation/routes.js?v=20261218-eva-v7',
         '/static/js/modules/admin_system/diagnostics.js?v=20261019-jst1',
-        '/static/js/modules/portal_views.js?v=20261216-eva-home1',
-        '/static/js/modules/members/render.js?v=20261020-member2',
+        '/static/js/modules/portal_views.js?v=20261218-eva-v7',
+        '/static/js/modules/members/render.js?v=20261218-eva-v7',
     ])('includes %s', (assetUrl) => {
         expect(indexHtml).toContain(assetUrl);
     });
 
     test('requests the matching EVA stylesheet revision', () => {
         const authFeature = readSource('src/static/js/auth_feature.js');
-        expect(authFeature).toContain("loadThemeStylesheet('/static/css/eva_theme.css?v=20261216-eva-screens3'");
+        expect(authFeature).toContain("loadThemeStylesheet('/static/css/eva_theme.css?v=20261218-eva-v7'");
     });
 });

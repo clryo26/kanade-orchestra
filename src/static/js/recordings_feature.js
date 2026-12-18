@@ -10,6 +10,9 @@ function renderRecordings() {
 
 function renderRecordingList(containerId, canDelete) {
     const container = $(containerId);
+    if (!canDelete && evaRecordingSession && container.contains(evaRecordingSession)) {
+        endEvaRecordingSession(evaRecordingSession);
+    }
     if (!appState.recordings.length) {
         container.innerHTML = '<p class="text-muted mb-0">録音ファイルはまだありません</p>';
         return;
@@ -278,6 +281,94 @@ function bindRecordingFileItem(item, file, playUrl, canDelete) {
     playButton.addEventListener('click', () => toggleRecordingPlayback(item));
 }
 
+let evaRecordingBar;
+let evaRecordingSession;
+
+function removeEvaRecordingBar() {
+    if (!evaRecordingBar) return;
+    evaRecordingBar.events.abort();
+    evaRecordingBar.audio.classList.remove('eva-native-audio-hidden');
+    evaRecordingBar.element.remove();
+    evaRecordingBar = null;
+}
+
+function evaRecordingTime(value) {
+    const seconds = Math.floor(Math.max(0, value));
+    return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+function endEvaRecordingSession(audio) {
+    stopCurrentRecording();
+    // Loading the empty element cancels pending playback and releases the old source.
+    audio.removeAttribute('src');
+    audio.load();
+}
+
+function syncEvaRecordingAppearance(active, authReset = false) {
+    const audio = appState.currentAudio;
+    const item = appState.currentRecordingItem;
+    if (authReset && evaRecordingSession === audio && audio) {
+        endEvaRecordingSession(audio);
+        return;
+    }
+    if (!active) {
+        removeEvaRecordingBar();
+        return;
+    }
+    if (!audio || !item?.closest?.('#songTreeMember')) return;
+    evaRecordingSession = audio;
+    if (evaRecordingBar?.audio === audio && evaRecordingBar.item === item) return;
+    removeEvaRecordingBar();
+
+    const element = document.createElement('div');
+    element.className = 'eva-recording-bar';
+    element.innerHTML = '<button type="button" class="btn eva-play"></button>'
+        + '<input type="range" aria-label="再生位置" min="0" max="0" step="0.01" disabled>'
+        + '<span class="eva-recording-time"></span>'
+        + '<button type="button" class="btn eva-native-controls" aria-expanded="false">標準コントロール</button>';
+    const play = element.querySelector('.eva-play');
+    const slider = element.querySelector('input');
+    const time = element.querySelector('.eva-recording-time');
+    const native = element.querySelector('.eva-native-controls');
+    const events = new AbortController();
+    const { signal } = events;
+    const canSeek = position => {
+        for (let i = 0; i < audio.seekable.length; i += 1) {
+            if (position >= audio.seekable.start(i) && position <= audio.seekable.end(i)) return true;
+        }
+        return false;
+    };
+    const sync = () => {
+        const durationKnown = Number.isFinite(audio.duration) && audio.duration > 0;
+        slider.disabled = !durationKnown || !audio.seekable?.length;
+        slider.max = durationKnown ? audio.duration : 0;
+        slider.value = audio.currentTime;
+        const progress = durationKnown ? Math.min(100, audio.currentTime / audio.duration * 100) : 0;
+        slider.style?.setProperty('--eva-recording-progress', progress + '%');
+        const current = evaRecordingTime(audio.currentTime);
+        time.textContent = current + ' / ' + (durationKnown ? evaRecordingTime(audio.duration) : '--:--');
+        slider.setAttribute('aria-valuetext', current);
+        play.textContent = audio.paused ? '再生' : '一時停止';
+    };
+    slider.addEventListener('input', () => {
+        const position = Number(slider.value);
+        if (!slider.disabled && canSeek(position)) audio.currentTime = position;
+        sync();
+    }, { signal });
+    play.addEventListener('click', () => void toggleRecordingPlayback(item), { signal });
+    native.addEventListener('click', () => {
+        const hidden = audio.classList.toggle('eva-native-audio-hidden');
+        native.setAttribute('aria-expanded', String(!hidden));
+    }, { signal });
+    for (const event of ['loadedmetadata', 'durationchange', 'progress', 'timeupdate', 'seeking', 'seeked', 'play', 'pause', 'emptied']) {
+        audio.addEventListener(event, sync, { signal });
+    }
+    audio.classList.add('eva-native-audio-hidden');
+    audio.parentElement.insertBefore(element, audio);
+    evaRecordingBar = { element, audio, item, events };
+    sync();
+}
+
 async function toggleRecordingPlayback(item) {
     const audio = appState.currentAudio;
     if (audio && appState.currentRecordingItem === item && !audio.paused) {
@@ -297,8 +388,12 @@ async function startRecordingPlayback(item) {
     const previousItem = appState.currentRecordingItem;
     if (previousItem && previousItem !== item) {
         resetRecordingItemPlaybackUi(previousItem);
+        evaRecordingSession = null;
     }
 
+    const attempt = {};
+    audio.recordingAttempt = attempt;
+    const isCurrent = () => appState.currentAudio === audio && audio.recordingAttempt === attempt;
     try {
         if (audio.parentElement !== playerArea) {
             playerArea.innerHTML = '';
@@ -314,12 +409,15 @@ async function startRecordingPlayback(item) {
         appState.currentAudio = audio;
         appState.currentPlayButton = playButton;
         appState.currentRecordingItem = item;
+        if (typeof evaThemeActive === 'function' && evaThemeActive()) syncEvaRecordingAppearance(true);
         await audio.play();
+        if (!isCurrent()) return false;
         audio.dataset.switchingTrack = '';
         audio.hidden = false;
         playButton.textContent = '一時停止';
         return true;
     } catch (error) {
+        if (!isCurrent()) return false;
         audio.dataset.switchingTrack = '';
         clearCurrentRecordingAudio(audio);
         showAlert(`再生できませんでした: ${error.message}`, 'danger');
@@ -349,15 +447,17 @@ function ensureRecordingAudio() {
         }
     });
     audio.addEventListener('ended', async () => {
+        if (appState.currentAudio !== audio || audio.dataset.switchingTrack === '1') return;
         const finishedItem = appState.currentRecordingItem;
         resetRecordingItemPlaybackUi(finishedItem);
         if (finishedItem && !finishedItem.recordingCanDelete && appState.continuousPlayback) {
             const started = await playNextRecording(finishedItem);
-            if (started) return;
+            if (started || appState.currentAudio !== audio || appState.currentRecordingItem !== finishedItem) return;
         }
         clearCurrentRecordingAudio(audio);
     });
     audio.addEventListener('error', () => {
+        if (appState.currentAudio !== audio) return;
         showAlert('音声ファイルを読み込めませんでした。再デプロイ後の場合は更新して再試行してください。', 'danger');
         clearCurrentRecordingAudio(audio);
     });
@@ -367,6 +467,7 @@ function ensureRecordingAudio() {
 
 function resetRecordingItemPlaybackUi(item) {
     if (!item) return;
+    if (evaRecordingBar?.item === item) removeEvaRecordingBar();
     const button = item.querySelector('.play-recording-btn');
     const area = item.querySelector('.recording-player-area');
     if (button) button.textContent = '再生';
@@ -378,6 +479,7 @@ function clearCurrentRecordingAudio(audio = appState.currentAudio) {
     if (audio?.parentElement) {
         audio.parentElement.innerHTML = '';
     }
+    if (evaRecordingSession === audio) evaRecordingSession = null;
     appState.currentAudio = null;
     appState.currentPlayButton = null;
     appState.currentRecordingItem = null;
@@ -395,6 +497,7 @@ function stopCurrentRecording(exceptAudio = null) {
         resetRecordingItemPlaybackUi(appState.currentRecordingItem);
     }
     if (audio !== exceptAudio) {
+        if (evaRecordingSession === audio) evaRecordingSession = null;
         appState.currentAudio = null;
         appState.currentPlayButton = null;
         appState.currentRecordingItem = null;

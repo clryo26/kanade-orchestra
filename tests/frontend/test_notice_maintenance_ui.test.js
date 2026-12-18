@@ -120,7 +120,7 @@ describe('maintenance information and new notice board separation', () => {
         const portalViews = read('src/static/js/modules/portal_views.js');
         expect(index).not.toContain('/static/js/modules/notices.js');
         expect(portalViews).toContain('function ensurePortalNoticesModuleLoaded()');
-        expect(portalViews).toContain("script.src = '/static/js/modules/notices.js?v=20261216-eva-home1'");
+        expect(portalViews).toContain("script.src = '/static/js/modules/notices.js?v=20261218-eva-v7'");
         expect(portalViews.indexOf('ensurePortalNoticesModuleLoaded()'))
             .toBeLessThan(portalViews.indexOf("const announceContainer = $('portalHomeAnnouncements');"));
         expect(portalViews).toContain('portalNoticesModuleLoadPromise');

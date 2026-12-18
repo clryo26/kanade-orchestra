@@ -45,13 +45,14 @@ function ensureAttendanceFollowupLoaded() {
 async function loadAttendanceReminderAfterStartup() {
     const generation = typeof currentDeferredPortalDataGeneration === 'function'
         ? currentDeferredPortalDataGeneration() : null;
+    const evaLoads = appState.evaHomeDataView?.loads;
     try {
         await ensureMemberFeatureLoaded('absence');
         await Promise.all([
             ensureAttendanceFollowupLoaded(),
-            loadExtraData(['absences'], { _requestOrigin: 'automatic' }),
+            evaLoads?.get('absences')?.promise || loadExtraData(['absences'], { _requestOrigin: 'automatic' }),
             ...(isDeferredPortalDataLoaded('schedules')
-                ? [] : [loadSchedules({ _requestOrigin: 'automatic' })]),
+                ? [] : [evaLoads?.get('schedules')?.promise || loadSchedules({ _requestOrigin: 'automatic' })]),
         ]);
         // Extra loads can resolve after failure; only applied data in this generation is safe.
         const absencesLoaded = isDeferredPortalDataLoaded('absences');
@@ -80,7 +81,8 @@ async function loadPaymentAlertAfterStartup() {
     if (typeof isPortalMenuVisible === 'function' && !isPortalMenuVisible('member-payment')) return;
     if (typeof isDeferredPortalDataLoaded === 'function' && isDeferredPortalDataLoaded('castings')) return;
     try {
-        await loadExtraData(['castings'], { _requestOrigin: 'automatic' });
+        await (appState.evaHomeDataView?.loads.get('castings')?.promise
+            || loadExtraData(['castings'], { _requestOrigin: 'automatic' }));
     } catch (error) {
         console.warn('Payment alert data load failed; alert stays unjudged', error);
     }
@@ -163,6 +165,10 @@ async function enterPortal(options = {}) {
 
     // 出欠追加機能と最新の出欠データは初回表示後に取得し、
     // 両方の取得成功後だけ督促判定する。
+    if (typeof syncEvaHomeDataLoads === 'function') {
+        appState.evaHomeReadyAuth = portalExtraAuthContext();
+        syncEvaHomeDataLoads();
+    }
     void loadAttendanceReminderAfterStartup();
     void loadPaymentAlertAfterStartup();
     if (new URL(window.location.href).searchParams.has('notification') || localStorage.getItem('portalPushMemberId')) {

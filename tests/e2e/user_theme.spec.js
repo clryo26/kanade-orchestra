@@ -258,21 +258,44 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
 for (const revisit of [false, true]) {
   test(`normal and EVA preserve startup APIs with revisit=${revisit}`, async ({ browser }) => {
     const requests = {};
+    const startupRequests = {};
     // An omitted theme reproduces the authentication payload before theme support.
     for (const [label, theme] of [['legacy', undefined], ['normal', 'normal'], ['eva', 'eva']]) {
       const context = await browser.newContext();
       try {
         const page = await context.newPage();
+        await page.clock.setFixedTime(new Date('2026-08-01T03:00:00Z'));
+        const extras = { ...BOOTSTRAP_DATA.extras };
+        delete extras.castings;
+        const bootstrapGate = gate();
         // Include the existing attendance fetch scheduled after the first paint.
         const attendance = page.waitForResponse((response) =>
           new URL(response.url()).pathname === '/api/extra/absences');
-        const state = await prepare(page, { theme, revisit, notices: [] });
-        if (!revisit) await login(page);
+        const state = await prepare(page, {
+          theme, revisit, notices: [], bootstrapGate, businessData: { ...BOOTSTRAP_DATA, extras },
+          castings: async route => {
+            expect(await page.locator('#portalStartupPanel').isHidden()).toBe(true);
+            expect(await page.locator('#evaDashboard').isVisible()).toBe(true);
+            return route.fulfill({ json: [] });
+          },
+        });
+        try {
+          if (!revisit) await login(page);
+          await expect.poll(() => state.bootstraps.length).toBe(1);
+          if (revisit) await expect(page.locator('#portalStartupPanel')).toBeVisible();
+          startupRequests[label] = state.apiRequests.slice().sort();
+          expect(state.apiRequests.filter(request => request === 'GET /api/extra/castings')).toEqual([]);
+        } finally {
+          bootstrapGate.release();
+        }
         await attendance;
         await expect(page.locator('#portalStartupPanel')).toBeHidden();
         await expect(page.locator('#portalHomeAnnouncements')).toContainText('お知らせはまだありません');
         await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
-        if (theme === 'eva') await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
+        if (theme === 'eva') {
+          await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
+          await expect(page.locator('#evaParticipantCount')).toHaveText('未設定');
+        }
         else expect(state.assets).toEqual([]);
         expect(state.auth).toEqual([revisit ? 'check' : 'login']);
         expect(state.bootstraps).toHaveLength(1);
@@ -283,8 +306,10 @@ for (const revisit of [false, true]) {
         await context.close();
       }
     }
+    expect(startupRequests.normal).toEqual(startupRequests.legacy);
+    expect(startupRequests.eva).toEqual(startupRequests.legacy);
     expect(requests.normal).toEqual(requests.legacy);
-    expect(requests.eva).toEqual(requests.legacy);
+    expect(requests.eva).toEqual([...requests.legacy, 'GET /api/extra/castings'].sort());
   });
 }
 
@@ -346,6 +371,8 @@ for (const hasAlert of [true, false]) {
             await expect(warning).toBeVisible();
             await expect(warning).toHaveCSS('border-image-source', /repeating-linear-gradient/);
             await expect(payment).toHaveCSS('animation-name', 'none');
+            await expect(warning.getByRole('button', { name: '支払状況', exact: true }))
+              .toHaveCSS('font-family', /Mincho/);
           } else {
             await expect(warning).toBeHidden();
           }
@@ -357,7 +384,7 @@ for (const hasAlert of [true, false]) {
         const lite = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/bootstrap-lite');
         const core = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/bootstrap-core');
         const refresh = theme === 'eva'
-          ? page.locator('#evaShortcuts').getByRole('button', { name: '更新', exact: true })
+          ? page.locator('#evaSidebar [data-drawer-action="reload"]')
           : page.locator('#portalHomeMenu [data-drawer-action="reload"]');
         try {
           await refresh.click();
@@ -403,7 +430,8 @@ for (const hasAlert of [true, false]) {
           const paidLite = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/bootstrap-lite');
           const paidCore = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/bootstrap-core');
           const beforePaidRefresh = state.apiRequests.length;
-          await refresh.click();
+          await page.locator('#portalDrawerToggle').click();
+          await page.locator('#portalDrawerMenu [data-drawer-action="reload"]').click();
           expect((await paidLite).ok()).toBe(true);
           expect((await paidCore).ok()).toBe(true);
           await expect.poll(() => page.evaluate(() => appState.dataLoaded && !appState.fullDataLoading)).toBe(true);
@@ -453,32 +481,348 @@ test('EVA waits for the new account casting after logout', async ({ page }) => {
   await expect(page.locator('#evaPaymentWarning')).toBeHidden();
 });
 
+const upcomingPaymentData = {
+  ...paymentData,
+  performances: [...paymentData.performances, {
+    ...paymentData.performances[0], id: 99, date: '2026-12-20', start_time: '14:00', title: '次回作戦',
+  }],
+};
+
+test('EVA discards a casting response that was pending before the account changed', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(fixedToday));
+  const oldCasting = gate();
+  const state = await prepare(page, {
+    theme: 'eva', businessData: upcomingPaymentData, notices: [],
+    castings: async (route, current) => {
+      if (current.memberId === 2) return route.fulfill({ json: [] });
+      await oldCasting.promise;
+      return route.fulfill({ json: [{ performance_id: 99, members: [{ member_id: 1 }] }] });
+    },
+  });
+  const participants = page.locator('#evaParticipantCount');
+  try {
+    await login(page);
+    await expect(participants).toHaveText('取得中');
+    await expect(page.locator('#evaCountdown .eva-segments')).toBeVisible();
+    await expect.poll(() => state.apiRequests.filter(request => request === 'GET /api/extra/castings')).toHaveLength(1);
+    const oldLoad = await page.evaluateHandle(() => ({ promise: appState.evaHomeDataView.loads.get('castings').promise }));
+    await page.locator('#evaSidebar [data-drawer-action="logout"]').click();
+    await expect(page.locator('#evaDashboard')).toHaveCount(0);
+    expect(await page.evaluate(() => evaHomeTimer)).toBeUndefined();
+    state.memberId = 2;
+    state.memberName = '別団員';
+    await login(page, '別団員');
+    await expect(participants).toHaveText('未設定');
+    oldCasting.release();
+    await oldLoad.evaluate(async ({ promise }) => { await promise.catch(() => {}); });
+    await oldLoad.dispose();
+    await expect(participants).toHaveText('未設定');
+    expect(await page.evaluate(() => appState.castings)).toEqual([]);
+    expect(state.apiRequests.filter(request => request === 'GET /api/extra/castings')).toHaveLength(2);
+  } finally {
+    oldCasting.release();
+  }
+});
+
+test('normal startup skips castings when payment is hidden', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(fixedToday));
+  const state = await prepare(page, {
+    permission: '一般', businessData: upcomingPaymentData, notices: [], menuVisibility: { 'member-payment': false },
+  });
+  await login(page);
+  await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
+  expect(state.apiRequests.filter(request => request === 'GET /api/extra/castings')).toEqual([]);
+});
+
 for (const visible of [false, true]) {
   test(`failed casting request keeps the EVA payment state safe (visible=${visible})`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date(fixedToday));
     let casts = 0;
     await prepare(page, {
-      theme: 'eva', permission: '一般', businessData: paymentData, notices: [],
+      theme: 'eva', permission: '一般', businessData: upcomingPaymentData, notices: [],
       menuVisibility: { 'member-payment': visible },
-      castings: (route) => {
+      castings: async (route) => {
         casts++;
+        expect(await page.locator('#portalStartupPanel').isHidden()).toBe(true);
+        expect(await page.locator('#evaDashboard').isVisible()).toBe(true);
         return route.fulfill({ status: 403, json: { detail: 'fixture' } });
       },
     });
     await login(page);
     await expect(page.locator('#evaNoticeCount')).toHaveText('0件');
     await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
+    await expect(page.locator('#evaParticipantCount')).toHaveText('取得できません');
+    expect(casts).toBe(1);
     if (visible) {
-      await expect.poll(() => casts).toBe(1);
       await expect(page.locator('#toastArea')).toContainText('一部データの読込に失敗しました: castings');
       await expect(page.locator('#evaPaymentValue')).toHaveText('判定待ち');
     } else {
       await expect(page.locator('#evaPaymentStatus')).toBeHidden();
       await expect(page.locator('#evaSidebar [data-home-tab="member-payment"]')).toHaveCount(0);
-      expect(casts).toBe(0);
     }
     await expect(page.locator('#evaPaymentWarning')).toBeHidden();
   });
 }
+
+test('EVA shows the earliest JST practice and updates attendance independently of castings', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(fixedToday));
+  const pendingCasting = gate();
+  const pendingAbsences = gate();
+  const data = { ...upcomingPaymentData, extras: { ...upcomingPaymentData.extras } };
+  const memberName = BOOTSTRAP_DATA.members[0].name;
+  delete data.extras.absences;
+  delete data.schedules;
+  const schedules = [
+    { id: 10, date: '2026-12-16', venue: '時刻未定の会場' },
+    { id: 20, date: '2026-12-16', start_time: '11:00', end_time: '12:30', venue: '後の合奏' },
+    { id: 30, date: '2026-12-16', time: '9:00-10:30', venue: '指揮者練習の会場' },
+    { id: 31, date: '2026-12-16', start_time: '09:00', venue: '同時刻の別会場' },
+    { id: 40, date: '2026-12-17', start_time: '08:00', venue: '翌日の本番', is_main_performance: true },
+    { id: 50, date: '2026-12-15', start_time: '09:00', venue: '昨日の合奏' },
+  ];
+  const absences = [
+    { id: 1, schedule_id: 30, member_id: 2, name: memberName, status: 'absent' },
+    { id: 2, schedule_id: 30, member_id: '1', name: memberName, status: 'late', planned_time: '09:30:00' },
+    // A legacy response with the same name must not match this ID-bearing account.
+    { id: 3, schedule_id: 40, name: memberName, status: 'present' },
+  ];
+  let casts = 0;
+  const demoCasting = [{ performance_id: 99, members: [{ member_id: 1 }] }];
+  const state = await prepare(page, {
+    theme: 'eva', businessData: data, notices: [],
+    castings: async route => {
+      if (++casts > 1) return route.fulfill({ json: demoCasting });
+      await pendingCasting.promise;
+      return route.fulfill({ status: 403, json: { detail: 'fixture' } });
+    },
+  });
+  await page.route('**/api/schedules', route => route.fulfill({ json: schedules }));
+  await page.route('**/api/extra/absences', async route => {
+    await pendingAbsences.promise;
+    await route.fulfill({ json: absences });
+  });
+  try {
+    await login(page);
+    await expect(page.locator('#evaParticipantCount')).toHaveText('取得中');
+    await expect(page.locator('#evaPracticeDetails')).toContainText('指揮者練習の会場');
+    await expect(page.locator('#evaPracticeDetails')).not.toContainText('時刻未定の会場');
+    await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 取得中');
+    pendingAbsences.release();
+    await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 遅刻 09:30');
+    expect(await page.evaluate(() => [String(appState.currentUserMemberId), currentUserMemberName()]))
+      .toEqual(['1', memberName]);
+    const reminder = page.getByRole('dialog', { name: '出欠登録のお願い' });
+    await reminder.getByRole('button', { name: '閉じる' }).click();
+    const collectionCalls = ['GET /api/extra/absences', 'GET /api/extra/castings', 'GET /api/schedules'];
+    expect(state.apiRequests.filter(request => collectionCalls.includes(request)).sort()).toEqual(collectionCalls);
+    await page.clock.setFixedTime(new Date('2026-12-16T15:00:00Z'));
+    await page.evaluate(() => renderPortalHome());
+    await expect(page.locator('#evaPracticeDetails')).toContainText('翌日の本番');
+    await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 未登録');
+  } finally {
+    pendingAbsences.release();
+    pendingCasting.release();
+  }
+  await expect(page.locator('#evaParticipantCount')).toHaveText('取得できません');
+  await expect(page.locator('#evaShortcuts').getByRole('button', { name: '練習予定' })).toBeEnabled();
+  await page.locator('#evaSidebar [data-home-tab="member-schedule"]').click();
+  await expect(page.locator('#memberScheduleTab')).toBeVisible();
+  await page.locator('.navbar-brand').click();
+  await expect(page.locator('#evaParticipantCount')).toHaveText('1名');
+  expect(casts).toBe(2);
+});
+
+test('EVA keeps the practice and participant count visible when attendance fails', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date(fixedToday));
+  const schedule = { ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-16', venue: '出欠取得失敗時の練習会場' };
+  const extras = { ...upcomingPaymentData.extras };
+  delete extras.absences;
+  const state = await prepare(page, {
+    theme: 'eva', notices: [],
+    businessData: { ...upcomingPaymentData, extras, schedules: [schedule] },
+    castings: route => route.fulfill({ json: [{ performance_id: 99, members: [{ member_id: 1 }] }] }),
+  });
+  await page.route('**/api/schedules', route => route.fulfill({ json: [schedule] }));
+  await page.route('**/api/extra/absences', route => route.fulfill({ status: 403, json: { detail: 'fixture' } }));
+  await login(page);
+  await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 取得できません');
+  await expect(page.locator('#evaPracticeDetails')).toContainText(schedule.venue);
+  await expect(page.locator('#evaParticipantCount')).toHaveText('1名');
+  await expect(page.locator('#evaCountdown .eva-segments')).toBeVisible();
+  expect(state.apiRequests.filter(request => request === 'GET /api/extra/absences')).toHaveLength(1);
+  await openCoverageMenu(page, '次回演奏会', 1440);
+  await expect(page.locator('#memberPerformanceTab')).toBeVisible();
+});
+
+test('EVA home retries a pending schedule after bootstrap-lite advances the generation', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(fixedToday));
+  const oldSchedules = gate();
+  const newSchedules = gate();
+  const { schedules: [fixture], ...data } = BOOTSTRAP_DATA;
+  const schedule = { ...fixture, date: '2026-12-16', venue: '再取得後の練習会場' };
+  const retiredSchedule = { ...schedule, venue: '更新前の練習会場' };
+  const state = await prepare(page, {
+    theme: 'eva', notices: [], businessData: { ...data, extras: { ...data.extras, absences: [] } },
+  });
+  let schedulesRequests = 0;
+  await page.route('**/api/schedules', async (route) => {
+    const first = ++schedulesRequests === 1;
+    await (first ? oldSchedules : newSchedules).promise;
+    await route.fulfill({ json: [first ? retiredSchedule : schedule] });
+  });
+  const practice = page.locator('#evaPracticeDetails');
+  try {
+    await login(page);
+    await expect(page.locator('#portalStartupPanel')).toBeHidden();
+    await expect(practice).toHaveText('取得中');
+    await expect.poll(() => schedulesRequests).toBe(1);
+
+    // Apply the lite response without the manual refresh handler's home reset.
+    const generationBefore = await page.evaluate(() => currentDeferredPortalDataGeneration());
+    await page.evaluate(() => loadEssentialData({ forceRevalidate: true }));
+    expect(state.bootstraps).toHaveLength(2);
+    expect(await page.evaluate(() => currentDeferredPortalDataGeneration())).toBeGreaterThan(generationBefore);
+    expect(schedulesRequests).toBe(1);
+
+    oldSchedules.release();
+    await expect.poll(() => schedulesRequests).toBe(2);
+    await expect(practice).toHaveText('取得中');
+    newSchedules.release();
+    await expect(practice).toContainText(schedule.venue);
+    await expect(practice).not.toContainText(retiredSchedule.venue);
+    await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 未登録');
+    expect(await page.evaluate(() => appState.schedules.map(item => item.venue))).toEqual([schedule.venue]);
+    expect(schedulesRequests).toBe(2);
+  } finally {
+    oldSchedules.release();
+    newSchedules.release();
+  }
+});
+
+test('EVA attendance keeps the four choices and reflects a registration and an edit on home', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(fixedToday));
+  const schedule = { ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-16' };
+  const ownResponse = {
+    name: BOOTSTRAP_DATA.members[0].name, member_id: 1, schedule_id: String(schedule.id), schedule_date: schedule.date,
+  };
+  const writes = [];
+  let absences = [];
+  const followup = gate();
+  let followupRequested = false;
+  await page.route('**/static/js/modules/attendance_followup.js?*', async route => {
+    followupRequested = true;
+    await followup.promise;
+    await route.continue();
+  });
+  await prepare(page, {
+    theme: 'eva', permission: '一般', notices: [],
+    businessData: { ...BOOTSTRAP_DATA, schedules: [schedule] },
+  });
+  await page.route('**/api/schedules', (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    return route.fulfill({ json: [schedule] });
+  });
+  await page.route('**/api/extra/absences', (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: absences });
+    const body = route.request().postDataJSON();
+    writes.push({ method: route.request().method(), body });
+    absences = [{ id: 11, ...body }];
+    return route.fulfill({ json: absences[0] });
+  });
+  await page.route('**/api/extra/absences/11', (route) => {
+    const body = route.request().postDataJSON();
+    writes.push({ method: route.request().method(), body });
+    absences = [{ id: 11, ...body }];
+    return route.fulfill({ json: absences[0] });
+  });
+  const attendance = page.locator('#evaAttendance');
+  const scheduleTab = page.locator('#memberScheduleTab');
+  const card = scheduleTab.locator('#memberSchedInfo .schedule-card').filter({
+    has: page.locator(`[data-google-calendar="${schedule.id}"]`),
+  });
+  const form = card.locator(`[data-attendance-form][data-attendance-schedule-id="${schedule.id}"]`);
+  const time = form.locator('[data-attendance-time]');
+  const save = form.locator('[data-attendance-save]');
+  const radio = (name) => form.getByRole('radio', { name, exact: true });
+  const expectRadioLayout = async () => {
+    const radios = form.getByRole('radio');
+    await expect(radios).toHaveCount(4);
+    expect(await radios.evaluateAll(inputs => inputs.map(input => input.value)))
+      .toEqual(['present', 'absent', 'late', 'leave_early']);
+    await radio('出席').check();
+    for (const name of ['出席', '欠席', '遅刻', '早退']) {
+      await expect(radio(name)).toHaveCSS('border-radius', '0px');
+      await expect(radio(name)).toHaveCSS('border-top-style', 'solid');
+    }
+    await expect(radio('出席')).toHaveCSS('background-image', /radial-gradient/);
+    const positions = await radios.evaluateAll(inputs => inputs.map(input => input.getBoundingClientRect().top));
+    expect(positions).toEqual([...new Set(positions)].sort((a, b) => a - b));
+  };
+  try {
+    await login(page);
+    await expect(attendance).toHaveText('作戦参加予定: 未登録');
+    await openCoverageMenu(page, '練習予定', 1440);
+    await expect(scheduleTab).toBeVisible();
+    await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('schedules'))).toBe(true);
+    await expect(card).toBeVisible();
+    await expect(form).toBeVisible();
+    await expect.poll(() => followupRequested).toBe(true);
+    await expect(form.locator('[data-attendance-status-grid]')).toBeVisible();
+    await expectRadioLayout();
+  } finally {
+    followup.release();
+  }
+  await expect(form.locator('.attendance-status-layout')).toBeVisible();
+  const reminder = page.getByRole('dialog', { name: '出欠登録のお願い' });
+  await expect(reminder).toBeVisible();
+  await reminder.getByRole('button', { name: '閉じる' }).click();
+  await expect(reminder).toBeHidden();
+  await expectRadioLayout();
+  await radio('出席').press('ArrowDown');
+  await expect(radio('欠席')).toBeChecked();
+  await radio('欠席').press('ArrowDown');
+  await expect(radio('遅刻')).toBeChecked();
+  await expect(time).toBeVisible();
+  await expect(save).toHaveText('登録');
+  await save.click();
+  await expect(page.locator('#toastArea')).toContainText('予定時刻を入力してください');
+  expect(writes).toEqual([]);
+  await time.fill('14:00');
+  await radio('出席').check();
+  await expect(time).toBeHidden();
+  await expect(time).toHaveValue('');
+  await radio('遅刻').check();
+  await time.fill('14:00');
+  await save.click();
+  await expect(save).toHaveText('変更');
+  await page.locator('.navbar-brand').click();
+  await expect(attendance).toHaveText('作戦参加予定: 遅刻 14:00');
+
+  await openCoverageMenu(page, '練習予定', 1440);
+  await expect(radio('遅刻')).toBeChecked();
+  await expect(time).toHaveValue('14:00');
+  await radio('早退').check();
+  await time.fill('15:00');
+  await radio('欠席').check();
+  await expect(time).toBeHidden();
+  await expect(time).toHaveValue('');
+  await radio('早退').check();
+  await expect(time).toBeVisible();
+  const missingTime = page.locator('#toastArea').getByText('予定時刻を入力してください', { exact: true });
+  await save.click();
+  await expect(missingTime.last()).toBeVisible();
+  expect(writes).toHaveLength(1);
+  await time.fill('15:00');
+  await save.click();
+  await expect(page.locator('#toastArea').getByText('出欠を登録しました', { exact: true }).last()).toBeVisible();
+  await page.locator('.navbar-brand').click();
+  await expect(attendance).toHaveText('作戦参加予定: 早退 15:00');
+  expect(writes).toEqual([
+    { method: 'POST', body: { ...ownResponse, status: 'late', planned_time: '14:00' } },
+    { method: 'PUT', body: { ...ownResponse, status: 'leave_early', planned_time: '15:00' } },
+  ]);
+});
 
 test('EVA countdown uses JST dates and accessible seven-segment values', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-12-16T02:59:00Z') });
@@ -493,48 +837,105 @@ test('EVA countdown uses JST dates and accessible seven-segment values', async (
   });
   await login(page);
   const countdown = page.locator('#evaCountdown');
-  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '365日 5時間 20分');
-  await expect(countdown.locator('.eva-segments > g:has(path)')).toHaveCount(7);
+  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '365日 5時間 20分 0秒');
+  await expect(countdown.locator('.eva-segments > g:has(path)')).toHaveCount(11);
   await expect(countdown.locator('.eva-segment-lit').first()).toHaveCSS('fill', 'rgb(255, 77, 67)');
   await expect(countdown).toContainText('市民ホール');
-  await expect(countdown).toContainText('開場 16:45');
-  await expect(countdown).toContainText('開演 17:20');
+  await expect(countdown).toContainText('開場16:45');
+  await expect(countdown).toContainText('開演17:20');
   await expect(page.locator('#evaPieceCount')).toHaveText('2曲');
-  await expect(page.locator('#evaMemberCount')).toHaveText('1件');
+  await expect(countdown.getByRole('img')).toHaveAttribute('data-digits', '365:05:20:00.00');
+  const originalClock = await countdown.getByRole('img').elementHandle();
+  await page.clock.runFor(10);
+  await expect(countdown.getByRole('img')).toHaveAttribute('data-digits', '365:05:19:59.99');
+  expect(await originalClock.evaluate(svg => svg.isConnected)).toBe(true);
+  await originalClock.dispose();
+  await openCoverageMenu(page, '次回演奏会', 1440);
+  const performanceClock = page.locator('#evaPerformanceCountdown');
+  await expect(performanceClock.getByRole('img')).toHaveAttribute('data-digits', '365:05:19:59.99');
+  const visibility = (hidden) => page.evaluate((value) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  await visibility(true);
+  expect(await page.evaluate(() => evaHomeTimer)).toBeUndefined();
+  await page.clock.runFor(1000);
+  await expect(performanceClock.getByRole('img')).toHaveAttribute('data-digits', '365:05:19:59.99');
+  await visibility(false);
+  await expect(performanceClock.getByRole('img')).toHaveAttribute('data-digits', '365:05:19:58.99');
+  await page.clock.setSystemTime(new Date('2026-12-16T03:00:00.010Z'));
+  await page.locator('#evaSidebar [data-home-tab="member-home"]').click();
 
-  const update = (performances) => page.evaluate((items) => {
-    appState.performances = items;
-    renderPortalHome();
-  }, performances);
+  const update = async (performances, text, digits) => {
+    await page.evaluate((items) => {
+      appState.performances = items;
+      renderMemberPerformances();
+      renderPortalHome();
+    }, performances);
+    const check = async (clock) => {
+      if (text) await expect(clock).toContainText(text);
+      if (digits) await expect(clock.getByRole('img')).toHaveAttribute('data-digits', digits);
+      else await expect(clock.getByRole('img')).toHaveCount(0);
+      await expect(clock).not.toContainText(/NaN|Invalid Date/);
+    };
+    await check(countdown);
+    await openCoverageMenu(page, '次回演奏会', 1440);
+    await check(performanceClock);
+    await page.locator('#evaSidebar [data-home-tab="member-home"]').click();
+  };
   const today = { ...future, id: 2, date: '2026-12-16', start_time: '13:20' };
-  await update([future, today]);
+  await update([future, today], '本番当日', '00:01:19:59.99');
   await expect(countdown).toContainText('本番当日');
-  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 1時間 20分');
-  await page.clock.runFor(60000);
-  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 1時間 19分');
+  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 1時間 19分 59秒');
+  await expect(countdown.getByRole('img')).toHaveAttribute('data-digits', '00:01:19:59.99');
+  await page.clock.runFor(1000);
+  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 1時間 19分 58秒');
+  await expect(countdown.getByRole('img')).toHaveAttribute('data-digits', '00:01:19:58.99');
   await page.clock.setFixedTime(new Date('2026-12-16T05:00:00Z'));
   await page.locator('#evaSidebar [data-home-tab="member-schedule"]').click();
   await expect.poll(() => page.evaluate(() => evaHomeTimer === undefined)).toBe(true);
   await page.locator('#evaSidebar [data-home-tab="member-home"]').click();
-  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 0時間 0分');
-  await update([{ ...today, start_time: '25:00' }]);
-  await expect(countdown).toContainText('0日 / 開演時刻未定');
-  await update([{ ...today, date: '2026-02-30' }]);
-  await expect(countdown).toHaveText('本番日未定');
-  await update([{ ...today, date: '2026-12-15' }]);
-  await expect(countdown).toHaveText('次回演奏会情報なし');
-  await update([]);
-  await expect(countdown).toHaveText('次回演奏会情報なし');
-  await expect(countdown).not.toContainText(/NaN|Invalid Date/);
+  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 0時間 0分 0秒');
+  await update([{ ...today, start_time: '25:00' }], '0日 / 開演時刻未定');
+  await update([{ ...today, date: '2026-02-30' }], '本番日未定');
+  await update([{ ...today, date: '2026-12-15' }], '次回演奏会情報なし');
+  await update([], '次回演奏会情報なし');
   await page.clock.setFixedTime(new Date('2026-12-16T15:05:00Z'));
-  await update([{ ...today, date: '2026-12-17', start_time: '00:15', pieces: [] }]);
+  await update([{ ...today, date: '2026-12-17', start_time: '00:15', pieces: [] }], '本番当日', '00:00:10:00.00');
   await expect(page.locator('#evaToday')).toHaveAttribute('datetime', '2026-12-17');
   await expect(countdown).toContainText('本番当日');
-  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 0時間 10分');
+  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 0時間 10分 0秒');
   await expect(page.locator('#evaPieceCount')).toHaveText('0曲');
   await page.clock.setFixedTime(new Date('2026-12-16T15:15:00Z'));
-  await update([{ ...today, date: '2026-12-17', start_time: '00:15' }]);
-  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 0時間 0分');
+  await update([{ ...today, date: '2026-12-17', start_time: '00:15' }], '本番当日', '00:00:00:00.00');
+  await expect(countdown.getByRole('img')).toHaveAttribute('aria-label', '0日 0時間 0分 0秒');
+});
+
+test('the displayed EVA performance clock selects a new concert at JST midnight', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-16T14:59:00Z') });
+  await page.clock.pauseAt(new Date('2026-12-16T14:59:59Z'));
+  const first = { id: 1, date: '2026-12-16', start_time: '14:00', title: '前日の公演', pieces: [] };
+  const next = { id: 2, date: '2026-12-17', start_time: '00:15', title: '新しい作戦目標', pieces: [] };
+  const state = await prepare(page, {
+    theme: 'eva', notices: [],
+    businessData: { ...BOOTSTRAP_DATA, schedules: [], performances: [first, next] },
+  });
+  await login(page);
+  await expect(page.locator('#evaPerformanceTitle')).toHaveText(first.title);
+  await expect(page.locator('#evaPracticeDetails')).toHaveText('予定なし');
+  await expect(page.locator('#evaAttendance')).toBeHidden();
+  await openCoverageMenu(page, '次回演奏会', 1440);
+  const clock = page.locator('#evaPerformanceCountdown .eva-segments');
+  await expect(clock).toHaveAttribute('data-digits', '00:00:00:00.00');
+  const apiFrom = state.apiRequests.length;
+  await page.clock.runFor(1000);
+  await expect(clock).toHaveAttribute('data-digits', '00:00:15:00.00');
+  await expect(page.locator('#memberPerfInfo .eva-performance h5')).toHaveText([next.title]);
+  expect(state.apiRequests.slice(apiFrom).filter(request =>
+    ['GET /api/schedules', 'GET /api/extra/absences', 'GET /api/extra/castings'].includes(request))).toEqual([]);
+  await page.locator('#evaSidebar [data-home-tab="member-home"]').click();
+  await expect(page.locator('#evaPerformanceTitle')).toHaveText(next.title);
+  await expect(page.locator('#evaCountdown .eva-segments')).toHaveAttribute('data-digits', '00:00:15:00.00');
 });
 
 test('EVA notices show five rows in existing order and open a detail by keyboard', async ({ page }) => {
@@ -554,6 +955,8 @@ test('EVA notices show five rows in existing order and open a detail by keyboard
   const table = page.locator('#portalHomeAnnouncements table');
   await expect(table.getByRole('columnheader')).toHaveText(['日付', '件名']);
   await expect(table.getByRole('button')).toHaveText(['通達 6', '通達 5', '通達 4', '通達 3', '通達 2']);
+  await expect(page.locator('#evaStatus dt').filter({ hasText: '通知情報' })).toHaveCount(1);
+  await expect(page.locator('.portal-home-section:has(#portalHomeAnnouncements) h2')).toHaveText('通知情報');
   await expect(page.locator('#evaNoticeCount')).toHaveText('6件');
   const latest = table.getByRole('button', { name: '通達 6' });
   await latest.focus();
@@ -576,7 +979,7 @@ test('EVA distinguishes failed notice loading from an empty received collection'
   await login(page);
   await expect(page.locator('#portalHomeAnnouncements')).toContainText('お知らせを取得できませんでした');
   await expect(page.locator('#evaNoticeCount')).toHaveText('未取得');
-  await expect(page.locator('#evaMemberCount')).toHaveText('0件');
+  await expect(page.locator('#evaParticipantCount')).toHaveText('未設定');
   await expect(page.locator('#portalNoticeHistoryBtn')).toBeVisible();
 });
 
@@ -641,15 +1044,27 @@ for (const width of [1440, 1280, 390]) {
   test(`normal home and drawer match after EVA at width=${width}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 850 });
     await page.clock.setFixedTime(new Date(fixedToday));
+    const extras = { ...BOOTSTRAP_DATA.extras };
+    delete extras.castings;
+    const schedules = [{ ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-27' }];
     const state = await prepare(page, {
       businessData: {
-        ...BOOTSTRAP_DATA,
-        performances: [{ ...BOOTSTRAP_DATA.performances[0], date: '2026-12-16' }],
+        ...BOOTSTRAP_DATA, extras, schedules,
+        performances: [{ ...BOOTSTRAP_DATA.performances[0], date: '2026-12-16', start_time: '14:00' }],
       },
+      castings: route => route.fulfill({ json: [
+        { performance_id: 1, members: [{ member_id: 1 }, { member_id: '1' }],
+          extras: [{ name: ' 客演 ', part: 'Violin' }] },
+        { performance_id: 1, members: [{ member_id: '1' }, { member_id: 2 }],
+          extras: [{ name: '客演', part: 'Violin' }, { name: '客演', part: 'Cello' }, { name: ' ', part: 'Cello' }] },
+        { performance_id: 2, members: [{ member_id: 3 }] },
+      ] }),
       notices: [{ id: 1, date: '2026-12-16', title: '練習のお知らせ', content: '本文' }],
     });
+    await page.route('**/api/schedules', route => route.fulfill({ json: schedules }));
     await login(page);
     await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
+    await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('schedules'))).toBe(true);
     const capture = async () => {
       const toggle = page.locator('#portalDrawerToggle');
       const drawerMenu = page.locator('#portalDrawerMenu');
@@ -674,16 +1089,32 @@ for (const width of [1440, 1280, 390]) {
       return { home, drawer };
     };
     const before = await capture();
+    await expect(page.locator('.portal-home-section:has(#portalHomeAnnouncements) h2')).toHaveText('お知らせ');
     const from = state.apiRequests.length;
+    const businessCalls = (fromIndex) => state.apiRequests.slice(fromIndex).filter((request) =>
+      request !== 'PUT /api/auth/theme' && request !== 'POST /api/system/access-logs');
     await openSettings(page);
     await page.getByLabel('EVA', { exact: true }).check();
     await page.locator('#portalThemeSave').click();
     await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
+    expect(businessCalls(from)).toEqual([]);
+    const evaHomeFrom = state.apiRequests.length;
     await page.locator('.navbar-brand').click();
     await expect(page.locator('#evaDashboard')).toBeVisible();
     await expect(page.locator('#evaBrand')).toBeVisible();
     await expect(page.locator('#portalHomeAnnouncements table')).toContainText('練習のお知らせ');
+    await expect(page.locator('#evaParticipantCount')).toHaveText('4名');
+    await expectWithinPageWidth(page.locator('#evaCountdown .eva-segments'));
+    const attendance = page.locator('#evaAttendance');
+    await expect(attendance).toHaveText('作戦参加予定: 未登録');
+    await expectWithinPageWidth(attendance);
+    await expectPageWidth(page);
+    await expect(page.locator('.portal-home-section:has(#portalHomeAnnouncements) h2')).toHaveText('通知情報');
+    await expect(page.locator('#evaShortcuts button')).toHaveText(['練習予定', '練習指示', '録音部屋']);
+    expect(businessCalls(evaHomeFrom)).toEqual(['GET /api/extra/castings']);
+    const returnFrom = state.apiRequests.length;
     await openSettings(page);
+    expect(businessCalls(returnFrom)).toEqual([]);
     await page.getByLabel('通常', { exact: true }).check();
     await page.locator('#portalThemeSave').click();
     await expect(themeRoot(page)).not.toHaveAttribute('data-portal-theme', 'eva');
@@ -693,9 +1124,10 @@ for (const width of [1440, 1280, 390]) {
       await expect(page.locator(`#${id}`)).toBeHidden();
     }
     await expect(themeRoot(page)).not.toHaveAttribute('data-eva-fonts');
+    await expect(page.locator('.portal-home-section:has(#portalHomeAnnouncements) h2')).toHaveText('お知らせ');
     expect(await page.evaluate(() => {
       const containers = ['evaBrand', 'evaSidebar', 'evaDashboard'].map((id) => document.getElementById(id));
-      const elements = containers.flatMap((container) =>
+      const elements = containers.filter(Boolean).flatMap((container) =>
         [...container.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')]);
       return elements.every((element) => {
         element.focus();
@@ -714,9 +1146,7 @@ for (const width of [1440, 1280, 390]) {
       }
       expect.soft(matches, `Normal ${surface} screenshot matches after EVA`).toBe(true);
     }
-    const businessCalls = state.apiRequests.slice(from).filter((request) =>
-      request !== 'PUT /api/auth/theme' && request !== 'POST /api/system/access-logs');
-    expect(businessCalls).toEqual([]);
+    expect(businessCalls(returnFrom)).toEqual([]);
   });
 }
 
@@ -1130,6 +1560,81 @@ async function openCoverageMenu(page, name, width) {
     .getByRole('button', { name, exact: true }).click();
 }
 
+for (const width of [1440, 390]) {
+  test('EVA menu headings and actions at ' + width + 'px', async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await prepare(page, { theme: 'eva', permission: '一般', menuVisibility: { 'member-practice-instruction': false } });
+    await login(page);
+    if (width === 390) await page.locator('#portalDrawerToggle').click();
+    const menu = page.locator(width === 390 ? '#portalDrawerMenu' : '#evaSidebar');
+    await expect(menu.locator('.portal-menu-group h3')).toHaveText(['訓練', '作戦', '人員', '組織', '記録', '設定']);
+    for (const [action, color] of [['manual', 'rgb(240, 135, 36)'], ['logout', 'rgb(255, 77, 67)'], ['reload', 'rgb(94, 227, 155)']]) {
+      const button = menu.locator('[data-drawer-action="' + action + '"]');
+      await expect(button).toHaveCSS('color', color);
+      await button.press('Tab');
+      await button.focus();
+      await expect(button).toHaveCSS('background-color', color);
+      await button.evaluate(element => element.blur());
+      await button.hover();
+      await expect(button).toHaveCSS('background-color', color);
+      await expect(button).toHaveCSS('color', 'rgb(22, 16, 20)');
+    }
+    await expect(page.locator('#evaShortcuts button')).toHaveText(['練習予定', '録音部屋']);
+    await expect(page.locator('.eva-home-heading p')).toContainText('次期作戦目標:');
+    await expect(page.locator('.eva-home-heading p')).toHaveCSS('font-family', /Mincho/);
+    await expect(page.locator('#evaShortcuts button').first()).toHaveCSS('font-family', /Mincho/);
+    await expect(menu.locator('[data-home-tab="member-practice-instruction"], [data-home-admin], [data-home-system]'))
+      .toHaveCount(0);
+    await menu.locator('[data-drawer-action="manual"]').click();
+    await expect(page.locator('#memberManualTab')).toBeVisible();
+  });
+}
+
+test('saved theme changes redraw the performance opened from the menu', async ({ page }, testInfo) => {
+  const width = testInfo.project.use.viewport?.width || 1440;
+  await page.clock.setFixedTime(new Date(fixedToday));
+  const flyer = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const performance = {
+    ...BOOTSTRAP_DATA.performances[0], date: '2026-12-16', title: '奏オケ次回演奏会'.repeat(8),
+    start_time: '14:00:00', open_time: '13:30:00', venue: '奏オケ市民文化ホール'.repeat(8),
+    conductor: '指揮者テスト'.repeat(8), flyer_image: flyer,
+    pieces: [{ title: '交響曲第7番'.repeat(10), composer: 'ベートーヴェン', is_encore: true }],
+  };
+  const later = { id: 2, date: '2026-12-18', title: '別の公演', pieces: [] };
+  await prepare(page, { businessData: { ...BOOTSTRAP_DATA, performances: [later, performance] }, notices: [] });
+  await login(page);
+  await openCoverageMenu(page, '次回演奏会', width);
+  const details = page.locator('#memberPerfInfo');
+  await expect(details.locator('.countdown-banner')).toHaveText('本番当日！頑張りましょう！！');
+  const normalDetails = await details.innerHTML();
+  for (const theme of ['EVA', '通常']) {
+    await openSettings(page, true);
+    await page.getByLabel(theme, { exact: true }).check();
+    await page.locator('#portalThemeSave').click();
+    if (theme === 'EVA') await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
+    else await expect(themeRoot(page)).not.toHaveAttribute('data-portal-theme');
+    await openCoverageMenu(page, '次回演奏会', width);
+    if (theme === 'EVA') {
+      await expect(details.locator('.eva-performance h5')).toHaveText([later.title, performance.title]);
+      const article = details.locator('.eva-performance').filter({ hasText: performance.title });
+      await expect(article.locator('dt')).toHaveText(['DATE', 'OPEN', 'START', 'LOCATION']);
+      await expect(article.locator('dd')).toHaveText([/2026\/12\/16/, '13:30', '14:00', performance.venue]);
+      await expect(article.locator('.eva-conductor')).toHaveText('作戦総指揮: ' + performance.conductor);
+      await expect(article.locator('.eva-piece-table tbody td')).toHaveText('ベートーヴェン: ' + performance.pieces[0].title + '(アンコール)');
+      await expect(article.locator('.eva-piece-table tbody th')).toHaveText('01');
+      await expect(article.getByAltText('チラシ画像')).toHaveAttribute('src', flyer);
+      await expect(article.getByAltText('チラシ画像')).toHaveAttribute('loading', 'lazy');
+      await expect(details.locator('.eva-performance').first().locator('dd').nth(2)).toHaveText('未定');
+      await expect(details.locator('.eva-segments')).toHaveAttribute('data-digits', '00:02:00:00.00');
+      await expectPageWidth(page);
+    } else {
+      await expect(details.locator('.eva-performance, #evaPerformanceCountdown')).toHaveCount(0);
+      expect(await details.innerHTML()).toBe(normalDetails);
+      expect(await page.evaluate(() => evaHomeTimer)).toBeUndefined();
+    }
+  }
+});
+
 async function applyCoverageTheme(page, theme) {
   await page.evaluate((value) => receivePortalTheme(value), theme);
   if (theme === 'eva') await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
@@ -1142,24 +1647,48 @@ async function expectPageWidth(page) {
     .toBeLessThanOrEqual(1);
 }
 
-async function compareThemeRoundTrip(page, surface, testInfo, name) {
+async function expectWithinPageWidth(control) {
+  await expect(control).toBeVisible();
+  await expect.poll(() => control.evaluate((element) => {
+    const { left, right } = element.getBoundingClientRect();
+    return left >= -1 && right <= document.documentElement.clientWidth + 1;
+  })).toBe(true);
+}
+
+async function compareThemeRoundTrip(page, surface, testInfo, name, expectCaptureState) {
   const capture = async () => {
     await expect(surface).toBeVisible();
     await expect(page.locator('#portalDrawer')).toBeHidden();
     await expect(themeRoot(page)).not.toHaveAttribute('data-eva-fonts');
+    await expectCaptureState?.();
     await page.mouse.move(0, 0);
-    await surface.evaluate(async (element) => {
+    await surface.evaluate(() => {
       document.activeElement?.blur();
-      // EVA can move the scroll anchor on narrow screens. Start both captures
-      // from the same position before Playwright scrolls the card into view.
+      // EVA can move the scroll anchor on narrow screens.
       window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    });
+    // Settle the scrolled position before waiting for the capture frames.
+    await surface.scrollIntoViewIfNeeded();
+    await surface.evaluate(async (element) => {
       await document.fonts.ready;
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const transitions = element.getAnimations({ subtree: true })
         .filter((animation) => animation instanceof CSSTransition);
       await Promise.allSettled(transitions.map((animation) => animation.finished));
     });
-    return surface.screenshot({ animations: 'disabled', caret: 'hide' });
+    const screenshot = () => surface.screenshot({ animations: 'disabled', caret: 'hide' });
+    let frame = await screenshot();
+    if (expectCaptureState) {
+      // The native player and surrounding controls can repaint after a layout
+      // change. Wait for identical consecutive captures in this theme.
+      await expect.poll(async () => {
+        const nextFrame = await screenshot();
+        const stable = frame.equals(nextFrame);
+        frame = nextFrame;
+        return stable;
+      }).toBe(true);
+    }
+    return frame;
   };
   const before = await capture();
   await applyCoverageTheme(page, 'eva');
@@ -1182,9 +1711,10 @@ for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 850 });
     await page.clock.setFixedTime(new Date(fixedToday));
     const schedules = [{ ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-27' }];
+    const performances = [{ ...BOOTSTRAP_DATA.performances[0], date: '2026-12-27', start_time: '14:00' }];
     await prepare(page, {
       permission: '一般',
-      businessData: { ...BOOTSTRAP_DATA, schedules },
+      businessData: { ...BOOTSTRAP_DATA, schedules, performances },
       notices: [{ id: 1, date: '2026-12-16', title: '練習のお知らせ', content: '集合時刻を確認してください。' }],
     });
     await page.route('**/api/schedules', (route) => route.fulfill({ json: schedules }));
@@ -1207,6 +1737,8 @@ for (const width of [1440, 390]) {
       } });
     });
     await login(page);
+    await openCoverageMenu(page, '次回演奏会', width);
+    await compareThemeRoundTrip(page, page.locator('#memberPerformanceTab .card'), testInfo, 'member-performance');
     await openCoverageMenu(page, '練習予定', width);
     await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
     const practice = page.locator('#memberSchedInfo .schedule-card').first();
@@ -1287,8 +1819,13 @@ for (const width of [1440, 390]) {
     await openCoverageMenu(page, '練習予定', width);
     const form = practice.locator('[data-attendance-form]');
     await form.getByRole('radio', { name: '遅刻', exact: true }).check();
-    await expect(form.getByRole('radio', { name: '遅刻', exact: true })).toHaveCSS('background-color', 'rgb(240, 135, 36)');
+    const late = form.getByRole('radio', { name: '遅刻', exact: true });
+    await expect(late).toHaveCSS('border-radius', '0px');
+    await expect(late).toHaveCSS('background-image', /radial-gradient/);
+    const rows = await form.getByRole('radio').evaluateAll(radios => radios.map(radio => radio.getBoundingClientRect().top));
+    expect(new Set(rows).size).toBe(4);
     await expect(form.locator('[data-attendance-time]')).toBeVisible();
+    await expectWithinPageWidth(form.locator('[data-attendance-time]'));
     await form.getByRole('radio', { name: '出席', exact: true }).check();
     await expect(form.locator('[data-attendance-time]')).toBeHidden();
     const absent = practice.getByRole('tab', { name: /^欠席/ });
@@ -1330,7 +1867,23 @@ for (const width of [1440, 390]) {
     wave.writeUInt16LE(16, 34);
     wave.write('data', 36);
     wave.writeUInt32LE(wave.length - 44, 40);
-    await page.route('**/api/recordings/play/**', (route) => route.fulfill({ contentType: 'audio/wav', body: wave }));
+    await page.route('**/api/recordings/play/**', (route) => {
+      const range = route.request().headers().range;
+      const headers = { 'Accept-Ranges': 'bytes' };
+      if (!range) return route.fulfill({ headers, contentType: 'audio/wav', body: wave });
+
+      const match = /^bytes=(\d+)-(\d*)$/.exec(range);
+      const start = match ? Number(match[1]) : wave.length;
+      const end = match?.[2] ? Math.min(Number(match[2]), wave.length - 1) : wave.length - 1;
+      if (start > end) {
+        return route.fulfill({ status: 416, headers: { ...headers, 'Content-Range': `bytes */${wave.length}` } });
+      }
+      return route.fulfill({
+        status: 206, contentType: 'audio/wav',
+        headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${wave.length}` },
+        body: wave.subarray(start, end + 1),
+      });
+    });
     await openCoverageMenu(page, '録音部屋', width);
     const recordings = page.locator('#memberRecordingTab');
     const filter = recordings.locator('#memberRecordingQueryFilter');
@@ -1358,18 +1911,89 @@ for (const width of [1440, 390]) {
     await expect(play).toHaveText('一時停止');
     await expect(play).toHaveCSS('border-top-color', 'rgb(240, 135, 36)');
     const audio = recordings.locator('.recording-player-area audio');
+    const playback = recordings.locator('.eva-recording-bar');
+    await expect(playback).toBeVisible();
+    const seek = playback.getByRole('slider', { name: '再生位置' });
+    await expect(seek).toBeEnabled();
+    await expectWithinPageWidth(seek);
+    await expect(playback.locator('.eva-recording-time')).toContainText('/ 0:30');
+    await playback.getByRole('button', { name: '一時停止', exact: true }).click();
+    await expect(audio).toHaveJSProperty('paused', true);
+    await expect.poll(() => audio.evaluate((element) => {
+      const { seekable } = element;
+      for (let i = 0; i < seekable.length; i += 1) {
+        if (seekable.start(i) <= 10 && 10 <= seekable.end(i)) return true;
+      }
+      return false;
+    })).toBe(true);
+    const seekToTen = () => audio.evaluate((element) => new Promise((resolve) => {
+      element.addEventListener('seeked', () => resolve(), { once: true });
+      const slider = element.parentElement.querySelector('.eva-recording-bar input[type="range"]');
+      slider.value = '10';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+    }));
+    await seekToTen();
+    await expect(audio).toHaveJSProperty('currentTime', 10);
+    await expect(playback.locator('.eva-recording-time')).toHaveText('0:10 / 0:30');
+    await expect(seek).toHaveAttribute('aria-valuetext', '0:10');
+    await seek.press('Home');
+    await expect.poll(() => audio.evaluate((element) => !element.seeking && element.currentTime === 0)).toBe(true);
+    await expect(playback.locator('.eva-recording-time')).toHaveText('0:00 / 0:30');
+    await expect(seek).toHaveAttribute('aria-valuetext', '0:00');
+    await seekToTen();
+    await playback.getByRole('button', { name: '再生', exact: true }).click();
+    await expect(audio).toHaveJSProperty('paused', false);
+    expect(await audio.evaluate((element) => element.currentTime)).toBeGreaterThanOrEqual(10);
+    await expectPageWidth(page);
+    const nativeControls = playback.getByRole('button', { name: '標準コントロール' });
+    await expect(nativeControls).toHaveAttribute('aria-expanded', 'false');
+    await nativeControls.click();
+    await expect(nativeControls).toHaveAttribute('aria-expanded', 'true');
     await expect(audio).toBeVisible();
+    await expect(audio).toHaveJSProperty('controls', true);
     const source = await audio.getAttribute('src');
     expect(new URL(source, 'https://portal.test').pathname)
       .toBe(new URL(BOOTSTRAP_DATA.recordings.files[0].play_url, 'https://portal.test').pathname);
+    await nativeControls.click();
+    await expect(nativeControls).toHaveAttribute('aria-expanded', 'false');
+    await expect(audio).toBeHidden();
+    const positionBeforeNormal = await audio.evaluate((element) => element.currentTime);
+    const playingAudio = await audio.elementHandle();
     await applyCoverageTheme(page, 'normal');
     await expect(pieceGroup).toHaveJSProperty('open', true);
     await expect(play).toHaveText('一時停止');
+    await expect(playback).toHaveCount(0);
+    await expect(audio).toBeVisible();
+    await expect(audio).toHaveJSProperty('controls', true);
     await expect(audio).toHaveAttribute('src', source);
     await expect(audio).toHaveJSProperty('paused', false);
+    expect(await playingAudio.evaluate(element => element === document.querySelector('#songTreeMember audio'))).toBe(true);
+    await playingAudio.dispose();
+    expect(await audio.evaluate((element) => element.currentTime)).toBeGreaterThanOrEqual(positionBeforeNormal);
+    await expect.poll(() => audio.evaluate((element) => element.currentTime)).toBeGreaterThan(positionBeforeNormal);
     await play.click();
     await expect(play).toHaveText('再生');
     await expect(audio).toHaveJSProperty('paused', true);
+    // Capture the paused native timeline at its midpoint so Chromium's thumb
+    // alignment after a layout change does not shift the progress edge.
+    const capturePosition = 15;
+    await audio.evaluate((element, position) => new Promise((resolve) => {
+      if (!element.seeking && element.currentTime === position) return resolve();
+      element.addEventListener('seeked', () => resolve(), { once: true });
+      element.currentTime = position;
+    }), capturePosition);
+    await compareThemeRoundTrip(page, recordings, testInfo, 'member-recordings', async () => {
+      await expect(pieceGroup).toHaveJSProperty('open', true);
+      await expect(play).toHaveText('再生');
+      await expect(playback).toHaveCount(0);
+      await expect(audio).toBeVisible();
+      await expect(audio).toHaveJSProperty('controls', true);
+      await expect(audio).toHaveJSProperty('paused', true);
+      await expect(audio).toHaveJSProperty('seeking', false);
+      await expect(audio).toHaveJSProperty('currentTime', capturePosition);
+      await expect(audio).toHaveJSProperty('duration', 30);
+      await expect(audio).toHaveAttribute('src', source);
+    });
     const dialog = page.locator('.sheet-save-dialog');
     try {
       await dateDownload.click();

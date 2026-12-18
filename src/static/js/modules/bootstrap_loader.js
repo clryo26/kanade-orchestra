@@ -423,8 +423,60 @@ function evaCollectionReceived(name) {
     return evaCollectionReceipts.get(name) === portalExtraAuthContext();
 }
 
+let evaScheduleRequest;
+
+function loadSharedEvaSchedules(options) {
+    const context = portalExtraContext();
+    if (evaScheduleRequest?.context === context && !options._forceRevalidate) return evaScheduleRequest.promise;
+    return loadSchedules(options);
+}
+
+function evaHomeVisible() {
+    return typeof evaThemeActive === 'function' && evaThemeActive()
+        && $('memberPanel')?.hidden === false && $('memberHomeTab')?.hidden === false;
+}
+
+function resetEvaHomeDataView() {
+    appState.evaHomeDataView = null;
+}
+
+function evaHomeCollectionLabel(name) {
+    return appState.evaHomeDataView?.loads.get(name)?.failed ? '取得できません' : '取得中';
+}
+
+function syncEvaHomeDataLoads() {
+    if (!evaHomeVisible()) {
+        resetEvaHomeDataView();
+        return;
+    }
+    const auth = portalExtraAuthContext();
+    if (appState.evaHomeReadyAuth !== auth) return;
+    if (appState.evaHomeDataView?.auth !== auth) appState.evaHomeDataView = { auth, loads: new Map() };
+    const view = appState.evaHomeDataView;
+    // Separate collection promises let a slow or failed assignment request
+    // leave the schedule and attendance display usable.
+    const names = ['schedules', 'absences'];
+    if (evaPerformanceAt(new Date()).performance?.id) names.push('castings');
+    for (const name of names) {
+        if (view.loads.has(name) || evaCollectionReceived(name)) continue;
+        const options = { _requestOrigin: 'automatic' };
+        const entry = {};
+        view.loads.set(name, entry);
+        const refresh = () => {
+            if (appState.evaHomeDataView !== view || auth !== portalExtraAuthContext() || !evaHomeVisible()) return;
+            entry.failed = !evaCollectionReceived(name);
+            renderEvaHomeData();
+        };
+        entry.promise = name === 'schedules' ? loadSharedEvaSchedules(options) : loadExtraData([name], options);
+        if (name !== 'schedules') entry.promise.then(refresh, refresh);
+    }
+    renderEvaHomeData();
+}
+
 function resetPortalDataForAccountChange() {
     evaCollectionReceipts.clear();
+    resetEvaHomeDataView();
+    appState.evaHomeReadyAuth = null;
     window.PortalBowings?.reset?.();
     // Replace account-specific arrays without mutating cached/shared data.
     // Keep common collections and login-screen part/organization settings.
@@ -467,7 +519,8 @@ async function ensureDeferredTabDataLoaded(tabName, options = {}) {
     if (tabName === 'member-schedule' || tabName === 'member-absence') queueExtraLoad(['absences']);
     if (['member-schedule', 'member-absence', 'schedule'].includes(tabName)
         && !isDeferredPortalDataLoaded('schedules')) {
-        extraLoads.push(loadSchedules(picked));
+        extraLoads.push(typeof evaThemeActive === 'function' && evaThemeActive()
+            ? loadSharedEvaSchedules(picked) : loadSchedules(picked));
     }
     if (tabName === 'member-sns' || tabName === 'system-sns') queueExtraLoad(['snsSettings']);
     if (tabName === 'member-date-adjustment') queueExtraLoad(['dateAdjustments', 'dateAdjustmentResponses']);
@@ -587,6 +640,10 @@ async function refreshPortalData(options = {}) {
     } finally {
         appState.portalRefreshInProgress = null;
         clearLoadingBar();
+        if (evaHomeVisible()) {
+            resetEvaHomeDataView();
+            syncEvaHomeDataLoads();
+        }
     }
 }
 
@@ -723,6 +780,7 @@ function applyBootstrapData(data) {
     for (const [name, items] of Object.entries({
         members: data.members, performances: data.performances,
         payments: extras.payments, castings: extras.castings,
+        schedules: data.schedules, absences: extras.absences,
     })) {
         if (Array.isArray(items)) evaCollectionReceipts.set(name, portalExtraAuthContext());
     }
@@ -748,23 +806,59 @@ async function loadPerformances() {
     renderPaymentAdmin();
 }
 
-async function loadSchedules(options = {}) {
+function loadSchedules(options = {}) {
+    const auth = portalExtraAuthContext();
+    const generation = deferredPortalDataGeneration;
+    const responseEpoch = window.portalResponseEpoch || 0;
+    const entry = { context: portalExtraContext(), promise: fetchPortalSchedules(options, arguments.length > 0) };
+    evaScheduleRequest = entry;
+    const view = appState.evaHomeDataView;
+    const finish = () => {
+        if (evaScheduleRequest !== entry) return;
+        evaScheduleRequest = null;
+        const activeView = appState.evaHomeDataView;
+        const status = activeView?.loads.get('schedules');
+        if (!status || activeView.auth !== auth || auth !== portalExtraAuthContext() || !evaHomeVisible()
+            || responseEpoch !== (window.portalResponseEpoch || 0)
+            || (activeView !== view && status.promise !== entry.promise)) return;
+
+        if (generation !== deferredPortalDataGeneration && !evaCollectionReceived('schedules')
+            && !status.retriedAfterRefetch) {
+            // Bootstrap can advance the generation without supplying schedules.
+            // Revalidate once so the discarded payload is not reused from cache.
+            status.retriedAfterRefetch = true;
+            status.promise = loadSchedules({ _requestOrigin: 'automatic', _forceRevalidate: true });
+            return;
+        }
+        status.failed = !evaCollectionReceived('schedules');
+        renderEvaHomeData();
+    };
+    entry.promise.then(finish, finish);
+    return entry.promise;
+}
+
+async function fetchPortalSchedules(options, handleFailure) {
     // Save-triggered reloads own a newer sequence; old requests must not undo them.
+    const auth = portalExtraAuthContext();
+    const forEvaHome = evaHomeVisible();
     const seq = ++loadSchedulesSequence;
     const generation = deferredPortalDataGeneration;
     const picked = pickDeferredRequestOptions(options);
-    const handleFailure = arguments.length > 0;
     try {
         const schedules = await (Object.keys(picked).length
             ? request('/api/schedules', picked) : request('/api/schedules'));
-        if (seq !== loadSchedulesSequence || generation !== deferredPortalDataGeneration) return false;
+        if (seq !== loadSchedulesSequence || generation !== deferredPortalDataGeneration || auth !== portalExtraAuthContext()) return false;
         appState.schedules = schedules;
+        if (Array.isArray(schedules)) evaCollectionReceipts.set('schedules', auth);
         markDeferredPortalDataLoaded('schedules');
+        if (evaHomeVisible()) renderEvaHomeData();
         if (typeof renderSchedules === 'function') renderSchedules();
         if (typeof renderMemberSchedules === 'function') renderMemberSchedules();
         if (typeof renderAbsenceView === 'function') renderAbsenceView();
         return true;
     } catch (error) {
+        if (forEvaHome && (seq !== loadSchedulesSequence || generation !== deferredPortalDataGeneration
+            || auth !== portalExtraAuthContext())) return false;
         if (!handleFailure) throw error;
         if (!error?.portalRetryWait) {
             showAlert('一部データの読込に失敗しました: schedules', 'warning');
@@ -933,6 +1027,9 @@ function beginPortalExtraLoad(name, url, options, retryContext = null) {
         options = { ...options, _forceRevalidate: true };
     }
     const context = portalExtraContext();
+    if (typeof evaThemeActive === 'function' && evaThemeActive()
+        && ['absences', 'castings'].includes(name) && previous?.promise && previous.context === context
+        && Object.keys(options).every(key => key === '_requestOrigin')) return previous;
     const shareable = Object.keys(options).every(key => ['_requestOrigin', '_forceRevalidate'].includes(key));
     const key = JSON.stringify([context, name, options._requestOrigin || 'manual', !!options._forceRevalidate]);
     if (shareable && portalExtraLoads.has(key)) return portalExtraLoads.get(key);
@@ -956,6 +1053,7 @@ function renderAppliedExtraCollections(collections) {
         // Avoid a second full member-extra cascade; its affected leaves run below.
         if (typeof renderMembers === 'function') renderMembers({ includeDerived: false });
     }
+    if (has('absences', 'castings') && evaHomeVisible()) renderEvaHomeData();
     if (has('venueSettings')) refreshVenueOptions();
     if (has('orgSettings')) applyOrgSettings();
     renderMemberExtraViews({ collections });
@@ -1161,7 +1259,7 @@ async function loadExtraDataBatch(collectionNames, options, allowContextRetry, i
         if (stateKey) {
             appState[stateKey] = value || [];
             if (key === 'payments') allPaymentsHeldAuthContext = portalExtraLatest.get(key).authContext;
-            if ((key === 'castings' || key === 'payments') && Array.isArray(value)) {
+            if (['castings', 'payments', 'absences'].includes(key) && Array.isArray(value)) {
                 evaCollectionReceipts.set(key, currentAuthContext);
             }
             markDeferredPortalDataLoaded(stateKey);
