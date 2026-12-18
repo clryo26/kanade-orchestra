@@ -756,6 +756,10 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
     }
     const target = $(targetId);
     if (target) target.hidden = false;
+    // Observe the visible member tab before lazy renderers populate its content.
+    if (typeof syncEvaMemberView === 'function' && typeof evaThemeActive === 'function' && evaThemeActive()) {
+        syncEvaMemberView(panelId === 'memberPanel' ? target : null);
+    }
     const button = panel.querySelector(`[data-tab="${tabName}"]`);
     if (button) button.classList.add('active');
     // Entered after the tab is visible so the tuner's visibility guard passes.

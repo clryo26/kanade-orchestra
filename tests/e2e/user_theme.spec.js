@@ -27,15 +27,17 @@ const fontCss = [
   `@font-face { font-family: "${family}"; font-weight: ${weight}; src: url(${fontUrl}) format("truetype"); }`
 ).join('\n');
 
-async function normalScreenshotsMatch(page, before, after) {
-  return page.evaluate(async ([beforePng, afterPng]) => {
+async function compareNormalScreenshots(page, before, after, includeDiff = false) {
+  return page.evaluate(async ([beforePng, afterPng, includeDiff]) => {
     const decode = (png) => createImageBitmap(new Blob([
       Uint8Array.from(atob(png), (byte) => byte.charCodeAt(0)),
     ], { type: 'image/png' }));
     const [beforeImage, afterImage] = await Promise.all([decode(beforePng), decode(afterPng)]);
     try {
-      const { width, height } = beforeImage;
-      if (width !== afterImage.width || height !== afterImage.height) return false;
+      const sameSize = beforeImage.width === afterImage.width && beforeImage.height === afterImage.height;
+      if (!sameSize && !includeDiff) return { matches: false };
+      const width = Math.max(beforeImage.width, afterImage.width);
+      const height = Math.max(beforeImage.height, afterImage.height);
 
       const canvas = document.createElement('canvas');
       canvas.width = width;
@@ -48,22 +50,38 @@ async function normalScreenshotsMatch(page, before, after) {
       const afterPixels = context.getImageData(0, 0, width, height).data;
 
       let changedPixels = 0;
+      let maxDifference = 0;
+      const diff = includeDiff ? context.createImageData(width, height) : null;
       for (let index = 0; index < beforePixels.length; index += 4) {
         const difference = Math.max(
           Math.abs(beforePixels[index] - afterPixels[index]),
           Math.abs(beforePixels[index + 1] - afterPixels[index + 1]),
           Math.abs(beforePixels[index + 2] - afterPixels[index + 2]),
         );
-        if (difference > 2) return false;
+        maxDifference = Math.max(maxDifference, difference);
         if (difference > 0) changedPixels += 1;
-        if (changedPixels > 100) return false;
+        if (!includeDiff && (maxDifference > 2 || changedPixels > 100)) return { matches: false };
+        if (diff) {
+          const changed = difference > 0 || beforePixels[index + 3] !== afterPixels[index + 3];
+          diff.data[index] = changed ? 255 : beforePixels[index] >> 2;
+          diff.data[index + 1] = changed ? 0 : beforePixels[index + 1] >> 2;
+          diff.data[index + 2] = changed ? 96 : beforePixels[index + 2] >> 2;
+          diff.data[index + 3] = 255;
+        }
       }
-      return true;
+      const matches = sameSize && maxDifference <= 2 && changedPixels <= 100;
+      if (matches || !diff) return { matches };
+      context.putImageData(diff, 0, 0);
+      return { matches, diff: canvas.toDataURL().split(',')[1] };
     } finally {
       beforeImage.close();
       afterImage.close();
     }
-  }, [before.toString('base64'), after.toString('base64')]);
+  }, [before.toString('base64'), after.toString('base64'), includeDiff]);
+}
+
+async function normalScreenshotsMatch(page, before, after) {
+  return (await compareNormalScreenshots(page, before, after)).matches;
 }
 
 test('normal screenshot comparison enforces both RGB limits and both dimensions', async ({ page }) => {
@@ -111,11 +129,16 @@ async function prepare(page, opts = {}) {
     assets: [], auth: [], saves: [], bootstraps: [], cssAttempts: 0, failSave: false,
   };
   const apiRequests = [];
+  const featureRequests = [];
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname;
     if (path.startsWith('/api/')) apiRequests.push(`${request.method()} ${path}`);
+    if (path.startsWith('/api/') && !path.startsWith('/api/auth/')) {
+      featureRequests.push(JSON.stringify([request.method(), request.url(), request.postData()]));
+    }
   });
   state.apiRequests = apiRequests;
+  state.featureRequests = featureRequests;
   const deviceId = opts.deviceId || 'theme-test-browser';
   const device = () => ({
     authenticated_at: generation, member_id: state.memberId, member_name: state.memberName,
@@ -208,6 +231,69 @@ async function login(page, name = '団員テスト') {
 const memberPanel = (page) => page.locator('#memberPanel');
 const themeRoot = (page) => page.locator('html');
 
+async function expectAttendanceAlert(attendance, label, tone, time) {
+  const alert = attendance.locator('.eva-attendance-alert');
+  await expect(alert.locator('.eva-attendance-label')).toHaveText('作戦参加予定');
+  await expect(alert.locator('.eva-attendance-label')).toBeVisible();
+  await expect(alert.getByRole('heading', { name: label, exact: true })).toBeVisible();
+  await expect(alert.getByText('ATTENDANCE STATUS', { exact: true })).toBeVisible();
+  await expect(alert).toHaveAttribute('data-tone', tone);
+  await expect(alert).toHaveCSS('border-top-width', '2px');
+  await expect(alert).toHaveCSS('border-top-color', {
+    nominal: 'rgb(94, 227, 155)', warning: 'rgb(240, 135, 36)', emergency: 'rgb(227, 28, 24)',
+  }[tone]);
+  if (time) {
+    await expect(alert.locator('p')).toContainText(label + '予定時刻');
+    await expect(alert.locator('time')).toHaveText(time);
+  } else {
+    await expect(alert.locator('time')).toHaveCount(0);
+    await expect(alert.locator('p')).toHaveText(label === '未登録'
+      ? '練習予定から出欠を登録してください。' : label + 'で登録されています。');
+  }
+}
+
+for (const [status, label, tone] of [
+  ['present', '出席', 'nominal'], ['absent', '欠席', 'emergency'],
+  ['late', '遅刻', 'warning'], ['leave_early', '早退', 'warning'],
+]) {
+  test('EVA attendance alert without a planned time for ' + status, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.clock.setFixedTime(new Date(fixedToday));
+    const schedule = { ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-16' };
+    const response = { schedule_id: schedule.id, member_id: 1, status };
+    await prepare(page, {
+      theme: 'eva',
+      businessData: { ...BOOTSTRAP_DATA, schedules: [schedule], extras: { ...BOOTSTRAP_DATA.extras, absences: [response] } },
+    });
+    await page.route('**/api/schedules', route => route.fulfill({ json: [schedule] }));
+    await page.route('**/api/extra/absences', route => route.fulfill({ json: [response] }));
+    await login(page);
+    const attendance = page.locator('#evaAttendance');
+    await expectAttendanceAlert(attendance, label, tone);
+    await expect(attendance).toHaveAttribute('aria-live', 'polite');
+    await expect(attendance).toHaveAttribute('aria-atomic', 'true');
+    const alert = attendance.locator('.eva-attendance-alert');
+    const appearance = await alert.evaluate(element => {
+      const band = getComputedStyle(element, '::before');
+      return {
+        band: band.backgroundImage,
+        motion: [getComputedStyle(element).animationName, band.animationName],
+      };
+    });
+    expect(appearance.motion).toEqual(['none', 'none']);
+    if (tone === 'emergency') {
+      expect(appearance.band).toContain('repeating-linear-gradient');
+      expect(appearance.band).toContain('rgb(227, 28, 24)');
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      expect(await alert.evaluate(element => getComputedStyle(element, '::before').animationName)).toBe('none');
+    }
+    expect(await alert.evaluate(element => {
+      renderEvaHomeData();
+      return element.isConnected;
+    })).toBe(true);
+  });
+}
+
 async function openSettings(page, viaDrawer = false) {
   await expect(memberPanel(page)).toBeVisible();
   const eva = await themeRoot(page).getAttribute('data-portal-theme') === 'eva';
@@ -259,6 +345,7 @@ for (const revisit of [false, true]) {
   test(`normal and EVA preserve startup APIs with revisit=${revisit}`, async ({ browser }) => {
     const requests = {};
     const startupRequests = {};
+    const featureRequests = {};
     // An omitted theme reproduces the authentication payload before theme support.
     for (const [label, theme] of [['legacy', undefined], ['normal', 'normal'], ['eva', 'eva']]) {
       const context = await browser.newContext();
@@ -302,6 +389,8 @@ for (const revisit of [false, true]) {
         expect(state.saves).toEqual([]);
         expect(state.apiRequests.filter((request) => request.endsWith(' /api/auth/theme'))).toEqual([]);
         requests[label] = state.apiRequests.slice().sort();
+        featureRequests[label] = state.featureRequests.filter(entry =>
+          new URL(JSON.parse(entry)[1]).pathname !== '/api/extra/castings').sort();
       } finally {
         await context.close();
       }
@@ -310,6 +399,8 @@ for (const revisit of [false, true]) {
     expect(startupRequests.eva).toEqual(startupRequests.legacy);
     expect(requests.normal).toEqual(requests.legacy);
     expect(requests.eva).toEqual([...requests.legacy, 'GET /api/extra/castings'].sort());
+    expect(featureRequests.normal).toEqual(featureRequests.legacy);
+    expect(featureRequests.eva).toEqual(featureRequests.legacy);
   });
 }
 
@@ -608,7 +699,7 @@ test('EVA shows the earliest JST practice and updates attendance independently o
     await expect(page.locator('#evaPracticeDetails')).not.toContainText('時刻未定の会場');
     await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 取得中');
     pendingAbsences.release();
-    await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 遅刻 09:30');
+    await expectAttendanceAlert(page.locator('#evaAttendance'), '遅刻', 'warning', '09:30');
     expect(await page.evaluate(() => [String(appState.currentUserMemberId), currentUserMemberName()]))
       .toEqual(['1', memberName]);
     const reminder = page.getByRole('dialog', { name: '出欠登録のお願い' });
@@ -618,7 +709,7 @@ test('EVA shows the earliest JST practice and updates attendance independently o
     await page.clock.setFixedTime(new Date('2026-12-16T15:00:00Z'));
     await page.evaluate(() => renderPortalHome());
     await expect(page.locator('#evaPracticeDetails')).toContainText('翌日の本番');
-    await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 未登録');
+    await expectAttendanceAlert(page.locator('#evaAttendance'), '未登録', 'warning');
   } finally {
     pendingAbsences.release();
     pendingCasting.release();
@@ -691,7 +782,7 @@ test('EVA home retries a pending schedule after bootstrap-lite advances the gene
     newSchedules.release();
     await expect(practice).toContainText(schedule.venue);
     await expect(practice).not.toContainText(retiredSchedule.venue);
-    await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 未登録');
+    await expectAttendanceAlert(page.locator('#evaAttendance'), '未登録', 'warning');
     expect(await page.evaluate(() => appState.schedules.map(item => item.venue))).toEqual([schedule.venue]);
     expect(schedulesRequests).toBe(2);
   } finally {
@@ -761,7 +852,7 @@ test('EVA attendance keeps the four choices and reflects a registration and an e
   };
   try {
     await login(page);
-    await expect(attendance).toHaveText('作戦参加予定: 未登録');
+    await expectAttendanceAlert(attendance, '未登録', 'warning');
     await openCoverageMenu(page, '練習予定', 1440);
     await expect(scheduleTab).toBeVisible();
     await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('schedules'))).toBe(true);
@@ -797,7 +888,7 @@ test('EVA attendance keeps the four choices and reflects a registration and an e
   await save.click();
   await expect(save).toHaveText('変更');
   await page.locator('.navbar-brand').click();
-  await expect(attendance).toHaveText('作戦参加予定: 遅刻 14:00');
+  await expectAttendanceAlert(attendance, '遅刻', 'warning', '14:00');
 
   await openCoverageMenu(page, '練習予定', 1440);
   await expect(radio('遅刻')).toBeChecked();
@@ -817,7 +908,7 @@ test('EVA attendance keeps the four choices and reflects a registration and an e
   await save.click();
   await expect(page.locator('#toastArea').getByText('出欠を登録しました', { exact: true }).last()).toBeVisible();
   await page.locator('.navbar-brand').click();
-  await expect(attendance).toHaveText('作戦参加予定: 早退 15:00');
+  await expectAttendanceAlert(attendance, '早退', 'warning', '15:00');
   expect(writes).toEqual([
     { method: 'POST', body: { ...ownResponse, status: 'late', planned_time: '14:00' } },
     { method: 'PUT', body: { ...ownResponse, status: 'leave_early', planned_time: '15:00' } },
@@ -1106,7 +1197,7 @@ for (const width of [1440, 1280, 390]) {
     await expect(page.locator('#evaParticipantCount')).toHaveText('4名');
     await expectWithinPageWidth(page.locator('#evaCountdown .eva-segments'));
     const attendance = page.locator('#evaAttendance');
-    await expect(attendance).toHaveText('作戦参加予定: 未登録');
+    await expectAttendanceAlert(attendance, '未登録', 'warning');
     await expectWithinPageWidth(attendance);
     await expectPageWidth(page);
     await expect(page.locator('.portal-home-section:has(#portalHomeAnnouncements) h2')).toHaveText('通知情報');
@@ -1655,7 +1746,58 @@ async function expectWithinPageWidth(control) {
   })).toBe(true);
 }
 
-async function compareThemeRoundTrip(page, surface, testInfo, name, expectCaptureState) {
+async function compareThemeImage(page, testInfo, media, label, afterThemeChange) {
+  // Layout can change how the image fits in the viewport. Sample the
+  // decoded image at native scale and check its rendered color effects.
+  const pixels = async () => {
+    await expect(media).toBeVisible();
+    const result = await media.evaluate(async (element) => {
+      await element.decode();
+      const surface = document.createElement('canvas');
+      surface.width = element.naturalWidth;
+      surface.height = element.naturalHeight;
+      const context = surface.getContext('2d');
+      context.drawImage(element, 0, 0);
+      const effects = [];
+      for (let node = element; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (style.opacity !== '1' || style.filter !== 'none' || style.mixBlendMode !== 'normal') {
+          effects.push([style.opacity, style.filter, style.mixBlendMode]);
+        }
+      }
+      const { data } = context.getImageData(0, 0, surface.width, surface.height);
+      let white = false;
+      let dark = false;
+      let opaque = true;
+      for (let index = 0; index < data.length; index += 4) {
+        const [red, green, blue, alpha] = data.subarray(index, index + 4);
+        white ||= red >= 250 && green >= 250 && blue >= 250;
+        dark ||= red <= 10 && green <= 10 && blue <= 10;
+        opaque &&= alpha === 255;
+      }
+      return { image: surface.toDataURL(), effects, white, dark, opaque };
+    });
+    expect(result.effects, label + ' viewer color effects').toEqual([]);
+    expect(result, label + ' opaque fixture with paper and ink').toMatchObject({
+      white: true, dark: true, opaque: true,
+    });
+    return Buffer.from(result.image.split(',')[1], 'base64');
+  };
+  const before = await pixels();
+  await applyCoverageTheme(page, 'eva');
+  await afterThemeChange?.();
+  const after = await pixels();
+  if (!before.equals(after)) {
+    await Promise.all([
+      writeFile(testInfo.outputPath(label + '-normal.png'), before),
+      writeFile(testInfo.outputPath(label + '-eva.png'), after),
+    ]);
+  }
+  expect(after.equals(before), label + ' pixels').toBe(true);
+  await expectPageWidth(page);
+}
+
+async function compareThemeRoundTrip(page, surface, testInfo, name, expectCaptureState, inspectEva) {
   const capture = async () => {
     await expect(surface).toBeVisible();
     await expect(page.locator('#portalDrawer')).toBeHidden();
@@ -1693,31 +1835,98 @@ async function compareThemeRoundTrip(page, surface, testInfo, name, expectCaptur
   const before = await capture();
   await applyCoverageTheme(page, 'eva');
   await expectPageWidth(page);
+  await inspectEva?.();
   await applyCoverageTheme(page, 'normal');
+  await expect(surface.locator('.eva-view-subtitle, .eva-view-radios, .eva-view-disclosure, .eva-view-panel-heading, [data-eva-radio-source], [data-eva-disclosure-heading]')).toHaveCount(0);
   const after = await capture();
   const matches = await normalScreenshotsMatch(page, before, after);
   if (!matches) {
+    const { diff } = await compareNormalScreenshots(page, before, after, true);
     await Promise.all([
       writeFile(testInfo.outputPath(name + '-before.png'), before),
       writeFile(testInfo.outputPath(name + '-after.png'), after),
+      writeFile(testInfo.outputPath(name + '-diff.png'), Buffer.from(diff, 'base64')),
     ]);
   }
   expect(matches, name + ' pixels after a theme round trip').toBe(true);
 }
 
+function normalMemberStructure(surface) {
+  return surface.evaluate(element => [...element.querySelectorAll('*')].map(node => [
+    node.tagName, node.id, node.getAttribute('class'), node.getAttribute('tabindex'),
+    node.hasAttribute('hidden'), node.tagName === 'DETAILS' ? node.open : null,
+  ]));
+}
+
 for (const width of [1440, 390]) {
   test('EVA member screens and notification states at ' + width + 'px', async ({ page }, testInfo) => {
-    test.setTimeout(90000);
+    test.setTimeout(150000);
     await page.setViewportSize({ width, height: 850 });
     await page.clock.setFixedTime(new Date(fixedToday));
     const schedules = [{ ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-27' }];
-    const performances = [{ ...BOOTSTRAP_DATA.performances[0], date: '2026-12-27', start_time: '14:00' }];
+    const performances = [{
+      ...BOOTSTRAP_DATA.performances[0], date: '2026-12-27', start_time: '14:00',
+      conductor: width === 390 ? '指揮者テスト'.repeat(12) : '',
+      flyer_image: '/static/theme-test/flyer.webp',
+    }];
+    const id = performances[0].id;
+    const piece = performances[0].pieces[0].alias;
+    const event = {
+      id: 61, title: '懇親会', date: '2026-12-27', deadline: '2026-12-24', created_by_member_id: 1,
+    };
+    const otherEvent = { ...event, id: 62, title: '別の団員の交流会', created_by_member_id: 2 };
+    const events = [event, otherEvent];
+    const extras = {
+      ...BOOTSTRAP_DATA.extras,
+      practice_instructions: [{ id: 1, performance_id: id, piece, practice_notes: '冒頭の弓順をそろえる' }],
+      piece_infos: [{ id: 1, performance_id: id, piece, description: '楽曲解説 https://example.org/' }],
+      flyer_distributions: [{ id: 1, facility_name: '市民公民館' }],
+      performance_day_infos: [{
+        id: 1, performance_id: id, timeline_rows: [{ start_time: '09:30', content: '集合' }],
+        costume_detail: { male: { upper: '黒の衣装' } },
+        assignments_rows: [{ role: '受付', members: 'テスト太郎' }],
+      }],
+      castings: [{ id: 1, performance_id: id, piece, members: [{ member_id: 1, part: 'Violin' }] }],
+      payments: [{ id: 1, member_id: 1, latest_payment_date: '2026-12-10' }],
+      date_adjustments: [{ id: 1, title: '合宿候補', deadline: '2026-12-24', candidates: [{ id: 'day-1', date: '2026-12-27' }] }],
+      desired_pieces: [
+        { id: 1, member_id: 1, title: '自分の希望曲', genre: 'クラシック' },
+        { id: 2, member_id: 2, title: '別の団員の希望曲', genre: '映画音楽' },
+      ],
+      promotions: [
+        {
+          id: 1, member_id: 1, title: '自分の宣伝', summary: '演奏会のお知らせ', revision: 1,
+          image_url: '/static/theme-test/promotion.webp',
+        },
+        { id: 2, member_id: 2, title: '別の団員の宣伝', revision: 1 },
+      ],
+      albums: [{ id: 1, event_name: '合奏写真', photos: [] }],
+      concert_record_videos: [{ id: 1, performance_id: id, title: '収録演奏', youtube_url: 'https://www.youtube.com/watch?v=test' }],
+    };
+    const firstSheet = BOOTSTRAP_DATA.sheets.files[0];
+    const secondSheet = { ...firstSheet, id: 'sheet-2', name: 'ベト5_Vc.pdf', part: 'Cello' };
+    const sheets = { files: [firstSheet, secondSheet] };
     await prepare(page, {
       permission: '一般',
-      businessData: { ...BOOTSTRAP_DATA, schedules, performances },
+      businessData: { ...BOOTSTRAP_DATA, schedules, performances, events, sheets, extras },
       notices: [{ id: 1, date: '2026-12-16', title: '練習のお知らせ', content: '集合時刻を確認してください。' }],
     });
+    await page.route('**/static/theme-test/promotion.webp', route =>
+      route.fulfill({ contentType: 'image/webp', body: opaqueWebp }));
+    await page.route('**/static/theme-test/promotion-unavailable.webp', route =>
+      route.fulfill({ status: 404 }));
+    await page.route('**/static/theme-test/flyer.webp', route =>
+      route.fulfill({ contentType: 'image/webp', body: opaqueWebp }));
     await page.route('**/api/schedules', (route) => route.fulfill({ json: schedules }));
+    await page.route('**/api/events', route => route.request().method() === 'GET'
+      ? route.fulfill({ json: events }) : route.fallback());
+    await page.route('**/api/sheets', route => route.fulfill({ json: sheets }));
+    await page.route('**/api/members/1', route => route.fulfill({ json: BOOTSTRAP_DATA.members[0] }));
+    await page.route('**/api/extra/*', route => {
+      const key = new URL(route.request().url()).pathname.split('/').at(-1);
+      return route.request().method() === 'GET' && Object.hasOwn(extras, key)
+        ? route.fulfill({ json: extras[key] }) : route.fallback();
+    });
     const statusGate = gate();
     const notificationWrites = [];
     let preferences = { notices: true };
@@ -1737,8 +1946,35 @@ for (const width of [1440, 390]) {
       } });
     });
     await login(page);
+    await expect(page.locator('#portalHomeAnnouncements')).toContainText('練習のお知らせ');
+    await compareThemeRoundTrip(page, page.locator('#memberHomeTab'), testInfo, 'home', undefined, async () => {
+      const conductor = page.locator('#evaCountdown .eva-conductor');
+      const label = conductor.locator('span');
+      const name = conductor.locator('strong');
+      await expect(label).toHaveText('作戦総指揮:');
+      await expect(name).toHaveText(performances[0].conductor || '未定');
+      await expectWithinPageWidth(name);
+      const labelSize = await label.evaluate(element => parseFloat(getComputedStyle(element).fontSize));
+      expect(await name.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThan(labelSize);
+      if (width === 390) {
+        expect((await name.boundingBox()).y).toBeGreaterThan((await label.boundingBox()).y);
+      }
+      const practice = page.locator('#evaPracticeDetails');
+      const attendance = page.locator('#evaAttendance');
+      await expect(practice).toContainText(schedules[0].venue);
+      await expectAttendanceAlert(attendance, '未登録', 'warning');
+      const practicePosition = await practice.boundingBox();
+      const attendancePosition = await attendance.boundingBox();
+      if (width === 390) {
+        expect(attendancePosition.y).toBeGreaterThanOrEqual(practicePosition.y + practicePosition.height);
+      } else {
+        expect(attendancePosition.x).toBeGreaterThanOrEqual(practicePosition.x + practicePosition.width);
+      }
+    });
     await openCoverageMenu(page, '次回演奏会', width);
     await compareThemeRoundTrip(page, page.locator('#memberPerformanceTab .card'), testInfo, 'member-performance');
+    await compareThemeImage(page, testInfo, page.locator('#memberPerformanceTab').getByAltText('チラシ画像'), 'performance-flyer');
+    await applyCoverageTheme(page, 'normal');
     await openCoverageMenu(page, '練習予定', width);
     await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
     const practice = page.locator('#memberSchedInfo .schedule-card').first();
@@ -1847,6 +2083,362 @@ for (const width of [1440, 390]) {
       await expect(page.locator('#' + id + 'Tab')).toBeVisible();
       await expectPageWidth(page);
     }
+
+    await applyCoverageTheme(page, 'normal');
+    for (const [label, surfaceId, content] of [
+      ['チラシ配布', 'memberFlyerDistributionTab', '市民公民館'],
+      ['本番情報', 'memberPerformanceDayTab', 'テスト太郎'],
+      ['練習指示', 'memberPracticeInstructionTab', performances[0].pieces[0].title],
+      ['パート情報', 'memberPartInfoTab', 'ボウイング'],
+      ['楽譜ライブラリ', 'memberSheetTab', piece],
+      ['支払状況', 'memberPaymentTab', '2026-12-10'],
+      ['乗り番表', 'memberCastingTab', 'テスト太郎'],
+      ['イベント調整', 'memberEventTab', event.title],
+      ['日程調整', 'memberDateAdjustmentTab', '合宿候補'],
+      ['楽曲情報', 'memberPieceInfoTab', performances[0].pieces[0].title],
+      ['演奏希望曲', 'memberDesiredPieceTab', '自分の希望曲'],
+      ['宣伝', 'memberPromotionTab', '自分の宣伝'],
+      ['アルバム', 'memberAlbumTab', '合奏写真'],
+      ['団員紹介', 'memberIntroTab', 'テスト太郎'],
+      ['SNS', 'memberSnsTab', 'Facebook'],
+      ['演奏会記録', 'memberConcertRecordTab', '収録演奏'],
+    ]) {
+      await test.step(label + ' at ' + width + 'px', async () => {
+        await openCoverageMenu(page, label, width);
+        const surface = page.locator('#' + surfaceId);
+        await expect(surface).toContainText(content);
+        const structure = await normalMemberStructure(surface);
+        await compareThemeRoundTrip(page, surface, testInfo, surfaceId, undefined, async () => {
+          await expect(surface.locator('.eva-view-subtitle')).toBeVisible();
+          await expectWithinPageWidth(surface.locator('.eva-view-subtitle'));
+          if (surfaceId === 'memberPerformanceDayTab') {
+            await expect(surface.getByText('09:30', { exact: true })).toBeVisible();
+            await expect(surface.getByText('黒の衣装', { exact: true })).toBeVisible();
+          }
+        });
+        expect(await normalMemberStructure(surface)).toEqual(structure);
+      });
+    }
+
+    await test.step('楽譜の絞り込みと開閉状態 at ' + width + 'px', async () => {
+      await openCoverageMenu(page, '楽譜ライブラリ', width);
+      const library = page.locator('#memberSheetTab');
+      const part = library.locator('#memberSheetPartFilter');
+      const violin = library.locator('[data-sheet-save="sheet-1"]');
+      const cello = library.locator('[data-sheet-save="sheet-2"]');
+      await part.selectOption('Cello');
+      const details = library.locator('.sheet-piece-details');
+      await details.locator('summary').click();
+      const expectSelection = async () => {
+        await expect(part).toHaveValue('Cello');
+        await expect(details).toHaveJSProperty('open', true);
+        await expect(cello).toBeVisible();
+        await expect(violin).toHaveCount(0);
+      };
+      await compareThemeRoundTrip(page, library, testInfo, 'sheet-filtered', expectSelection, expectSelection);
+
+      const downloadCalls = [];
+      await page.route('**/api/sheets/tickets', route => {
+        const request = route.request();
+        downloadCalls.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
+        return route.fulfill({ json: { url: '/api/sheets/download/theme-test.pdf' } });
+      });
+      await page.route('**/api/sheets/download/theme-test.pdf', route => route.fulfill({
+        headers: { 'Content-Disposition': 'attachment; filename="cello.pdf"' },
+        contentType: 'application/pdf',
+        body: themeFixturePdf(),
+      }));
+      await page.evaluate(() => { window.portalSaveDeviceMode = 'desktop'; });
+      for (const theme of ['normal', 'eva']) {
+        await applyCoverageTheme(page, theme);
+        page.once('dialog', dialog => dialog.accept());
+        const [download] = await Promise.all([page.waitForEvent('download'), cello.click()]);
+        expect(download.suggestedFilename()).toBe('cello.pdf');
+        expect(await download.failure()).toBeNull();
+      }
+      const ticket = {
+        method: 'POST', url: new URL('/api/sheets/tickets', page.url()).href,
+        body: { kind: 'file', id: secondSheet.id },
+      };
+      expect(downloadCalls).toEqual([ticket, ticket]);
+      await page.evaluate(() => { delete window.portalSaveDeviceMode; });
+
+      await applyCoverageTheme(page, 'eva');
+      await library.locator('#memberSheetFilterClearBtn').click();
+      await expect(part).toHaveValue('');
+      await expect(violin).toHaveCount(1);
+      await expect(cello).toHaveCount(1);
+      await applyCoverageTheme(page, 'normal');
+    });
+
+    await test.step('チラシ配布の保存と再取得 at ' + width + 'px', async () => {
+      const path = '/api/extra/flyer_distribution_assignments';
+      const requests = [];
+      let assignments = [];
+      await page.route('**' + path, route => {
+        const request = route.request();
+        const method = request.method();
+        const body = request.postData();
+        requests.push({ method, url: request.url(), body });
+        if (method === 'POST') {
+          assignments = [{ id: 81, ...request.postDataJSON() }];
+          return route.fulfill({ json: assignments[0] });
+        }
+        return route.fulfill({ json: assignments });
+      });
+      await openCoverageMenu(page, 'チラシ配布', width);
+      const row = page.locator('[data-flyer-assignment-row]').filter({ hasText: '市民公民館' });
+      const note = row.locator('.flyer-assignment-note');
+      const saves = [];
+      for (const theme of ['normal', 'eva']) {
+        await applyCoverageTheme(page, theme);
+        await expect(row.locator('.flyer-assignment-id')).toHaveValue('');
+        await row.locator('.flyer-distributed-member-id').selectOption('1');
+        await row.locator('.flyer-distributed-date').fill('2026-12-16');
+        await note.fill('受付に十部');
+        const from = requests.length;
+        await row.locator('.flyer-assignment-save-btn').click();
+        await expect(row.locator('.flyer-assignment-id')).toHaveValue('81');
+        await expect(row).toContainText('登録済み備考: 受付に十部');
+        const saved = requests.slice(from);
+        expect(saved.map(request => request.method)).toEqual(['POST', 'GET']);
+        expect(saved.map(request => new URL(request.url).pathname)).toEqual([path, path]);
+        expect(JSON.parse(saved[0].body)).toMatchObject({
+          performance_id: id, flyer_distribution_id: 1, distributed_member_id: '1',
+          distributed_date: '2026-12-16', note: '受付に十部',
+        });
+        saves.push(saved);
+        if (theme === 'normal') {
+          assignments = [];
+          await page.evaluate(() => loadExtraData(['flyerDistributionAssignments']));
+        }
+      }
+      expect(saves[1]).toEqual(saves[0]);
+      await applyCoverageTheme(page, 'normal');
+    });
+
+    for (const [label, id, entry, action, input, savedText] of [
+      ['練習指示', 'memberPracticeInstructionInfo', '[data-practice-piece]', '#memberPracticeInstructionActionBtn',
+        '#memberPracticeInstructionNotes', '冒頭の弓順をそろえる'],
+      ['楽曲情報', 'memberPieceInfo', '[data-piece-info-piece]', '#memberPieceInfoActionBtn',
+        '#memberPieceInfoDescription', '楽曲解説 https://example.org/'],
+    ]) {
+      await openCoverageMenu(page, label, width);
+      const surface = page.locator('#' + id);
+      await surface.locator(entry).first().click();
+      await expect(surface).toContainText(savedText);
+      await compareThemeRoundTrip(page, surface, testInfo, id + '-detail');
+      await surface.locator(action).click();
+      const editor = surface.locator(input);
+      await expect(editor).toHaveValue(savedText);
+      await editor.fill('入力途中の文章');
+      await compareThemeRoundTrip(page, surface, testInfo, id + '-edit', async () => {
+        await expect(editor).toHaveValue('入力途中の文章');
+      });
+    }
+
+    for (const [label, detailId, listId, title, select, radio, value, save, resource] of [
+      ['イベント調整', 'memberEventDetailView', 'memberEventList', event.title, '#eventResponseStatus',
+        '不参加', '不参加', '#eventResponseSaveBtn', 'event_responses'],
+      ['日程調整', 'memberDateAdjustmentDetailView', 'memberDateAdjustmentList', '合宿候補', '.date-adjustment-my-status',
+        '○ 参加可', 'ok', '#dateAdjustmentSaveResponseBtn', 'date_adjustment_responses'],
+    ]) {
+      await openCoverageMenu(page, label, width);
+      const detail = page.locator('#' + detailId);
+      await page.locator('#' + listId).getByRole('button', { name: new RegExp(title) }).click();
+      const source = detail.locator(select);
+      await source.selectOption(value);
+      await compareThemeRoundTrip(page, detail, testInfo, detailId, async () => {
+        await expect(source).toHaveValue(value);
+      }, async () => {
+        await expect(detail.getByRole('radio', { name: radio, exact: true })).toBeChecked();
+        await page.emulateMedia({ media: 'print' });
+        try {
+          await expect(source).toBeVisible();
+          await expect(detail.locator('.eva-view-radios')).toBeHidden();
+        } finally {
+          await page.emulateMedia({ media: 'screen' });
+        }
+      });
+
+      const calls = [];
+      await page.route('**/api/extra/' + resource, async route => {
+        const request = route.request();
+        if (request.method() !== 'POST') return route.fallback();
+        calls.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
+        await route.fulfill({ json: { id: 99, ...calls.at(-1).body } });
+      });
+      for (const theme of ['normal', 'eva']) {
+        await applyCoverageTheme(page, theme);
+        if (theme === 'eva') await detail.getByRole('radio', { name: radio, exact: true }).check();
+        else await source.selectOption(value);
+        await expect(source).toHaveValue(value);
+        await detail.locator(save).click();
+        await expect.poll(() => calls.length).toBe(theme === 'normal' ? 1 : 2);
+        await expect(detail.locator(save)).toBeEnabled();
+      }
+      expect(calls).toEqual([calls[0], calls[0]]);
+      await applyCoverageTheme(page, 'normal');
+      if (resource === 'event_responses') {
+        const deletion = detail.locator('#memberEventDeleteBtn');
+        await expect(deletion).toBeVisible();
+        await applyCoverageTheme(page, 'eva');
+        await expect(deletion).toBeVisible();
+        await detail.locator('#memberEventBackBtn').click();
+        await page.locator('#' + listId).getByRole('button', { name: new RegExp(otherEvent.title) }).click();
+        await expect(detail).toContainText(otherEvent.title);
+        await expect(deletion).toHaveCount(0);
+        await applyCoverageTheme(page, 'normal');
+        await expect(deletion).toHaveCount(0);
+      }
+    }
+
+    await openCoverageMenu(page, '演奏希望曲', width);
+    const wishes = page.locator('#memberDesiredPieceTab');
+    const genre = wishes.locator('#desiredPieceGenreFilter');
+    const allWishes = wishes.getByRole('radio', { name: '全件', exact: true });
+    const classicWishes = wishes.getByRole('radio', { name: 'クラシック', exact: true });
+    const otherWishes = wishes.getByRole('radio', { name: 'クラシック以外', exact: true });
+    await applyCoverageTheme(page, 'eva');
+    await expect(allWishes).toBeChecked();
+    await allWishes.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(genre).toHaveValue('classic');
+    await expect(classicWishes).toBeChecked();
+    await expect(classicWishes).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(genre).toHaveValue('other');
+    await expect(otherWishes).toBeChecked();
+    await expect(otherWishes).toBeFocused();
+    await expect(wishes.getByText('別の団員の希望曲', { exact: true })).toBeVisible();
+    await expect(wishes.locator('.desired-piece-edit-btn')).toHaveCount(0);
+    await page.keyboard.press('ArrowDown');
+    await expect(genre).toHaveValue('');
+    await expect(allWishes).toBeChecked();
+    await expect(allWishes).toBeFocused();
+    const wishEdit = wishes.locator('.desired-piece-edit-btn');
+    const wishTitle = wishes.locator('#desiredPieceTitle');
+    await expect(wishEdit).toHaveCount(1);
+    await expect(wishTitle).toBeHidden();
+    await wishEdit.click();
+    await expect(wishes.locator('.eva-view-disclosure')).toHaveAttribute('aria-expanded', 'true');
+    await expect(wishTitle).toBeVisible();
+    await expect(wishTitle).toBeFocused();
+    await expect(wishTitle).toHaveValue('自分の希望曲');
+    await wishTitle.fill('希望曲の編集途中');
+    await expect(wishTitle).toHaveValue('希望曲の編集途中');
+
+    const desiredPieces = extras.desired_pieces;
+    const ownWish = wishes.getByRole('article').filter({ hasText: '自分の希望曲' });
+    const otherWish = wishes.getByRole('article').filter({ hasText: '別の団員の希望曲' });
+    const deleteCalls = [];
+    await page.route('**/api/portal-file-actor', route => route.fulfill({ json: { scope: 'a'.repeat(64) } }));
+    await page.route('**/api/extra/desired_pieces/*', route => {
+      const request = route.request();
+      if (request.method() !== 'DELETE') return route.fallback();
+      deleteCalls.push({ method: request.method(), url: request.url(), body: request.postData() });
+      extras.desired_pieces = desiredPieces.filter(item => item.id !== 1);
+      return route.fulfill({ json: {} });
+    });
+    for (const theme of ['normal', 'eva']) {
+      await applyCoverageTheme(page, theme);
+      const remove = ownWish.getByRole('button', { name: '削除', exact: true });
+      await expect(remove).toBeVisible();
+      await expect(otherWish.getByRole('button', { name: '削除', exact: true })).toHaveCount(0);
+      page.once('dialog', dialog => dialog.accept());
+      await remove.click();
+      await expect(ownWish).toHaveCount(0);
+      await expect(otherWish).toBeVisible();
+      expect(deleteCalls).toHaveLength(theme === 'normal' ? 1 : 2);
+      if (theme === 'normal') {
+        extras.desired_pieces = desiredPieces;
+        await page.evaluate(() => loadExtraData(['desiredPieces']));
+      }
+    }
+    const expectedDelete = {
+      method: 'DELETE', url: new URL('/api/extra/desired_pieces/1', page.url()).href, body: null,
+    };
+    expect(deleteCalls).toEqual([expectedDelete, expectedDelete]);
+    await applyCoverageTheme(page, 'normal');
+
+    await openCoverageMenu(page, '宣伝', width);
+    const promotion = page.locator('#memberPromotionTab');
+    await compareThemeImage(page, testInfo, promotion.locator('img.promotion-image'), 'promotion');
+    const promotionEdit = promotion.locator('.promotion-edit-btn');
+    const promotionTitle = promotion.locator('#promotionTitle');
+    await expect(promotionEdit).toHaveCount(1);
+    await expect(promotionTitle).toBeHidden();
+    await promotionEdit.click();
+    await expect(promotion.locator('.eva-view-disclosure')).toHaveAttribute('aria-expanded', 'true');
+    await expect(promotionTitle).toBeVisible();
+    await expect(promotionTitle).toBeFocused();
+    await expect(promotionTitle).toHaveValue('自分の宣伝');
+    await promotionTitle.fill('宣伝の編集途中');
+    await applyCoverageTheme(page, 'normal');
+    const upload = promotion.locator('#promotionImageFile');
+    await upload.setInputFiles({ name: 'promotion.webp', mimeType: 'image/webp', buffer: opaqueWebp });
+    const selectedFile = () => upload.evaluate(input => input.files[0]?.name);
+    await compareThemeRoundTrip(page, promotion, testInfo, 'promotion-edit', async () => {
+      await expect(promotionTitle).toHaveValue('宣伝の編集途中');
+      expect(await selectedFile()).toBe('promotion.webp');
+    }, async () => {
+      await expect(promotionTitle).toBeVisible();
+      await expect(promotionTitle).toHaveValue('宣伝の編集途中');
+      expect(await selectedFile()).toBe('promotion.webp');
+    });
+    await test.step('宣伝画像の取得失敗からの復帰と編集中の入力 at ' + width + 'px', async () => {
+      let fail = true;
+      const reads = [];
+      await page.route('**/api/extra/promotions', route => {
+        const request = route.request();
+        if (request.method() !== 'GET') return route.fallback();
+        reads.push({ method: request.method(), url: request.url(), body: request.postData() });
+        const promotions = fail
+          ? extras.promotions.map(item => item.image_url
+            ? { ...item, image_url: '/static/theme-test/promotion-unavailable.webp' } : item)
+          : extras.promotions;
+        return route.fulfill({ json: promotions });
+      });
+      await applyCoverageTheme(page, 'eva');
+      const reload = promotion.locator('#promotionReloadBtn');
+      await reload.click();
+      const imageError = promotion.getByText('画像を取得できませんでした。再読み込みしてください');
+      await expect(imageError).toBeVisible();
+      fail = false;
+      await reload.click();
+      await expect(imageError).toBeHidden();
+      await expect(promotion.getByAltText('宣伝画像', { exact: true })).toBeVisible();
+      await expect(promotion.getByRole('heading', { name: '自分の宣伝' })).toBeVisible();
+      await expect(promotionTitle).toHaveValue('宣伝の編集途中');
+      expect(await selectedFile()).toBe('promotion.webp');
+      const read = { method: 'GET', url: new URL('/api/extra/promotions', page.url()).href, body: null };
+      expect(reads).toEqual([read, read]);
+      await applyCoverageTheme(page, 'normal');
+    });
+
+    await openCoverageMenu(page, '団員紹介', width);
+    const profile = page.locator('#memberIntroInfo');
+    await profile.locator('.member-profile-edit-btn').click();
+    await profile.locator('#profileComment').fill('プロフィールの編集中');
+    await compareThemeRoundTrip(page, profile, testInfo, 'profile-edit', async () => {
+      await expect(profile.locator('#profileComment')).toHaveValue('プロフィールの編集中');
+    });
+
+    await page.locator('#portalDrawerToggle').click();
+    await page.locator('#portalDrawerMenu [data-drawer-action="manual"]').click();
+    const manual = page.locator('#memberManualTab');
+    await compareThemeRoundTrip(page, manual, testInfo, 'manual', undefined, async () => {
+      const panels = manual.locator('.eva-view-disclosure');
+      await expect(panels).toHaveCount(6);
+      const panel = panels.filter({ hasText: 'メニューの開き方' });
+      const body = manual.getByText('画面左上のメニューボタンからポータルメニューを開きます。');
+      await expect(body).toBeHidden();
+      await panel.press('Enter');
+      await expect(body).toBeVisible();
+      await panel.press('Space');
+      await expect(body).toBeHidden();
+    });
+    await applyCoverageTheme(page, 'eva');
 
     const transfer = gate();
     await page.route('**/api/recordings/download-zip/info?*', async (route) => {
@@ -2163,11 +2755,11 @@ const opaqueWebp = Buffer.from(
 );
 
 function themeFixturePdf() {
-  const drawing = '0.2 0.4 0.8 rg 20 20 100 140 re f';
+  const drawing = '0.2 0.4 0.8 rg 61 79 306 370 re f';
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>',
     '<< /Length ' + drawing.length + ' >>\nstream\n' + drawing + '\nendstream',
   ];
   let document = '%PDF-1.4\n';
@@ -2184,7 +2776,7 @@ function themeFixturePdf() {
 
 for (const width of [1440, 390]) {
   test('EVA keeps sheet, bowing and album content pixels at ' + width + 'px', async ({ page }, testInfo) => {
-    test.setTimeout(90000);
+    test.setTimeout(120000);
     await page.setViewportSize({ width, height: 850 });
     await page.clock.setFixedTime(new Date(fixedToday));
     const concert = BOOTSTRAP_DATA.performances[0];
@@ -2199,11 +2791,17 @@ for (const width of [1440, 390]) {
     };
     const pdf = { ...image, id: 72, kind: 'pdf', name: '弓順.pdf' };
     const sheetList = { files: [sheet] };
-    const album = { id: 1, title: '練習写真', photos: [{ id: 2, filename: '練習.webp' }] };
+    const album = { id: 1, event_name: '練習写真', photos: [{ id: 2, filename: '練習.webp' }] };
+    const wish = {
+      id: 41, title: 'スコア付き希望曲', member_id: 1, genre: 'クラシック',
+      reference_score_url: '/api/sheets/view/eva.pdf',
+    };
     await prepare(page, {
       permission: '一般',
       businessData: {
-        ...BOOTSTRAP_DATA, sheets: sheetList, extras: { ...BOOTSTRAP_DATA.extras, albums: [album] },
+        ...BOOTSTRAP_DATA,
+        sheets: sheetList,
+        extras: { ...BOOTSTRAP_DATA.extras, albums: [album], desired_pieces: [wish] },
       },
     });
     const pdfBytes = themeFixturePdf();
@@ -2226,6 +2824,7 @@ for (const width of [1440, 390]) {
       return route.fulfill({ contentType: 'image/webp', body: opaqueWebp });
     });
     await page.route('**/api/extra/albums', (route) => route.fulfill({ json: [album] }));
+    await page.route('**/api/extra/desired_pieces', (route) => route.fulfill({ json: [wish] }));
     const photoRequests = [];
     await page.route('**/api/albums/1/photos/2**', (route) => {
       photoRequests.push(new URL(route.request().url()).pathname);
@@ -2244,11 +2843,13 @@ for (const width of [1440, 390]) {
     const comparePdf = async (label) => {
       await expect(page.locator('#sheetViewerStatus')).toHaveText('1ページ');
       await expect(canvas).toBeVisible();
+      await compareThemeRoundTrip(page, page.locator('#memberSheetViewerTab'), testInfo, label + '-viewer', undefined, async () => {
+        await expect(page.locator('#memberSheetViewerTab .eva-view-subtitle')).toHaveText('SCORE VIEWER');
+      });
       const pixels = () => canvas.evaluate((element) => element.toDataURL());
       const sample = await canvas.evaluate((element) => Array.from(element.getContext('2d')
         .getImageData(Math.floor(element.width / 4), Math.floor(element.height * 3 / 4), 1, 1).data));
       expect(sample).toEqual([51, 102, 204, 255]);
-      const originalWidth = await canvas.evaluate((element) => element.width);
       const normal = await pixels();
       const pageLabel = page.locator('.sheet-viewer-page-label');
       await page.emulateMedia({ media: 'print' });
@@ -2281,10 +2882,35 @@ for (const width of [1440, 390]) {
       } finally {
         await page.emulateMedia({ media: 'screen' });
       }
-      await page.locator('#sheetViewerZoomIn').click();
+      const viewer = page.locator('#memberSheetViewerTab');
+      const fit = viewer.getByRole('button', { name: '幅に合わせる', exact: true });
+      const body = viewer.locator('.sheet-viewer-body');
+      const canvasWidth = () => canvas.evaluate((element) => element.getBoundingClientRect().width);
+      const horizontalOverflow = () => body.evaluate(element => element.scrollWidth - element.clientWidth);
+      await fit.click();
       await expect(page.locator('#sheetViewerStatus')).toHaveText('1ページ');
-      await expect.poll(() => canvas.evaluate((element) => element.width)).toBeGreaterThan(originalWidth);
-      await expect(page.locator('.sheet-viewer-body')).toHaveCSS('overflow-x', 'auto');
+      const fittedWidth = await canvasWidth();
+      const fittedBitmapWidth = await canvas.evaluate(element => element.width);
+      await expect.poll(horizontalOverflow).toBeLessThanOrEqual(1);
+      await viewer.locator('#sheetViewerZoomIn').click();
+      await expect(page.locator('#sheetViewerStatus')).toHaveText('1ページ');
+      await expect.poll(canvasWidth).toBeGreaterThan(fittedWidth);
+      await expect.poll(() => canvas.evaluate(element => element.width)).toBeGreaterThan(fittedBitmapWidth);
+      await expect(body).toHaveCSS('overflow-x', 'auto');
+      await expect.poll(horizontalOverflow).toBeGreaterThan(0);
+      await body.focus();
+      await expect(body).toBeFocused();
+      await body.press('ArrowRight');
+      await expect.poll(() => body.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+      expect(await body.evaluate(element => {
+        element.scrollLeft = element.scrollWidth;
+        return Math.abs(element.scrollWidth - element.clientWidth - element.scrollLeft);
+      })).toBeLessThanOrEqual(1);
+      await expectPageWidth(page);
+      await fit.click();
+      await expect(page.locator('#sheetViewerStatus')).toHaveText('1ページ');
+      await expect.poll(canvasWidth).toBe(fittedWidth);
+      await expect.poll(horizontalOverflow).toBeLessThanOrEqual(1);
       await expectPageWidth(page);
       await applyCoverageTheme(page, 'normal');
     };
@@ -2320,66 +2946,33 @@ for (const width of [1440, 390]) {
       await expect(summary).toBeVisible();
       if (await summary.evaluate((node) => !node.closest('details').open)) await summary.click();
     }
-    const compareImage = async (media, label, afterThemeChange) => {
-      // The toolbar can move the image by fractional pixels or change how
-      // much of it fits in the viewport. Sample the full decoded image at
-      // native scale and check the actual viewer applies no color effects.
-      const pixels = async () => {
-        await expect(media).toBeVisible();
-        const result = await media.evaluate(async (element) => {
-          await element.decode();
-          const surface = document.createElement('canvas');
-          surface.width = element.naturalWidth;
-          surface.height = element.naturalHeight;
-          const context = surface.getContext('2d');
-          context.drawImage(element, 0, 0);
-          const effects = [];
-          for (let node = element; node; node = node.parentElement) {
-            const style = getComputedStyle(node);
-            if (style.opacity !== '1' || style.filter !== 'none' || style.mixBlendMode !== 'normal') {
-              effects.push([style.opacity, style.filter, style.mixBlendMode]);
-            }
-          }
-          const { data } = context.getImageData(0, 0, surface.width, surface.height);
-          let white = false;
-          let dark = false;
-          let opaque = true;
-          for (let index = 0; index < data.length; index += 4) {
-            const [red, green, blue, alpha] = data.subarray(index, index + 4);
-            white ||= red >= 250 && green >= 250 && blue >= 250;
-            dark ||= red <= 10 && green <= 10 && blue <= 10;
-            opaque &&= alpha === 255;
-          }
-          return { image: surface.toDataURL(), effects, white, dark, opaque };
-        });
-        expect(result.effects, label + ' viewer color effects').toEqual([]);
-        expect(result, label + ' opaque fixture with paper and ink').toMatchObject({
-          white: true, dark: true, opaque: true,
-        });
-        return Buffer.from(result.image.split(',')[1], 'base64');
-      };
-      const before = await pixels();
-      await applyCoverageTheme(page, 'eva');
-      await afterThemeChange();
-      const after = await pixels();
-      if (!before.equals(after)) {
-        await Promise.all([
-          writeFile(testInfo.outputPath(label + '-normal.png'), before),
-          writeFile(testInfo.outputPath(label + '-eva.png'), after),
-        ]);
-      }
-      expect(after.equals(before), label + ' pixels').toBe(true);
-      await expectPageWidth(page);
+    const canRegister = bowing.getByRole('button', { name: 'ボウイングを登録' });
+    const expectReadOnlyBowing = async () => {
+      await expect(canRegister).toBeHidden();
+      await expect(bowing.getByRole('button', { name: /弓順\.webp/ })).toBeVisible();
     };
+    await compareThemeRoundTrip(page, page.locator('#memberBowingTab'), testInfo, 'bowing-list',
+      expectReadOnlyBowing, expectReadOnlyBowing);
     await bowing.getByRole('button', { name: /弓順\.webp/ }).click();
     const overlay = page.getByRole('dialog', { name: image.name });
-    await compareImage(overlay.getByRole('img'), 'bowing', async () => {
+    await compareThemeRoundTrip(page, overlay, testInfo, 'bowing-image-viewer');
+    await compareThemeImage(page, testInfo, overlay.getByRole('img'), 'bowing', async () => {
       await expect(overlay).toHaveCSS('background-color', 'rgb(6, 4, 5)');
     });
     await overlay.getByRole('button', { name: '拡大', exact: true }).click();
     await expect.poll(() => overlay.locator('.bowing-image-viewport').evaluate((element) => element.scrollWidth - element.clientWidth))
       .toBeGreaterThan(0);
     await expectPageWidth(page);
+    await page.evaluate(() => { window.portalSaveDeviceMode = 'mobile'; });
+    await overlay.getByRole('button', { name: 'DL', exact: true }).click();
+    const bowingSave = page.locator('.sheet-save-backdrop.bowing-save .sheet-save-dialog');
+    await expect(bowingSave).toContainText(image.name);
+    await expect(bowingSave).toHaveCSS('border-top-width', '2px');
+    await applyCoverageTheme(page, 'normal');
+    await compareThemeRoundTrip(page, bowingSave, testInfo, 'bowing-save-dialog');
+    await bowingSave.getByRole('button', { name: '閉じる' }).click();
+    await expect(bowingSave).toHaveCount(0);
+    await page.evaluate(() => { delete window.portalSaveDeviceMode; });
     await page.keyboard.press('Escape');
     await applyCoverageTheme(page, 'normal');
     await bowing.locator('.list-group-item').filter({ hasText: pdf.name }).getByRole('button', { name: '表示', exact: true }).click();
@@ -2388,7 +2981,7 @@ for (const width of [1440, 390]) {
 
     await openCoverageMenu(page, 'アルバム', width);
     const photo = page.locator('.album-photo-open-btn');
-    await compareImage(photo.locator('img'), 'album-thumbnail', async () => {
+    await compareThemeImage(page, testInfo, photo.locator('img'), 'album-thumbnail', async () => {
       await expect(photo.locator('img')).toHaveAttribute('src', '/api/albums/1/photos/2/thumbnail');
     });
     expect(photoRequests).toEqual(['/api/albums/1/photos/2/thumbnail']);
@@ -2397,7 +2990,8 @@ for (const width of [1440, 390]) {
     const closePhoto = page.locator('#albumPhotoViewerCloseBtn');
     const original = page.locator('#albumPhotoViewerImage');
     await photo.click();
-    await compareImage(original, 'album', async () => {
+    await compareThemeRoundTrip(page, viewer, testInfo, 'album-photo-viewer');
+    await compareThemeImage(page, testInfo, original, 'album', async () => {
       await closePhoto.click();
       await expect(viewer).toBeHidden();
       await expect(original).not.toHaveAttribute('src');
@@ -2408,5 +3002,14 @@ for (const width of [1440, 390]) {
     expect(photoRequests).toContain('/api/albums/1/photos/2');
     await closePhoto.click();
     await expect(viewer).toBeHidden();
+
+    await applyCoverageTheme(page, 'normal');
+    await openCoverageMenu(page, '演奏希望曲', width);
+    await page.getByRole('button', { name: '参考スコア', exact: true }).click();
+    await expect(page.locator('#sheetViewerTitle')).toHaveText(wish.title);
+    await expect(page.locator('#sheetViewerBackBtn')).toBeHidden();
+    await comparePdf('desired-piece-reference');
+    await page.goBack();
+    await expect(page.locator('#memberDesiredPieceTab').getByRole('heading', { name: wish.title })).toBeVisible();
   });
 }

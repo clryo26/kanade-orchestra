@@ -145,12 +145,12 @@ describe('changed asset versions', () => {
     test.each([
         '/static/js/modules/bootstrap_loader.js?v=20261218-eva-v7-r2',
         '/static/js/modules/navigation/helpers.js?v=20261218-eva-v7',
-        '/static/js/auth_feature.js?v=20261218-eva-v7',
+        '/static/js/auth_feature.js?v=20261218-eva-v7-r3',
         '/static/js/modules/navigation/menu.js?v=20261218-eva-v7',
         '/static/js/modules/navigation/events.js?v=20261218-eva-v7',
-        '/static/js/modules/navigation/routes.js?v=20261218-eva-v7',
+        '/static/js/modules/navigation/routes.js?v=20261218-eva-v7-r3',
         '/static/js/modules/admin_system/diagnostics.js?v=20261019-jst1',
-        '/static/js/modules/portal_views.js?v=20261218-eva-v7',
+        '/static/js/modules/portal_views.js?v=20261218-eva-v7-r4',
         '/static/js/modules/members/render.js?v=20261218-eva-v7',
     ])('includes %s', (assetUrl) => {
         expect(indexHtml).toContain(assetUrl);
@@ -158,6 +158,6 @@ describe('changed asset versions', () => {
 
     test('requests the matching EVA stylesheet revision', () => {
         const authFeature = readSource('src/static/js/auth_feature.js');
-        expect(authFeature).toContain("loadThemeStylesheet('/static/css/eva_theme.css?v=20261218-eva-v7'");
+        expect(authFeature).toContain("loadThemeStylesheet('/static/css/eva_theme.css?v=20261218-eva-v7-r3'");
     });
 });

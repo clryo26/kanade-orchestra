@@ -107,7 +107,7 @@ function prepareEvaTheme(state) {
     state.assetAttempt = attempt;
     state.assets = (async () => {
         const fonts = prepareEvaFonts(attempt.signal);
-        if (!await loadThemeStylesheet('/static/css/eva_theme.css?v=20261218-eva-v7', 5000, attempt.signal)) {
+        if (!await loadThemeStylesheet('/static/css/eva_theme.css?v=20261218-eva-v7-r3', 5000, attempt.signal)) {
             cancel();
             if (state.assetAttempt === attempt) state.assets = null;
             return null;

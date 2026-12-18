@@ -1129,3 +1129,348 @@
 [data-portal-theme="eva"] #evaPracticeDetails strong {
     font-family: "Shippori Mincho B1", "Yu Mincho", serif;
 }
+
+@media screen {
+    :root[data-portal-theme="eva"] #evaCountdown .eva-conductor {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        column-gap: .6em;
+        font-family: var(--eva-heading-font);
+    }
+
+    :root[data-portal-theme="eva"] #evaCountdown .eva-conductor strong {
+        max-inline-size: 100%;
+        font-size: clamp(1.25rem, 2.5vw, 2rem);
+        overflow-wrap: anywhere;
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(12rem, 35%);
+        align-items: start;
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice h2 {
+        grid-column: 1 / -1;
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice :is(#evaAttendance, #evaPracticeDetails) {
+        min-inline-size: 0;
+        margin: 0;
+    }
+
+    :root[data-portal-theme="eva"] #evaAttendance .eva-attendance-alert {
+        --eva-attendance-tone: var(--eva-accent);
+        border: 2px solid var(--eva-attendance-tone);
+        background: var(--eva-background);
+        padding: .6rem .75rem .6rem 1.35rem;
+        position: relative;
+    }
+
+    :root[data-portal-theme="eva"] #evaAttendance .eva-attendance-alert::before {
+        content: "";
+        position: absolute;
+        inset: 0 auto 0 0;
+        inline-size: .6rem;
+        background: var(--eva-attendance-tone);
+    }
+
+    :root[data-portal-theme="eva"] #evaAttendance [data-tone="nominal"] {
+        --eva-attendance-tone: var(--eva-success);
+    }
+
+    :root[data-portal-theme="eva"] #evaAttendance [data-tone="emergency"] {
+        --eva-attendance-tone: var(--eva-warning);
+        padding-inline-start: 1.8rem;
+    }
+
+    :root[data-portal-theme="eva"] #evaAttendance [data-tone="emergency"]::before {
+        inline-size: 1.1rem;
+        background: repeating-linear-gradient(135deg, var(--eva-warning) 0 5px, var(--eva-background) 5px 10px);
+    }
+
+    :root[data-portal-theme="eva"] #evaAttendance h3 {
+        margin: .2rem 0 0;
+        font: bold 1.45rem var(--eva-heading-font);
+    }
+
+    :root[data-portal-theme="eva"] #evaAttendance .eva-attendance-title {
+        color: var(--eva-attendance-tone);
+        font: .8rem var(--eva-mono-font);
+        letter-spacing: .08em;
+    }
+
+    :root[data-portal-theme="eva"] #evaAttendance p {
+        margin: .35rem 0 0;
+    }
+
+    :root[data-portal-theme="eva"] #evaAttendance time {
+        font-family: var(--eva-mono-font);
+    }
+
+    :root[data-portal-theme="eva"] :is(
+        #memberPracticeInstructionTab, #memberPieceInfoTab, #memberPartInfoTab, #memberBowingTab,
+        #memberFlyerDistributionTab, #memberPerformanceDayTab, #memberSheetTab, #memberSheetViewerTab,
+        #memberCastingTab, #memberIntroTab, #memberPaymentTab, #memberEventTab,
+        #memberDateAdjustmentTab, #memberSnsTab, #memberDesiredPieceTab, #memberPromotionTab,
+        #memberAlbumTab, #memberConcertRecordTab, #notificationSettingsTab, #themeSettingsTab, #memberManualTab
+    ) {
+        min-inline-size: 0;
+        overflow-wrap: anywhere;
+
+        & > .card {
+            background: transparent;
+            border: 0;
+        }
+
+        & > .card > .card-header {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            gap: .35rem 1rem;
+            border: 0;
+            border-bottom: 2px solid var(--eva-accent);
+            padding: .65rem .25rem;
+            font: bold clamp(1.35rem, 3vw, 2rem) var(--eva-heading-font);
+        }
+
+        & > .card > .card-body {
+            padding-inline: 0;
+            min-inline-size: 0;
+        }
+
+        & :is(h5, h6, summary) {
+            font-family: var(--eva-heading-font);
+        }
+
+        & :is(.row > *, .d-flex > *, .form-select, .form-control) {
+            min-inline-size: 0;
+        }
+
+        & :is(.btn, .badge) {
+            max-inline-size: 100%;
+            white-space: normal;
+        }
+
+        & .d-flex {
+            flex-wrap: wrap;
+        }
+
+        & :is(section, article, .info-block, details) {
+            border: 1px solid var(--eva-line);
+            border-radius: 0;
+            background-color: var(--eva-panel);
+            padding: clamp(.5rem, 2vw, 1rem);
+            margin-block-end: .75rem;
+        }
+
+        & :is(summary, h5) {
+            color: var(--eva-focus);
+        }
+
+        & :is(.list-group-item, tbody tr) {
+            border-block-end: 1px solid var(--eva-line);
+        }
+
+        & :is(.table-responsive, .sheet-viewer-body) {
+            max-inline-size: 100%;
+            overflow: auto;
+        }
+
+        & .eva-view-subtitle {
+            color: var(--eva-accent);
+            font: .8rem var(--eva-mono-font);
+            letter-spacing: .12em;
+        }
+    }
+
+    :root[data-portal-theme="eva"] :is(#memberEventTab, #memberDateAdjustmentTab, #memberDesiredPieceTab) {
+        & [data-eva-radio-source] {
+            display: none;
+        }
+
+        & .eva-view-radios {
+            display: flex;
+            flex-wrap: wrap;
+            gap: .4rem;
+        }
+
+        & .eva-view-radios label {
+            display: flex;
+            align-items: center;
+            gap: .45rem;
+            min-block-size: 2.75rem;
+            padding: .35rem .6rem;
+            border: 1px solid var(--eva-line);
+            cursor: pointer;
+        }
+
+        & .eva-view-radios label:has(:checked) {
+            border-color: var(--eva-accent);
+            background: var(--eva-panel);
+        }
+
+        & .eva-view-radios input {
+            flex: none;
+            accent-color: var(--eva-accent);
+        }
+    }
+
+    :root[data-portal-theme="eva"] :is(#memberManualTab, #memberDesiredPieceTab, #memberPromotionTab) {
+        & .eva-view-disclosure {
+            width: 100%;
+            padding: .5rem;
+            border: 1px solid var(--eva-line);
+            background: var(--eva-background);
+            color: var(--eva-focus);
+            font-family: var(--eva-heading-font);
+            text-align: start;
+        }
+
+        & .eva-view-disclosure::before {
+            content: "▸";
+            margin-inline-end: .5em;
+        }
+
+        & .eva-view-disclosure[aria-expanded="true"] {
+            margin-block-end: .75rem;
+        }
+
+        & .eva-view-disclosure[aria-expanded="true"]::before {
+            content: "▾";
+        }
+
+        & :is([data-eva-disclosure-heading], .eva-view-disclosure[aria-expanded="false"] ~ *) {
+            display: none !important;
+        }
+    }
+
+    :root[data-portal-theme="eva"] :is(#memberDesiredPieceInfo, #memberPromotionInfo) {
+        display: flex;
+        flex-direction: column;
+        gap: .5rem;
+    }
+
+    :root[data-portal-theme="eva"] :is(#memberDesiredPieceInfo > section:has(#desiredPieceId), #memberPromotionInfo > .promotion-form) {
+        order: 1;
+    }
+
+    :root[data-portal-theme="eva"] :is(#memberPartInfo .portal-menu-grid, #memberSnsInfo > div, #memberPromotionInfo > div:has(> article)) {
+        display: grid !important;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+        gap: .75rem;
+    }
+
+    :root[data-portal-theme="eva"] :is(#memberSheetInfo > .row:first-child, #memberPerformanceDayInfo article > div:has(> strong),
+        #notificationSettingsTab .card-body > div:has(#notificationEnableBtn), #notificationSettingsForm,
+        #portalThemeForm fieldset, #memberPaymentInfo .info-block > h6 + div) {
+        border: 1px solid var(--eva-line);
+        padding: .75rem;
+        margin: 0 0 .75rem;
+        background: var(--eva-panel);
+    }
+
+    :root[data-portal-theme="eva"] #memberPerformanceDayInfo article > div:has(> strong) {
+        border-inline-start: 3px solid var(--eva-accent);
+    }
+
+    :root[data-portal-theme="eva"] #memberPerformanceDayInfo td:first-child {
+        font-family: var(--eva-mono-font);
+    }
+
+    :root[data-portal-theme="eva"] #memberCastingInfo .info-block:has(.casting-table) {
+        overflow: auto;
+    }
+
+    :root[data-portal-theme="eva"] #notificationSettingsTab .eva-view-panel-heading {
+        flex-basis: 100%;
+        margin: 0 0 .35rem;
+    }
+
+    :root[data-portal-theme="eva"] :is(#memberEventList, #memberDateAdjustmentList) .list-group-item {
+        display: grid;
+        gap: .3rem;
+    }
+
+    :root[data-portal-theme="eva"] #memberEventList .list-group-item > .small:last-child {
+        justify-self: start;
+        border: 1px solid var(--eva-line);
+        padding-inline: .4rem;
+        font-family: var(--eva-mono-font);
+    }
+
+    :root[data-portal-theme="eva"] #memberFlyerDistributionInfo [data-flyer-assignment-row] {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+        gap: .35rem 1rem;
+        align-items: start;
+    }
+
+    :root[data-portal-theme="eva"] #memberFlyerDistributionInfo [data-flyer-assignment-row] > :is(.row, .d-flex, .multiline-text, .small) {
+        grid-column: 2;
+    }
+
+    :root[data-portal-theme="eva"] #memberFlyerDistributionInfo [data-flyer-assignment-row] > .small:not(.multiline-text) {
+        grid-column: 1;
+        grid-row: 2;
+    }
+
+    :root[data-portal-theme="eva"] #memberFlyerDistributionInfo [data-flyer-assignment-row] > .row {
+        grid-row: span 2;
+    }
+
+    :root[data-portal-theme="eva"] #memberSheetViewerTab #sheetViewerTitle {
+        flex: 1 0 100%;
+    }
+
+    :root[data-portal-theme="eva"] #memberSheetViewerTab .sheet-viewer-pages {
+        inline-size: max-content;
+        min-inline-size: 100%;
+    }
+
+    :root[data-portal-theme="eva"] #albumPhotoViewer .album-photo-viewer-toolbar,
+    :root[data-portal-theme="eva"] .bowing-overlay .bowing-actions {
+        gap: .5rem;
+        flex-wrap: wrap;
+        border-block-end: 2px solid var(--eva-accent);
+    }
+
+    :root[data-portal-theme="eva"] .sheet-save-backdrop.bowing-save .sheet-save-dialog {
+        border: 2px solid var(--eva-accent);
+        border-radius: 0;
+        max-inline-size: calc(100% - 1rem);
+        overflow-wrap: anywhere;
+    }
+
+    @media (max-width: 760px) {
+        :root[data-portal-theme="eva"] #evaNextPractice,
+        :root[data-portal-theme="eva"] :is(#memberPartInfo .portal-menu-grid, #memberSnsInfo > div, #memberPromotionInfo > div:has(> article)) {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        :root[data-portal-theme="eva"] #memberFlyerDistributionInfo [data-flyer-assignment-row] {
+            display: block;
+        }
+
+        :root[data-portal-theme="eva"] #memberAlbumInfo .row > :has(> .album-photo-open-btn) {
+            inline-size: 100%;
+        }
+
+        :root[data-portal-theme="eva"] #memberBowingTab .bowing-grid {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+}
+
+@media print {
+    :root[data-portal-theme="eva"] :is(
+        #memberPracticeInstructionTab, #memberPieceInfoTab, #memberPartInfoTab, #memberBowingTab,
+        #memberFlyerDistributionTab, #memberPerformanceDayTab, #memberSheetTab, #memberSheetViewerTab,
+        #memberCastingTab, #memberIntroTab, #memberPaymentTab, #memberEventTab,
+        #memberDateAdjustmentTab, #memberSnsTab, #memberDesiredPieceTab, #memberPromotionTab,
+        #memberAlbumTab, #memberConcertRecordTab, #notificationSettingsTab, #themeSettingsTab, #memberManualTab
+    ) :is(.eva-view-subtitle, .eva-view-radios, .eva-view-disclosure, .eva-view-panel-heading) {
+        display: none !important;
+    }
+}
