@@ -1,5 +1,6 @@
 const { test, expect } = require('@playwright/test');
-const { writeFile } = require('node:fs/promises');
+const { readFile, writeFile } = require('node:fs/promises');
+const { createServer } = require('node:http');
 const { installPortalApiMocks } = require('./fixtures/mockApi');
 const { BOOTSTRAP_DATA } = require('./fixtures/mockData');
 
@@ -122,12 +123,15 @@ function gate() {
   return { promise, release };
 }
 
+const themeFixtures = new WeakMap();
+
 async function prepare(page, opts = {}) {
   const state = {
     theme: Object.hasOwn(opts, 'theme') ? opts.theme : 'normal',
-    memberId: opts.memberId || 1, memberName: '団員テスト',
+    memberId: Object.hasOwn(opts, 'memberId') ? opts.memberId : 1, memberName: '団員テスト',
     assets: [], auth: [], saves: [], bootstraps: [], cssAttempts: 0, failSave: false,
   };
+  themeFixtures.set(page, state);
   const apiRequests = [];
   const featureRequests = [];
   page.on('request', (request) => {
@@ -293,6 +297,25 @@ for (const [status, label, tone] of [
     })).toBe(true);
   });
 }
+
+test('EVA attendance for a legacy account matches only a response without a member ID', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(fixedToday));
+  const schedule = { ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-16' };
+  const name = '団員テスト';
+  const responses = [
+    { schedule_id: schedule.id, name, member_id: 2, status: 'absent' },
+    { schedule_id: schedule.id, name, status: 'leave_early', planned_time: '15:05:00' },
+  ];
+  await prepare(page, {
+    theme: 'eva', memberId: null,
+    businessData: { ...BOOTSTRAP_DATA, schedules: [schedule], extras: { ...BOOTSTRAP_DATA.extras, absences: responses } },
+  });
+  await page.route('**/api/schedules', route => route.fulfill({ json: [schedule] }));
+  await page.route('**/api/extra/absences', route => route.fulfill({ json: responses }));
+  await login(page, name);
+  await expectAttendanceAlert(page.locator('#evaAttendance'), '早退', 'warning', '15:05');
+  expect(await page.evaluate(() => [appState.currentUserMemberId, currentUserMemberName()])).toEqual([null, name]);
+});
 
 async function openSettings(page, viaDrawer = false) {
   await expect(memberPanel(page)).toBeVisible();
@@ -1711,6 +1734,7 @@ test('saved theme changes redraw the performance opened from the menu', async ({
       await expect(article.locator('dt')).toHaveText(['DATE', 'OPEN', 'START', 'LOCATION']);
       await expect(article.locator('dd')).toHaveText([/2026\/12\/16/, '13:30', '14:00', performance.venue]);
       await expect(article.locator('.eva-conductor')).toHaveText('作戦総指揮: ' + performance.conductor);
+      await expect(article.locator('.eva-conductor > span, .eva-conductor > strong')).toHaveCount(0);
       await expect(article.locator('.eva-piece-table tbody td')).toHaveText('ベートーヴェン: ' + performance.pieces[0].title + '(アンコール)');
       await expect(article.locator('.eva-piece-table tbody th')).toHaveText('01');
       await expect(article.getByAltText('チラシ画像')).toHaveAttribute('src', flyer);
@@ -1727,6 +1751,8 @@ test('saved theme changes redraw the performance opened from the menu', async ({
 });
 
 async function applyCoverageTheme(page, theme) {
+  // Keep periodic device checks consistent with the theme published to the page.
+  themeFixtures.get(page).theme = theme;
   await page.evaluate((value) => receivePortalTheme(value), theme);
   if (theme === 'eva') await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
   else await expect(themeRoot(page)).not.toHaveAttribute('data-portal-theme');
@@ -1801,6 +1827,8 @@ async function compareThemeRoundTrip(page, surface, testInfo, name, expectCaptur
   const capture = async () => {
     await expect(surface).toBeVisible();
     await expect(page.locator('#portalDrawer')).toBeHidden();
+    // Toasts overlay the tested surface and expire independently of the theme.
+    await expect(page.locator('#toastArea .alert')).toHaveCount(0);
     await expect(themeRoot(page)).not.toHaveAttribute('data-eva-fonts');
     await expectCaptureState?.();
     await page.mouse.move(0, 0);
@@ -1809,8 +1837,9 @@ async function compareThemeRoundTrip(page, surface, testInfo, name, expectCaptur
       // EVA can move the scroll anchor on narrow screens.
       window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     });
-    // Settle the scrolled position before waiting for the capture frames.
-    await surface.scrollIntoViewIfNeeded();
+    // Preserve the viewport capture for the native audio player.
+    const hasNativeAudio = await surface.locator('audio[controls]:visible').count() > 0;
+    if (hasNativeAudio) await surface.scrollIntoViewIfNeeded();
     await surface.evaluate(async (element) => {
       await document.fonts.ready;
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -1818,18 +1847,36 @@ async function compareThemeRoundTrip(page, surface, testInfo, name, expectCaptur
         .filter((animation) => animation instanceof CSSTransition);
       await Promise.allSettled(transitions.map((animation) => animation.finished));
     });
-    const screenshot = () => surface.screenshot({ animations: 'disabled', caret: 'hide' });
+    // Capture from the same document scroll origin in both themes.
+    // Locator screenshots can scroll the surface into a different raster
+    // position and change the antialiasing on otherwise identical controls.
+    const clip = await surface.evaluate((element) => {
+      const { left, top, right, bottom } = element.getBoundingClientRect();
+      const x = Math.floor(left + window.scrollX);
+      const y = Math.floor(top + window.scrollY);
+      return {
+        x, y,
+        width: Math.ceil(right + window.scrollX) - x,
+        height: Math.ceil(bottom + window.scrollY) - y,
+      };
+    });
+    const screenshot = () => hasNativeAudio
+      // Keep rounded audio and adjacent buttons on the same compositor
+      // layers for both captures. Chromium can reassign them after reflow.
+      ? surface.screenshot({
+        animations: 'disabled', caret: 'hide',
+        style: '#songTreeMember :is(audio[controls], .btn) { will-change: transform; }',
+      })
+      : page.screenshot({ fullPage: true, clip, animations: 'disabled', caret: 'hide' });
     let frame = await screenshot();
-    if (expectCaptureState) {
-      // The native player and surrounding controls can repaint after a layout
-      // change. Wait for identical consecutive captures in this theme.
-      await expect.poll(async () => {
-        const nextFrame = await screenshot();
-        const stable = frame.equals(nextFrame);
-        frame = nextFrame;
-        return stable;
-      }).toBe(true);
-    }
+    // The native player and surrounding controls can repaint after a layout
+    // change. Wait for identical consecutive captures in this theme.
+    await expect.poll(async () => {
+      const nextFrame = await screenshot();
+      const stable = frame.equals(nextFrame);
+      frame = nextFrame;
+      return stable;
+    }).toBe(true);
     return frame;
   };
   const before = await capture();
@@ -1862,6 +1909,7 @@ for (const width of [1440, 390]) {
   test('EVA member screens and notification states at ' + width + 'px', async ({ page }, testInfo) => {
     test.setTimeout(150000);
     await page.setViewportSize({ width, height: 850 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.clock.setFixedTime(new Date(fixedToday));
     const schedules = [{ ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-27' }];
     const performances = [{
@@ -2138,23 +2186,50 @@ for (const width of [1440, 390]) {
       await compareThemeRoundTrip(page, library, testInfo, 'sheet-filtered', expectSelection, expectSelection);
 
       const downloadCalls = [];
-      await page.route('**/api/sheets/tickets', route => {
-        const request = route.request();
-        downloadCalls.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
-        return route.fulfill({ json: { url: '/api/sheets/download/theme-test.pdf' } });
+      const fileCalls = [];
+      const downloadPath = '/api/sheets/download/cello.pdf';
+      const downloadPdf = themeFixturePdf();
+      // Chromium may fetch an attachment again outside page interception.
+      // Serve the ticket target over loopback for the entire download.
+      const server = createServer((request, response) => {
+        fileCalls.push({ method: request.method, path: request.url });
+        if (request.method !== 'GET' || request.url !== downloadPath) {
+          response.writeHead(404).end();
+          return;
+        }
+        response.writeHead(200, {
+          'Content-Disposition': 'attachment; filename="cello.pdf"',
+          'Content-Type': 'application/pdf',
+          'Content-Length': downloadPdf.length,
+        }).end(downloadPdf);
       });
-      await page.route('**/api/sheets/download/theme-test.pdf', route => route.fulfill({
-        headers: { 'Content-Disposition': 'attachment; filename="cello.pdf"' },
-        contentType: 'application/pdf',
-        body: themeFixturePdf(),
-      }));
-      await page.evaluate(() => { window.portalSaveDeviceMode = 'desktop'; });
-      for (const theme of ['normal', 'eva']) {
-        await applyCoverageTheme(page, theme);
-        page.once('dialog', dialog => dialog.accept());
-        const [download] = await Promise.all([page.waitForEvent('download'), cello.click()]);
-        expect(download.suggestedFilename()).toBe('cello.pdf');
-        expect(await download.failure()).toBeNull();
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      const downloadUrl = 'http://127.0.0.1:' + server.address().port + downloadPath;
+      try {
+        await page.route(downloadUrl, route => route.continue());
+        await page.route('**/api/sheets/tickets', route => {
+          const request = route.request();
+          downloadCalls.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
+          return route.fulfill({ json: { url: downloadUrl } });
+        });
+        await page.evaluate(() => { window.portalSaveDeviceMode = 'desktop'; });
+        for (const theme of ['normal', 'eva']) {
+          await applyCoverageTheme(page, theme);
+          const before = fileCalls.length;
+          page.once('dialog', dialog => dialog.accept());
+          const [download] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), cello.click()]);
+          expect(download.suggestedFilename()).toBe('cello.pdf');
+          expect(await download.failure()).toBeNull();
+          expect(download.url()).toBe(downloadUrl);
+          expect(await readFile(await download.path())).toEqual(downloadPdf);
+          expect(fileCalls.slice(before)).toEqual([{ method: 'GET', path: downloadPath }]);
+        }
+      } finally {
+        await page.unroute(downloadUrl);
+        await new Promise(resolve => server.close(resolve));
       }
       const ticket = {
         method: 'POST', url: new URL('/api/sheets/tickets', page.url()).href,
@@ -2186,10 +2261,18 @@ for (const width of [1440, 390]) {
         }
         return route.fulfill({ json: assignments });
       });
+      await page.route('**' + path + '/81', route => {
+        const request = route.request();
+        if (request.method() !== 'DELETE') return route.fallback();
+        requests.push({ method: request.method(), url: request.url(), body: request.postData() });
+        assignments = [];
+        return route.fulfill({ json: {} });
+      });
       await openCoverageMenu(page, 'チラシ配布', width);
       const row = page.locator('[data-flyer-assignment-row]').filter({ hasText: '市民公民館' });
       const note = row.locator('.flyer-assignment-note');
       const saves = [];
+      const deletions = [];
       for (const theme of ['normal', 'eva']) {
         await applyCoverageTheme(page, theme);
         await expect(row.locator('.flyer-assignment-id')).toHaveValue('');
@@ -2208,12 +2291,19 @@ for (const width of [1440, 390]) {
           distributed_date: '2026-12-16', note: '受付に十部',
         });
         saves.push(saved);
-        if (theme === 'normal') {
-          assignments = [];
-          await page.evaluate(() => loadExtraData(['flyerDistributionAssignments']));
-        }
+        const remove = row.locator('.flyer-assignment-delete-btn');
+        page.once('dialog', dialog => dialog.accept());
+        const beforeDeletion = requests.length;
+        await remove.click();
+        await expect(row.locator('.flyer-assignment-id')).toHaveValue('');
+        await expect(remove).toBeDisabled();
+        deletions.push(requests.slice(beforeDeletion));
       }
       expect(saves[1]).toEqual(saves[0]);
+      expect(deletions).toEqual(Array.from({ length: 2 }, () => [
+        { method: 'DELETE', url: new URL(path + '/81', page.url()).href, body: null },
+        { method: 'GET', url: new URL(path, page.url()).href, body: null },
+      ]));
       await applyCoverageTheme(page, 'normal');
     });
 
@@ -2270,8 +2360,13 @@ for (const width of [1440, 390]) {
       });
       for (const theme of ['normal', 'eva']) {
         await applyCoverageTheme(page, theme);
-        if (theme === 'eva') await detail.getByRole('radio', { name: radio, exact: true }).check();
-        else await source.selectOption(value);
+        if (theme === 'eva') {
+          // Start from a different value so the click must update the select.
+          const choices = detail.getByRole('radiogroup');
+          await choices.getByRole('radio').first().check();
+          await expect(source).not.toHaveValue(value);
+          await choices.getByRole('radio', { name: radio, exact: true }).check();
+        } else await source.selectOption(value);
         await expect(source).toHaveValue(value);
         await detail.locator(save).click();
         await expect.poll(() => calls.length).toBe(theme === 'normal' ? 1 : 2);
@@ -2518,18 +2613,24 @@ for (const width of [1440, 390]) {
       }
       return false;
     })).toBe(true);
-    const seekToTen = () => audio.evaluate((element) => new Promise((resolve) => {
-      element.addEventListener('seeked', () => resolve(), { once: true });
-      const slider = element.parentElement.querySelector('.eva-recording-bar input[type="range"]');
-      slider.value = '10';
-      slider.dispatchEvent(new Event('input', { bubbles: true }));
-    }));
+    const expectSeekComplete = async (position) => {
+      await expect.poll(() => audio.evaluate(element => ({
+        seeking: element.seeking, position: element.currentTime,
+      }))).toEqual({ seeking: false, position });
+    };
+    const seekToTen = async () => {
+      await seek.evaluate(slider => {
+        slider.value = '10';
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await expectSeekComplete(10);
+    };
     await seekToTen();
     await expect(audio).toHaveJSProperty('currentTime', 10);
     await expect(playback.locator('.eva-recording-time')).toHaveText('0:10 / 0:30');
     await expect(seek).toHaveAttribute('aria-valuetext', '0:10');
     await seek.press('Home');
-    await expect.poll(() => audio.evaluate((element) => !element.seeking && element.currentTime === 0)).toBe(true);
+    await expectSeekComplete(0);
     await expect(playback.locator('.eva-recording-time')).toHaveText('0:00 / 0:30');
     await expect(seek).toHaveAttribute('aria-valuetext', '0:00');
     await seekToTen();
@@ -2569,11 +2670,10 @@ for (const width of [1440, 390]) {
     // Capture the paused native timeline at its midpoint so Chromium's thumb
     // alignment after a layout change does not shift the progress edge.
     const capturePosition = 15;
-    await audio.evaluate((element, position) => new Promise((resolve) => {
-      if (!element.seeking && element.currentTime === position) return resolve();
-      element.addEventListener('seeked', () => resolve(), { once: true });
+    await audio.evaluate((element, position) => {
       element.currentTime = position;
-    }), capturePosition);
+    }, capturePosition);
+    await expectSeekComplete(capturePosition);
     await compareThemeRoundTrip(page, recordings, testInfo, 'member-recordings', async () => {
       await expect(pieceGroup).toHaveJSProperty('open', true);
       await expect(play).toHaveText('再生');
@@ -2778,6 +2878,7 @@ for (const width of [1440, 390]) {
   test('EVA keeps sheet, bowing and album content pixels at ' + width + 'px', async ({ page }, testInfo) => {
     test.setTimeout(120000);
     await page.setViewportSize({ width, height: 850 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.clock.setFixedTime(new Date(fixedToday));
     const concert = BOOTSTRAP_DATA.performances[0];
     const piece = 'ベト5';
@@ -2796,7 +2897,7 @@ for (const width of [1440, 390]) {
       id: 41, title: 'スコア付き希望曲', member_id: 1, genre: 'クラシック',
       reference_score_url: '/api/sheets/view/eva.pdf',
     };
-    await prepare(page, {
+    const state = await prepare(page, {
       permission: '一般',
       businessData: {
         ...BOOTSTRAP_DATA,
@@ -2843,9 +2944,20 @@ for (const width of [1440, 390]) {
     const comparePdf = async (label) => {
       await expect(page.locator('#sheetViewerStatus')).toHaveText('1ページ');
       await expect(canvas).toBeVisible();
-      await compareThemeRoundTrip(page, page.locator('#memberSheetViewerTab'), testInfo, label + '-viewer', undefined, async () => {
-        await expect(page.locator('#memberSheetViewerTab .eva-view-subtitle')).toHaveText('SCORE VIEWER');
+      const pdfRequests = () => state.featureRequests.filter(entry => {
+        const [, url] = JSON.parse(entry);
+        return ['/api/sheets/view/eva.pdf', '/api/bowings/72/file'].includes(new URL(url).pathname);
       });
+      const originalRequests = pdfRequests();
+      expect(originalRequests.length).toBeGreaterThan(0);
+      const viewer = page.locator('#memberSheetViewerTab');
+      const body = viewer.locator('.sheet-viewer-body');
+      const originalTabIndex = await body.getAttribute('tabindex');
+      await compareThemeRoundTrip(page, viewer, testInfo, label + '-viewer', undefined, async () => {
+        await expect(viewer.locator('.eva-view-subtitle')).toHaveText('SCORE VIEWER');
+        await expect(body).toHaveAttribute('tabindex', '0');
+      });
+      expect(await body.getAttribute('tabindex')).toBe(originalTabIndex);
       const pixels = () => canvas.evaluate((element) => element.toDataURL());
       const sample = await canvas.evaluate((element) => Array.from(element.getContext('2d')
         .getImageData(Math.floor(element.width / 4), Math.floor(element.height * 3 / 4), 1, 1).data));
@@ -2882,9 +2994,7 @@ for (const width of [1440, 390]) {
       } finally {
         await page.emulateMedia({ media: 'screen' });
       }
-      const viewer = page.locator('#memberSheetViewerTab');
       const fit = viewer.getByRole('button', { name: '幅に合わせる', exact: true });
-      const body = viewer.locator('.sheet-viewer-body');
       const canvasWidth = () => canvas.evaluate((element) => element.getBoundingClientRect().width);
       const horizontalOverflow = () => body.evaluate(element => element.scrollWidth - element.clientWidth);
       await fit.click();
@@ -2913,6 +3023,7 @@ for (const width of [1440, 390]) {
       await expect.poll(horizontalOverflow).toBeLessThanOrEqual(1);
       await expectPageWidth(page);
       await applyCoverageTheme(page, 'normal');
+      expect(pdfRequests()).toEqual(originalRequests);
     };
     await comparePdf('sheet-pdf');
     await page.locator('#sheetViewerBackBtn').click();
@@ -3005,7 +3116,9 @@ for (const width of [1440, 390]) {
 
     await applyCoverageTheme(page, 'normal');
     await openCoverageMenu(page, '演奏希望曲', width);
-    await page.getByRole('button', { name: '参考スコア', exact: true }).click();
+    await page.locator('#memberDesiredPieceTab article')
+      .filter({ hasText: wish.title })
+      .getByRole('button', { name: '参考スコア', exact: true }).click();
     await expect(page.locator('#sheetViewerTitle')).toHaveText(wish.title);
     await expect(page.locator('#sheetViewerBackBtn')).toBeHidden();
     await comparePdf('desired-piece-reference');

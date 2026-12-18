@@ -1424,9 +1424,18 @@
         flex: 1 0 100%;
     }
 
+    /* Fit measures the pages container. Let the canvas overflow within the
+       scrollport while keeping that measurement independent of the paper. */
     :root[data-portal-theme="eva"] #memberSheetViewerTab .sheet-viewer-pages {
+        align-items: safe center;
+    }
+
+    :root[data-portal-theme="eva"] #memberSheetViewerTab .sheet-viewer-page {
         inline-size: max-content;
-        min-inline-size: 100%;
+        max-inline-size: none;
+        border: 0;
+        padding: 0;
+        margin-block-end: 0;
     }
 
     :root[data-portal-theme="eva"] #albumPhotoViewer .album-photo-viewer-toolbar,

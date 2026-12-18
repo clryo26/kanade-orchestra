@@ -613,6 +613,7 @@ function addEvaViewRadios(select, label) {
     };
     group.addEventListener('change', change);
     select.addEventListener('change', sync);
+    sync();
     select.after(group);
     select.setAttribute('data-eva-radio-source', '');
     evaViewDecorations.set(select, {
