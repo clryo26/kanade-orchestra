@@ -279,9 +279,13 @@ function evaPerformanceTiles(performance, home = false) {
         [home ? '開演' : 'START', evaClockTime(performance.start_time)],
         [home ? '会場' : 'LOCATION', performance.venue || '未定'],
     ];
+    const conductor = escapeHtml(performance.conductor || '未定');
+    const conductorContent = home
+        ? '<span>作戦総指揮:</span> <strong>' + conductor + '</strong>'
+        : '作戦総指揮: ' + conductor;
     return '<dl class="eva-performance-details">' + values.map(([label, value]) =>
         '<div><dt>' + label + '</dt><dd>' + escapeHtml(value) + '</dd></div>').join('')
-        + '</dl><p class="eva-conductor">作戦総指揮: ' + escapeHtml(performance.conductor || '未定') + '</p>';
+        + '</dl><p class="eva-conductor">' + conductorContent + '</p>';
 }
 
 function evaClockGlyphs(digits) {
@@ -345,10 +349,28 @@ function evaParticipantCount(performance) {
     return participants.size ? participants.size + '名' : '未設定';
 }
 
-function evaAttendanceLabel(response) {
-    const labels = { present: '出席', late: '遅刻', leave_early: '早退' };
-    const time = ['late', 'leave_early'].includes(response.status) ? evaClockTime(response.planned_time) : '未定';
-    return (labels[response.status] || '欠席') + (time === '未定' ? '' : ' ' + time);
+const evaAttendanceStates = new Map([
+    ['present', ['出席', 'nominal', '出席で登録されています。']],
+    ['late', ['遅刻', 'warning', '遅刻で登録されています。']],
+    ['leave_early', ['早退', 'warning', '早退で登録されています。']],
+]);
+
+function renderEvaAttendance(attendance, received, response) {
+    const [label, tone, description] = response
+        ? evaAttendanceStates.get(response.status) || ['欠席', 'emergency', '欠席で登録されています。']
+        : ['未登録', 'warning', '練習予定から出欠を登録してください。'];
+    const time = ['late', 'leave_early'].includes(response?.status) ? evaClockTime(response.planned_time) : '未定';
+    const statusText = received ? description : evaHomeCollectionLabel('absences');
+    const key = JSON.stringify([received, label, tone, time, statusText]);
+    if (attendance.dataset.evaAttendanceKey === key) return;
+    attendance.dataset.evaAttendanceKey = key;
+    attendance.innerHTML = received
+        ? '<section class="eva-attendance-alert" data-tone="' + tone + '">'
+            + '<div class="eva-attendance-label">作戦参加予定</div><h3>' + label + '</h3>'
+            + '<div class="eva-attendance-title" lang="en">ATTENDANCE STATUS</div>'
+            + '<p>' + (time === '未定' ? statusText : label + '予定時刻 <time>' + escapeHtml(time) + '</time>')
+            + '</p></section>'
+        : '作戦参加予定: ' + statusText;
 }
 
 function renderEvaHomeData(now = new Date(), target = evaPerformanceAt(now)) {
@@ -381,6 +403,10 @@ function renderEvaHomeData(now = new Date(), target = evaPerformanceAt(now)) {
         details.textContent = schedulesReceived ? '予定なし' : evaHomeCollectionLabel('schedules');
     }
     const attendance = $('evaAttendance');
+    if (!attendance.hasAttribute('aria-live')) {
+        attendance.setAttribute('aria-live', 'polite');
+        attendance.setAttribute('aria-atomic', 'true');
+    }
     attendance.hidden = !schedule;
     if (schedule) {
         const received = evaCollectionReceived('absences');
@@ -392,9 +418,10 @@ function renderEvaHomeData(now = new Date(), target = evaPerformanceAt(now)) {
         const response = responses.find(item => memberId
             ? String(item.member_id || '') === memberId
             : !item.member_id && name && item.name === name);
-        attendance.textContent = '作戦参加予定: ' + (response
-            ? evaAttendanceLabel(response)
-            : received ? '未登録' : evaHomeCollectionLabel('absences'));
+        renderEvaAttendance(attendance, received, response);
+    } else if (attendance.dataset.evaAttendanceKey) {
+        delete attendance.dataset.evaAttendanceKey;
+        attendance.textContent = '';
     }
 }
 
@@ -499,6 +526,7 @@ function syncEvaMemberVisibility() {
     const panel = $('memberPanel');
     const home = $('memberHomeTab');
     const memberVisible = panel?.hidden === false;
+    if (!memberVisible) syncEvaMemberView(null);
     if ($('evaBrand')) $('evaBrand').hidden = !memberVisible;
     if ($('evaSidebar')) $('evaSidebar').hidden = !memberVisible || !evaDesktop?.matches;
     if ($('evaDashboard')) $('evaDashboard').hidden = false;
@@ -519,17 +547,228 @@ function syncEvaDrawerWidth() {
     syncEvaMemberVisibility();
 }
 
+const evaMemberViews = new Map([
+    ['memberPracticeInstructionTab', 'TRAINING ORDERS'],
+    ['memberPieceInfoTab', 'TARGET DATA'],
+    ['memberPartInfoTab', 'SECTION DATA'],
+    ['memberBowingTab', 'BOWING PROTOCOL'],
+    ['memberFlyerDistributionTab', 'DISTRIBUTION'],
+    ['memberPerformanceDayTab', 'DEPLOYMENT PLAN'],
+    ['memberSheetTab', 'SCORE ARCHIVE'],
+    ['memberSheetViewerTab', 'SCORE VIEWER'],
+    ['memberCastingTab', 'CREW ASSIGNMENT'],
+    ['memberIntroTab', 'PERSONNEL FILE'],
+    ['memberPaymentTab', 'ACCOUNT STATUS'],
+    ['memberEventTab', 'EVENT COORDINATION'],
+    ['memberDateAdjustmentTab', 'SCHEDULE COORDINATION'],
+    ['memberSnsTab', 'EXTERNAL LINK'],
+    ['memberDesiredPieceTab', 'REQUEST LIST'],
+    ['memberPromotionTab', 'PUBLICITY'],
+    ['memberAlbumTab', 'VISUAL RECORD'],
+    ['memberConcertRecordTab', 'OPERATION LOG'],
+    ['notificationSettingsTab', 'ALERT SETTINGS'],
+    ['themeSettingsTab', 'DISPLAY THEME'],
+    ['memberManualTab', 'OPERATION MANUAL'],
+]);
+
+let evaMemberView;
+let evaMemberViewObserver;
+let evaRadioSequence = 0;
+const evaViewDecorations = new Map();
+
+function addEvaViewRadios(select, label) {
+    const group = document.createElement('div');
+    group.className = 'eva-view-radios';
+    group.setAttribute('role', 'radiogroup');
+    group.setAttribute('aria-label', label);
+    const name = 'eva-view-choice-' + ++evaRadioSequence;
+    const radios = Array.from(select.options, option => {
+        const choice = document.createElement('label');
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = name;
+        radio.value = option.value;
+        choice.append(radio, option.label);
+        group.append(choice);
+        return radio;
+    });
+    const sync = () => {
+        radios.forEach((radio, index) => {
+            radio.checked = index === select.selectedIndex;
+            radio.disabled = select.matches(':disabled') || select.options[index].disabled;
+        });
+    };
+    const change = event => {
+        const index = radios.indexOf(event.target);
+        if (index === -1 || select.selectedIndex === index) return;
+        const restoreFocus = select.id === 'desiredPieceGenreFilter' && document.activeElement === event.target;
+        select.selectedIndex = index;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        // The genre filter replaces its own DOM synchronously. Restore focus
+        // after decorating the replacement so arrow keys can keep navigating.
+        if (restoreFocus && !select.isConnected) {
+            decorateEvaMemberView();
+            evaViewDecorations.get($(select.id))?.focusSelected();
+        }
+    };
+    group.addEventListener('change', change);
+    select.addEventListener('change', sync);
+    sync();
+    select.after(group);
+    select.setAttribute('data-eva-radio-source', '');
+    evaViewDecorations.set(select, {
+        sync,
+        focusSelected() {
+            radios[select.selectedIndex]?.focus();
+        },
+        remove() {
+            select.removeAttribute('data-eva-radio-source');
+            select.removeEventListener('change', sync);
+            group.removeEventListener('change', change);
+            group.remove();
+        },
+    });
+}
+
+function addEvaViewDisclosure(panel, label, open, heading) {
+    const button = document.createElement('button');
+    button.className = 'eva-view-disclosure';
+    button.type = 'button';
+    button.textContent = label;
+    button.setAttribute('aria-expanded', String(open));
+    const toggle = () => button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') === 'false'));
+    button.addEventListener('click', toggle);
+    if (heading) heading.setAttribute('data-eva-disclosure-heading', '');
+    panel.prepend(button);
+    evaViewDecorations.set(panel, {
+        remove() {
+            heading?.removeAttribute('data-eva-disclosure-heading');
+            button.removeEventListener('click', toggle);
+            button.remove();
+        },
+    });
+}
+
+function evaViewEditClick(event) {
+    const edit = event.target.closest('.promotion-edit-btn, .desired-piece-edit-btn');
+    if (!edit) return;
+    const promotion = edit.matches('.promotion-edit-btn');
+    const id = $(promotion ? 'promotionId' : 'desiredPieceId');
+    if (id?.value !== (promotion ? edit.dataset.promotionId : edit.dataset.desiredPieceId)) return;
+    const title = $(promotion ? 'promotionTitle' : 'desiredPieceTitle');
+    title?.closest('.info-block')?.querySelector('.eva-view-disclosure')?.setAttribute('aria-expanded', 'true');
+    title?.focus();
+}
+
+function decorateEvaMemberView() {
+    const view = evaMemberView;
+    if (!view || !evaThemeActive() || view.hidden || $('memberPanel')?.hidden !== false) return;
+    // Renderers replace their lists in place. Drop detached enhancements before
+    // processing new nodes, without recreating existing form or media elements.
+    for (const [element, decoration] of evaViewDecorations) {
+        if (!view.contains(element)) {
+            decoration.remove();
+            evaViewDecorations.delete(element);
+        }
+    }
+    const header = view.querySelector(':scope > .card > .card-header');
+    if (header && !evaViewDecorations.has(header)) {
+        const title = document.createElement('span');
+        title.className = 'eva-view-subtitle';
+        title.lang = 'en';
+        title.textContent = evaMemberViews.get(view.id);
+        header.append(title);
+        evaViewDecorations.set(header, { remove: () => title.remove() });
+    }
+    const choices = {
+        memberDateAdjustmentTab: '.date-adjustment-my-status',
+        memberEventTab: '#eventResponseStatus',
+        memberDesiredPieceTab: '#desiredPieceGenreFilter',
+    }[view.id];
+    if (choices) {
+        for (const select of view.querySelectorAll(choices)) {
+            const existing = evaViewDecorations.get(select);
+            if (existing) {
+                existing.sync();
+                continue;
+            }
+            const label = select.labels[0] || select.closest('.col-12')?.querySelector('label')
+                || select.previousElementSibling;
+            addEvaViewRadios(select, label?.textContent.trim() || '回答');
+        }
+    }
+    if (view.id === 'memberManualTab') {
+        for (const [index, panel] of Array.from(view.querySelectorAll('#memberManualInfo > .info-block')).entries()) {
+            const heading = panel.querySelector('h5, h6');
+            if (heading && !evaViewDecorations.has(panel)) {
+                addEvaViewDisclosure(panel, heading.textContent, index === 0, heading);
+            }
+        }
+    }
+    const form = view.id === 'memberPromotionTab' ? view.querySelector('.promotion-form')
+        : view.id === 'memberDesiredPieceTab' ? view.querySelector('#desiredPieceId')?.closest('section') : null;
+    if (form && !evaViewDecorations.has(form)) {
+        const heading = form.querySelector('h5');
+        const hasDraft = Array.from(form.querySelectorAll('input, textarea')).some(field =>
+            field.type === 'checkbox' ? field.checked : field.value);
+        addEvaViewDisclosure(form, heading?.textContent || '宣伝を登録', hasDraft, heading);
+    }
+    if (view.id === 'notificationSettingsTab') {
+        const device = view.querySelector('#notificationEnableBtn')?.parentElement;
+        const categories = view.querySelector('#notificationSettingsForm');
+        for (const [region, label] of [[device, 'この端末'], [categories, '通知の種類']]) {
+            if (!region || evaViewDecorations.has(region)) continue;
+            const heading = document.createElement('h5');
+            heading.className = 'eva-view-panel-heading';
+            heading.textContent = label;
+            region.prepend(heading);
+            evaViewDecorations.set(region, { remove: () => heading.remove() });
+        }
+    }
+    for (const region of view.querySelectorAll('.table-responsive, .sheet-viewer-body, #memberCastingInfo .info-block:has(.casting-table)')) {
+        if (region.hasAttribute('tabindex') || evaViewDecorations.has(region)) continue;
+        region.tabIndex = 0;
+        evaViewDecorations.set(region, { remove: () => region.removeAttribute('tabindex') });
+    }
+    evaMemberViewObserver?.takeRecords();
+}
+
+function syncEvaMemberView(target) {
+    const panel = $('memberPanel');
+    const view = evaThemeActive() && panel?.hidden === false && target?.hidden === false
+        && panel.contains(target) && evaMemberViews.has(target.id) ? target : null;
+    if (view !== evaMemberView) {
+        evaMemberViewObserver?.disconnect();
+        evaMemberView?.removeEventListener('click', evaViewEditClick);
+        evaViewDecorations.forEach(decoration => decoration.remove());
+        evaViewDecorations.clear();
+        evaMemberView = view;
+        if (view) {
+            view.addEventListener('click', evaViewEditClick);
+            evaMemberViewObserver ??= new MutationObserver(decorateEvaMemberView);
+            evaMemberViewObserver.observe(view, {
+                childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'],
+            });
+        }
+    }
+    if (view) decorateEvaMemberView();
+}
+
 function syncEvaThemeAppearance(active, authReset = false) {
     clearTimeout(evaHomeTimer);
     if (typeof syncEvaRecordingAppearance === 'function') syncEvaRecordingAppearance(active, authReset);
     if (typeof renderMemberPerformances === 'function' && $('memberPerfInfo')) renderMemberPerformances();
     if ($('portalDrawer')?.hidden === false) closePortalDrawer();
+    const currentView = appState.currentPortalTab?.panelId === 'memberPanel'
+        ? $('memberPanel')?.querySelector('.tab-content:not([hidden])') : null;
     if (active) {
         evaDesktop ??= window.matchMedia('(min-width: 761px)');
         evaDesktop.addEventListener('change', syncEvaDrawerWidth);
         document.addEventListener('visibilitychange', syncEvaHomeClock);
         syncEvaMemberVisibility();
+        syncEvaMemberView(currentView);
     } else {
+        syncEvaMemberView(null);
         evaDesktop?.removeEventListener('change', syncEvaDrawerWidth);
         document.removeEventListener('visibilitychange', syncEvaHomeClock);
         evaVisibilityObserver?.disconnect();
