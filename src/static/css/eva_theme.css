@@ -950,20 +950,6 @@
     min-width: 0;
 }
 
-[data-portal-theme="eva"] #evaNextPractice {
-    display: flex;
-    flex-wrap: wrap;
-    gap: .35rem 1rem;
-}
-
-[data-portal-theme="eva"] #evaNextPractice h2 {
-    flex-basis: 100%;
-}
-
-[data-portal-theme="eva"] #evaAttendance {
-    margin-inline-start: auto;
-}
-
 [data-portal-theme="eva"] :is(#evaCountdown, #memberPerfInfo) .eva-performance-details {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
@@ -1101,35 +1087,6 @@
     font-family: var(--eva-mono-font);
 }
 
-@media (max-width: 760px) {
-    [data-portal-theme="eva"] #evaAttendance {
-        flex-basis: 100%;
-        margin-inline-start: 0;
-    }
-}
-
-
-[data-portal-theme="eva"] #evaPracticeDetails {
-    display: grid;
-    flex: 1 1 24rem;
-    gap: .4rem;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
-}
-
-[data-portal-theme="eva"] #evaPracticeDetails > div {
-    display: grid;
-    border-inline-start: 1px solid var(--eva-accent);
-    padding-inline: .5rem;
-}
-
-[data-portal-theme="eva"] #evaPracticeDetails span {
-    color: #ffc589;
-}
-
-[data-portal-theme="eva"] #evaPracticeDetails strong {
-    font-family: "Shippori Mincho B1", "Yu Mincho", serif;
-}
-
 @media screen {
     :root[data-portal-theme="eva"] #evaCountdown .eva-conductor {
         display: flex;
@@ -1146,67 +1103,152 @@
     }
 
     :root[data-portal-theme="eva"] #evaNextPractice {
+        --eva-practice-value-size: 1.25rem;
+        --eva-practice-value-line: 1.625rem;
+        --eva-attendance-title-size: .625rem;
+        --eva-attendance-title-line: .75rem;
+        --eva-attendance-line-gap: 2px;
+        --eva-attendance-padding-block: 6px;
+        --eva-practice-value-min: calc(var(--eva-practice-value-line) + var(--eva-attendance-title-line)
+            + var(--eva-attendance-line-gap) + 2 * var(--eva-attendance-padding-block) + 4px);
         display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(12rem, 35%);
-        align-items: start;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(0, 1.15fr);
+        gap: .3rem .5rem;
     }
 
-    :root[data-portal-theme="eva"] #evaNextPractice h2 {
+    :root[data-portal-theme="eva"] #evaNextPractice > h2,
+    :root[data-portal-theme="eva"] #evaNextPractice > #evaPracticeDetails:not(:has(> .eva-practice-item)) {
         grid-column: 1 / -1;
     }
 
-    :root[data-portal-theme="eva"] #evaNextPractice :is(#evaAttendance, #evaPracticeDetails) {
-        min-inline-size: 0;
-        margin: 0;
+    :root[data-portal-theme="eva"] #evaNextPractice > #evaPracticeDetails:has(> .eva-practice-item) {
+        display: contents;
     }
 
-    :root[data-portal-theme="eva"] #evaAttendance .eva-attendance-alert {
-        --eva-attendance-tone: var(--eva-accent);
+    /* Share the label, value and note tracks within each row of items. */
+    :root[data-portal-theme="eva"] #evaNextPractice :is(.eva-practice-item, #evaAttendance:not([hidden]):has(> .eva-attendance-alert)) {
+        display: grid;
+        grid-row: span 3;
+        grid-template-rows: subgrid;
+        min-inline-size: 0;
+        border-inline-start: 1px solid #f0872457;
+        padding: .35rem .4rem;
+        background: transparent;
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-practice-label {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 0 .3rem;
+        color: #ffc589;
+        background: transparent;
+        font: 800 .6875rem/1.25 var(--eva-heading-font);
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-practice-label [lang="en"] {
+        color: #f08724;
+        font: 700 .75rem/1.25 var(--eva-body-font);
+        letter-spacing: .04em;
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-practice-value {
+        box-sizing: border-box;
+        min-inline-size: 0;
+        min-block-size: var(--eva-practice-value-min);
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-practice-item > .eva-practice-value {
+        padding-block-start: calc(var(--eva-attendance-padding-block) + 2px);
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-practice-value-text {
+        display: block;
+        margin: 0;
+        font: 800 var(--eva-practice-value-size)/var(--eva-practice-value-line) var(--eva-heading-font);
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-attendance-alert {
+        --eva-attendance-tone: #f08724;
+        display: grid;
+        grid-template-columns: 6px minmax(0, 1fr);
         border: 2px solid var(--eva-attendance-tone);
         background: var(--eva-background);
-        padding: .6rem .75rem .6rem 1.35rem;
-        position: relative;
-    }
-
-    :root[data-portal-theme="eva"] #evaAttendance .eva-attendance-alert::before {
-        content: "";
-        position: absolute;
-        inset: 0 auto 0 0;
-        inline-size: .6rem;
-        background: var(--eva-attendance-tone);
-    }
-
-    :root[data-portal-theme="eva"] #evaAttendance [data-tone="nominal"] {
-        --eva-attendance-tone: var(--eva-success);
-    }
-
-    :root[data-portal-theme="eva"] #evaAttendance [data-tone="emergency"] {
-        --eva-attendance-tone: var(--eva-warning);
-        padding-inline-start: 1.8rem;
-    }
-
-    :root[data-portal-theme="eva"] #evaAttendance [data-tone="emergency"]::before {
-        inline-size: 1.1rem;
-        background: repeating-linear-gradient(135deg, var(--eva-warning) 0 5px, var(--eva-background) 5px 10px);
-    }
-
-    :root[data-portal-theme="eva"] #evaAttendance h3 {
-        margin: .2rem 0 0;
-        font: bold 1.45rem var(--eva-heading-font);
-    }
-
-    :root[data-portal-theme="eva"] #evaAttendance .eva-attendance-title {
         color: var(--eva-attendance-tone);
-        font: .8rem var(--eva-mono-font);
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-attendance-band {
+        background-color: var(--eva-attendance-tone);
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-attendance-body {
+        display: flex;
+        flex-direction: column;
+        gap: var(--eva-attendance-line-gap);
+        padding: var(--eva-attendance-padding-block) .375rem;
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-attendance-title {
+        font: 700 var(--eva-attendance-title-size)/var(--eva-attendance-title-line) var(--eva-mono-font);
         letter-spacing: .08em;
+        white-space: nowrap;
     }
 
-    :root[data-portal-theme="eva"] #evaAttendance p {
-        margin: .35rem 0 0;
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-attendance-alert[data-tone="nominal"] {
+        --eva-attendance-tone: #5ee39b;
     }
 
-    :root[data-portal-theme="eva"] #evaAttendance time {
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-attendance-alert[data-tone="emergency"] {
+        --eva-attendance-tone: #e31c18;
+        grid-template-columns: 10px minmax(0, 1fr);
+        color: #ff8078;
+        box-shadow: 0 0 12px #e31c188c;
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice [data-tone="emergency"] .eva-attendance-band {
+        background-image: repeating-linear-gradient(-45deg, var(--eva-attendance-tone) 0 5px, var(--eva-background) 5px 10px);
+    }
+
+    @keyframes eva-attendance-glow {
+        50% { box-shadow: 0 0 4px #e31c1833; }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+        :root[data-portal-theme="eva"] #evaNextPractice .eva-attendance-alert[data-tone="emergency"] {
+            animation: eva-attendance-glow 1s ease-in-out infinite;
+        }
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-attendance-note {
+        font-size: .8125rem;
+        line-height: 1.3;
+    }
+
+    :root[data-portal-theme="eva"] #evaNextPractice .eva-attendance-note time {
         font-family: var(--eva-mono-font);
+    }
+
+    @media (max-width: 1000px) {
+        :root[data-portal-theme="eva"] #evaNextPractice {
+            --eva-practice-value-size: 1.125rem;
+            --eva-practice-value-line: 1.5rem;
+            --eva-attendance-title-size: .5625rem;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        :root[data-portal-theme="eva"] #evaNextPractice > #evaAttendance:not(:has(> .eva-attendance-alert)) {
+            grid-column: 1 / -1;
+        }
+
+        :root[data-portal-theme="eva"] #evaNextPractice .eva-attendance-title {
+            letter-spacing: .04em;
+        }
+    }
+
+    @media (max-width: 360px) {
+        :root[data-portal-theme="eva"] #evaNextPractice {
+            grid-template-columns: minmax(0, 1fr);
+        }
     }
 
     :root[data-portal-theme="eva"] :is(
@@ -1453,7 +1495,6 @@
     }
 
     @media (max-width: 760px) {
-        :root[data-portal-theme="eva"] #evaNextPractice,
         :root[data-portal-theme="eva"] :is(#memberPartInfo .portal-menu-grid, #memberSnsInfo > div, #memberPromotionInfo > div:has(> article)) {
             grid-template-columns: minmax(0, 1fr);
         }

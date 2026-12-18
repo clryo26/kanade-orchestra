@@ -355,21 +355,28 @@ const evaAttendanceStates = new Map([
     ['leave_early', ['早退', 'warning', '早退で登録されています。']],
 ]);
 
+function evaPracticeLabel(english, japanese) {
+    return '<div class="eva-practice-label"><span lang="en">' + english + '</span><span>'
+        + japanese + '</span></div>';
+}
+
 function renderEvaAttendance(attendance, received, response) {
     const [label, tone, description] = response
-        ? evaAttendanceStates.get(response.status) || ['欠席', 'emergency', '欠席で登録されています。']
-        : ['未登録', 'warning', '練習予定から出欠を登録してください。'];
+        ? evaAttendanceStates.get(response.status) || ['欠席', 'warning', '欠席で登録されています。']
+        : ['未登録', 'emergency', '出欠を登録してください'];
     const time = ['late', 'leave_early'].includes(response?.status) ? evaClockTime(response.planned_time) : '未定';
     const statusText = received ? description : evaHomeCollectionLabel('absences');
     const key = JSON.stringify([received, label, tone, time, statusText]);
     if (attendance.dataset.evaAttendanceKey === key) return;
     attendance.dataset.evaAttendanceKey = key;
     attendance.innerHTML = received
-        ? '<section class="eva-attendance-alert" data-tone="' + tone + '">'
-            + '<div class="eva-attendance-label">作戦参加予定</div><h3>' + label + '</h3>'
+        ? evaPracticeLabel('STATUS', '作戦参加予定')
+            + '<section class="eva-practice-value eva-attendance-alert" data-tone="' + tone + '" aria-labelledby="evaAttendanceStatus">'
+            + '<span class="eva-attendance-band" aria-hidden="true"></span>'
+            + '<div class="eva-attendance-body"><h3 id="evaAttendanceStatus" class="eva-practice-value-text">' + label + '</h3>'
             + '<div class="eva-attendance-title" lang="en">ATTENDANCE STATUS</div>'
-            + '<p>' + (time === '未定' ? statusText : label + '予定時刻 <time>' + escapeHtml(time) + '</time>')
-            + '</p></section>'
+            + '</div></section><p class="eva-attendance-note">'
+            + (time === '未定' ? statusText : label + '予定時刻 <time>' + escapeHtml(time) + '</time>') + '</p>'
         : '作戦参加予定: ' + statusText;
 }
 
@@ -393,12 +400,14 @@ function renderEvaHomeData(now = new Date(), target = evaPerformanceAt(now)) {
     const details = $('evaPracticeDetails');
     if (schedule) {
         const values = [
-            ['練習予定日', formatDateWithWeekday(schedule.date)],
-            ['時刻', scheduleTimeLabel(schedule) || '未定'],
-            ['練習場所', schedule.venue || '未定'],
+            ['DATE', '練習予定日', formatDateWithWeekday(schedule.date)],
+            ['TIME', '時刻', scheduleTimeLabel(schedule) || '未定'],
+            ['LOCATION', '練習場所', schedule.venue || '未定'],
         ];
-        details.innerHTML = values.map(([label, value]) => '<div><span>' + label + '</span><strong>'
-            + escapeHtml(value) + '</strong></div>').join('');
+        details.innerHTML = values.map(([english, japanese, value]) => '<div class="eva-practice-item">'
+            + evaPracticeLabel(english, japanese)
+            + '<div class="eva-practice-value"><strong class="eva-practice-value-text">'
+            + escapeHtml(value) + '</strong></div></div>').join('');
     } else {
         details.textContent = schedulesReceived ? '予定なし' : evaHomeCollectionLabel('schedules');
     }

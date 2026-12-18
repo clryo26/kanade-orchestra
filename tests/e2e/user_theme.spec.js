@@ -238,32 +238,43 @@ const themeRoot = (page) => page.locator('html');
 
 async function expectAttendanceAlert(attendance, label, tone, time) {
   const alert = attendance.locator('.eva-attendance-alert');
-  await expect(alert.locator('.eva-attendance-label')).toHaveText('作戦参加予定');
-  await expect(alert.locator('.eva-attendance-label')).toBeVisible();
+  const heading = attendance.locator(':scope > .eva-practice-label');
+  const note = attendance.locator(':scope > .eva-attendance-note');
+  await expect(heading).toBeVisible();
+  await expect(heading.locator('span')).toHaveText(['STATUS', '作戦参加予定']);
+  await expect(alert).toHaveAccessibleName(label);
   await expect(alert.getByRole('heading', { name: label, exact: true })).toBeVisible();
   await expect(alert.getByText('ATTENDANCE STATUS', { exact: true })).toBeVisible();
   await expect(alert).toHaveAttribute('data-tone', tone);
-  await expect(alert).toHaveCSS('border-top-width', '2px');
-  await expect(alert).toHaveCSS('border-top-style', 'solid');
-  await expect(alert).toHaveCSS('border-top-color', {
+  const color = {
     nominal: 'rgb(94, 227, 155)', warning: 'rgb(240, 135, 36)', emergency: 'rgb(227, 28, 24)',
-  }[tone]);
+  }[tone];
+  for (const edge of ['top', 'right', 'bottom', 'left']) {
+    await expect(alert).toHaveCSS('border-' + edge + '-width', '2px');
+    await expect(alert).toHaveCSS('border-' + edge + '-style', 'solid');
+    await expect(alert).toHaveCSS('border-' + edge + '-color', color);
+  }
+  const band = alert.locator('.eva-attendance-band');
+  await expect(band).toHaveAttribute('aria-hidden', 'true');
+  await expect(band).toHaveCSS('background-color', color);
+  await expect(note).toBeVisible();
+  await expect(attendance.locator('time')).toHaveCount(time ? 1 : 0);
   if (time) {
-    await expect(alert.locator('p')).toContainText(label + '予定時刻');
-    await expect(alert.locator('time')).toHaveText(time);
+    await expect(note).toHaveText(label + '予定時刻 ' + time);
+    await expect(note.locator('time')).toBeVisible();
+    await expect(note.locator('time')).toHaveText(time);
   } else {
-    await expect(alert.locator('time')).toHaveCount(0);
-    await expect(alert.locator('p')).toHaveText(label === '未登録'
-      ? '練習予定から出欠を登録してください。' : label + 'で登録されています。');
+    await expect(note).toHaveText(label === '未登録'
+      ? '出欠を登録してください' : label + 'で登録されています。');
   }
 }
 
 for (const [status, label, tone] of [
-  ['present', '出席', 'nominal'], ['absent', '欠席', 'emergency'],
+  ['present', '出席', 'nominal'], ['absent', '欠席', 'warning'], ['unknown', '欠席', 'warning'],
   ['late', '遅刻', 'warning'], ['leave_early', '早退', 'warning'],
 ]) {
   test('EVA attendance alert without a planned time for ' + status, async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.clock.setFixedTime(new Date(fixedToday));
     const schedule = { ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-16' };
     const response = { schedule_id: schedule.id, member_id: 1, status };
@@ -279,26 +290,65 @@ for (const [status, label, tone] of [
     await expect(attendance).toHaveAttribute('aria-live', 'polite');
     await expect(attendance).toHaveAttribute('aria-atomic', 'true');
     const alert = attendance.locator('.eva-attendance-alert');
-    const appearance = await alert.evaluate(element => {
-      const band = getComputedStyle(element, '::before');
-      return {
-        band: band.backgroundImage,
-        motion: [getComputedStyle(element).animationName, band.animationName],
-      };
-    });
-    expect(appearance.motion).toEqual(['none', 'none']);
-    if (tone === 'emergency') {
-      expect(appearance.band).toContain('repeating-linear-gradient');
-      expect(appearance.band).toContain('rgb(227, 28, 24)');
-      await page.emulateMedia({ reducedMotion: 'no-preference' });
-      expect(await alert.evaluate(element => getComputedStyle(element, '::before').animationName)).toBe('none');
-    }
+    await expect(alert.locator('.eva-attendance-band')).toHaveCSS('background-image', 'none');
+    expect(await alert.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0);
     expect(await alert.evaluate(element => {
       renderEvaHomeData();
-      return element.isConnected;
+      return document.querySelector('#evaAttendance .eva-attendance-alert') === element;
     })).toBe(true);
+    const plannedTime = ['late', 'leave_early'].includes(status) ? '25:00:00' : '09:30:00';
+    await page.evaluate(responseWithTime => {
+      appState.absences = [responseWithTime];
+      renderEvaHomeData();
+    }, { ...response, planned_time: plannedTime });
+    await expectAttendanceAlert(attendance, label, tone);
   });
 }
+
+test('EVA unregistered attendance animates only its red glow', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.clock.setFixedTime(new Date(fixedToday));
+  const schedule = { ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-16' };
+  await prepare(page, {
+    theme: 'eva',
+    businessData: { ...BOOTSTRAP_DATA, schedules: [schedule], extras: { ...BOOTSTRAP_DATA.extras, absences: [] } },
+  });
+  await page.route('**/api/schedules', route => route.fulfill({ json: [schedule] }));
+  await page.route('**/api/extra/absences', route => route.fulfill({ json: [] }));
+  await login(page);
+  const attendance = page.locator('#evaAttendance');
+  await expectAttendanceAlert(attendance, '未登録', 'emergency');
+  const alert = attendance.locator('.eva-attendance-alert');
+  const band = alert.locator('.eva-attendance-band');
+  await expect(band).toHaveCSS('background-image', /repeating-linear-gradient.*rgb\(227, 28, 24\)/);
+  await expect(alert).toHaveCSS('animation-duration', '1s');
+  await expect(alert).toHaveCSS('animation-iteration-count', 'infinite');
+  const motion = await alert.evaluate(element => element.getAnimations({ subtree: true }).map(animation => {
+    const { effect } = animation;
+    const frames = effect.getKeyframes();
+    animation.pause();
+    animation.currentTime = 0;
+    const initialShadow = getComputedStyle(element).boxShadow;
+    animation.currentTime = 500;
+    const dimmedShadow = getComputedStyle(element).boxShadow;
+    animation.play();
+    return {
+      onAlert: effect.target === element,
+      properties: [...new Set(frames.flatMap(frame => Object.keys(frame)))]
+        .filter(key => !['offset', 'computedOffset', 'easing', 'composite'].includes(key)),
+      changesGlow: initialShadow !== 'none' && initialShadow !== dimmedShadow,
+    };
+  }));
+  expect(motion).toEqual([{ onAlert: true, properties: ['boxShadow'], changesGlow: true }]);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(alert).toHaveCSS('animation-name', 'none');
+  await expect(alert).toHaveCSS('box-shadow', /rgba?\(227, 28, 24/);
+  await expect(band).toHaveCSS('background-image', /repeating-linear-gradient/);
+  await expectAttendanceAlert(attendance, '未登録', 'emergency');
+  expect(await alert.evaluate(element => element.getAnimations({ subtree: true }).length)).toBe(0);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect(alert).toHaveCSS('animation-duration', '1s');
+});
 
 test('EVA attendance for a legacy account matches only a response without a member ID', async ({ page }) => {
   await page.clock.setFixedTime(new Date(fixedToday));
@@ -821,14 +871,18 @@ test('EVA shows the earliest JST practice and updates attendance independently o
     await pendingAbsences.promise;
     await route.fulfill({ json: absences });
   });
+  const attendance = page.locator('#evaAttendance');
   try {
     await login(page);
     await expect(page.locator('#evaParticipantCount')).toHaveText('取得中');
-    await expect(page.locator('#evaPracticeDetails')).toContainText('指揮者練習の会場');
+    await expect(page.locator('#evaPracticeDetails .eva-practice-value-text')).toHaveText([
+      '2026/12/16（水）', '09:00 - 10:30', '指揮者練習の会場',
+    ]);
     await expect(page.locator('#evaPracticeDetails')).not.toContainText('時刻未定の会場');
-    await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 取得中');
+    await expect(attendance).toHaveText('作戦参加予定: 取得中');
+    await expect(attendance.locator('.eva-attendance-alert')).toHaveCount(0);
     pendingAbsences.release();
-    await expectAttendanceAlert(page.locator('#evaAttendance'), '遅刻', 'warning', '09:30');
+    await expectAttendanceAlert(attendance, '遅刻', 'warning', '09:30');
     expect(await page.evaluate(() => [String(appState.currentUserMemberId), currentUserMemberName()]))
       .toEqual(['1', memberName]);
     const reminder = page.getByRole('dialog', { name: '出欠登録のお願い' });
@@ -838,7 +892,19 @@ test('EVA shows the earliest JST practice and updates attendance independently o
     await page.clock.setFixedTime(new Date('2026-12-16T15:00:00Z'));
     await page.evaluate(() => renderPortalHome());
     await expect(page.locator('#evaPracticeDetails')).toContainText('翌日の本番');
-    await expectAttendanceAlert(page.locator('#evaAttendance'), '未登録', 'warning');
+    await expectAttendanceAlert(attendance, '未登録', 'emergency');
+
+    // Advancing past the last practice must clear the cached markup and key.
+    await page.clock.setFixedTime(new Date('2026-12-17T15:00:00Z'));
+    await page.evaluate(() => renderEvaHomeData());
+    await expect(page.locator('#evaPracticeDetails')).toHaveText('予定なし');
+    await expect(attendance).toHaveJSProperty('hidden', true);
+    await expect(attendance).toBeEmpty();
+    await expect(attendance).not.toHaveAttribute('data-eva-attendance-key');
+    await page.clock.setFixedTime(new Date('2026-12-16T15:00:00Z'));
+    await page.evaluate(() => renderEvaHomeData());
+    await expectAttendanceAlert(attendance, '未登録', 'emergency');
+    expect(state.apiRequests.filter(request => collectionCalls.includes(request)).sort()).toEqual(collectionCalls);
   } finally {
     pendingAbsences.release();
     pendingCasting.release();
@@ -867,6 +933,7 @@ test('EVA keeps the practice and participant count visible when attendance fails
   await page.route('**/api/extra/absences', route => route.fulfill({ status: 403, json: { detail: 'fixture' } }));
   await login(page);
   await expect(page.locator('#evaAttendance')).toHaveText('作戦参加予定: 取得できません');
+  await expect(page.locator('#evaAttendance .eva-attendance-alert')).toHaveCount(0);
   await expect(page.locator('#evaPracticeDetails')).toContainText(schedule.venue);
   await expect(page.locator('#evaParticipantCount')).toHaveText('1名');
   await expect(page.locator('#evaCountdown .eva-segments')).toBeVisible();
@@ -892,10 +959,13 @@ test('EVA home retries a pending schedule after bootstrap-lite advances the gene
     await route.fulfill({ json: [first ? retiredSchedule : schedule] });
   });
   const practice = page.locator('#evaPracticeDetails');
+  const attendance = page.locator('#evaAttendance');
   try {
     await login(page);
     await expect(page.locator('#portalStartupPanel')).toBeHidden();
     await expect(practice).toHaveText('取得中');
+    await expect(attendance).toHaveJSProperty('hidden', true);
+    await expect(attendance.locator('.eva-attendance-alert')).toHaveCount(0);
     await expect.poll(() => schedulesRequests).toBe(1);
 
     // Apply the lite response without the manual refresh handler's home reset.
@@ -908,10 +978,11 @@ test('EVA home retries a pending schedule after bootstrap-lite advances the gene
     oldSchedules.release();
     await expect.poll(() => schedulesRequests).toBe(2);
     await expect(practice).toHaveText('取得中');
+    await expect(attendance).toHaveJSProperty('hidden', true);
     newSchedules.release();
     await expect(practice).toContainText(schedule.venue);
     await expect(practice).not.toContainText(retiredSchedule.venue);
-    await expectAttendanceAlert(page.locator('#evaAttendance'), '未登録', 'warning');
+    await expectAttendanceAlert(attendance, '未登録', 'emergency');
     expect(await page.evaluate(() => appState.schedules.map(item => item.venue))).toEqual([schedule.venue]);
     expect(schedulesRequests).toBe(2);
   } finally {
@@ -981,7 +1052,7 @@ test('EVA attendance keeps the four choices and reflects a registration and an e
   };
   try {
     await login(page);
-    await expectAttendanceAlert(attendance, '未登録', 'warning');
+    await expectAttendanceAlert(attendance, '未登録', 'emergency');
     await openCoverageMenu(page, '練習予定', 1440);
     await expect(scheduleTab).toBeVisible();
     await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('schedules'))).toBe(true);
@@ -1338,7 +1409,7 @@ for (const width of [1440, 1280, 390]) {
       return range.getClientRects().length;
     })).toBe(1);
     const attendance = page.locator('#evaAttendance');
-    await expectAttendanceAlert(attendance, '未登録', 'warning');
+    await expectAttendanceAlert(attendance, '未登録', 'emergency');
     await expectWithinPageWidth(attendance);
     await expectPageWidth(page);
     await expect(page.locator('.portal-home-section:has(#portalHomeAnnouncements) h2')).toHaveText('通知情報');
@@ -1355,6 +1426,7 @@ for (const width of [1440, 1280, 390]) {
     for (const id of ['evaBrand', 'evaSidebar', 'evaDashboard']) {
       await expect(page.locator(`#${id}`)).toBeHidden();
     }
+    await expect(attendance).toHaveCount(0);
     await expect(themeRoot(page)).not.toHaveAttribute('data-eva-fonts');
     await expect(page.locator('.portal-home-section:has(#portalHomeAnnouncements) h2')).toHaveText('お知らせ');
     expect(await page.evaluate(() => {
@@ -1890,6 +1962,163 @@ async function expectWithinPageWidth(control) {
   })).toBe(true);
 }
 
+async function expectEvaPracticeLayout(page, width, { minimum = false, wrappedVenue = false } = {}) {
+  const panel = page.locator('#evaNextPractice');
+  await expect(panel.locator('.eva-practice-label [lang="en"]')).toHaveText(['DATE', 'TIME', 'LOCATION', 'STATUS']);
+  await expect(panel.locator('.eva-practice-label span:not([lang])')).toHaveText(['練習予定日', '時刻', '練習場所', '作戦参加予定']);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const layout = await panel.evaluate(element => {
+    const rect = node => node.getBoundingClientRect().toJSON();
+    const styles = (node, ...properties) => properties.map(property => getComputedStyle(node).getPropertyValue(property));
+    const textRects = node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].map(box => box.toJSON());
+    };
+    const items = [...element.querySelectorAll('.eva-practice-item, #evaAttendance')].map(item => {
+      const heading = item.querySelector('.eva-practice-label');
+      const value = item.querySelector('.eva-practice-value');
+      const text = value.querySelector('.eva-practice-value-text');
+      return {
+        item: rect(item), heading: rect(heading), value: rect(value),
+        valueTextTop: rect(text).top,
+        itemStyle: styles(item, 'border-left-width', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'background-color'),
+        headingStyle: [...heading.children].map(span => styles(span, 'font-size', 'color', 'background-color')),
+        headingBackground: styles(heading, 'background-color')[0],
+        valueStyle: styles(text, 'font-size', 'line-height'),
+        minimum: parseFloat(getComputedStyle(value).minBlockSize),
+        valueText: textRects(text),
+        headingText: [...heading.children].flatMap(textRects),
+      };
+    });
+    const alert = element.querySelector('.eva-attendance-alert');
+    const title = alert.querySelector('.eva-attendance-title');
+    const note = element.querySelector('.eva-attendance-note');
+    return {
+      items, alert: rect(alert), band: rect(alert.querySelector('.eva-attendance-band')),
+      status: rect(alert.querySelector('h3')), title: rect(title), titleText: textRects(title),
+      body: rect(alert.querySelector('.eva-attendance-body')),
+      titleWrapping: styles(title, 'white-space')[0], note: rect(note),
+      noteText: [...note.childNodes].flatMap(node => node.nodeType === Node.TEXT_NODE
+        ? textRects(node) : textRects(node.firstChild)),
+    };
+  });
+  const [date, time, venue, attendance] = layout.items;
+  const close = (a, b) => expect(Math.abs(a - b)).toBeLessThanOrEqual(1);
+  const within = (inner, outer) => {
+    expect(inner.left).toBeGreaterThanOrEqual(outer.left - 1);
+    expect(inner.right).toBeLessThanOrEqual(outer.right + 1);
+    expect(inner.top).toBeGreaterThanOrEqual(outer.top - 1);
+    expect(inner.bottom).toBeLessThanOrEqual(outer.bottom + 1);
+  };
+  for (const entry of layout.items) {
+    expect(entry.itemStyle).toEqual(date.itemStyle);
+    expect(entry.headingStyle).toEqual(date.headingStyle);
+    expect(entry.valueStyle).toEqual(date.valueStyle);
+    expect(entry.itemStyle[0]).toBe('1px');
+    expect(entry.itemStyle.at(-1)).toBe('rgba(0, 0, 0, 0)');
+    expect(entry.headingBackground).toBe('rgba(0, 0, 0, 0)');
+    expect(entry.headingStyle.map(([, color, background]) => [color, background])).toEqual([
+      ['rgb(240, 135, 36)', 'rgba(0, 0, 0, 0)'], ['rgb(255, 197, 137)', 'rgba(0, 0, 0, 0)'],
+    ]);
+    close(entry.value.top - entry.heading.bottom, date.value.top - date.heading.bottom);
+    close(entry.minimum, date.minimum);
+    for (const box of entry.headingText) within(box, entry.heading);
+    for (const box of entry.valueText) within(box, entry.value);
+  }
+  const rows = width === 390 ? [[date, time], [venue, attendance]] : [layout.items];
+  for (const [first, ...rest] of rows) {
+    let previous = first;
+    for (const entry of rest) {
+      expect(entry.item.left).toBeGreaterThanOrEqual(previous.item.right - 1);
+      close(entry.heading.top, first.heading.top);
+      close(entry.valueTextTop, first.valueTextTop);
+      for (const part of ['item', 'value']) {
+        for (const edge of ['top', 'bottom', 'height']) close(entry[part][edge], first[part][edge]);
+      }
+      previous = entry;
+    }
+  }
+  if (width === 390) {
+    close(date.item.left, venue.item.left);
+    close(time.item.left, attendance.item.left);
+    expect(venue.item.top).toBeGreaterThanOrEqual(date.item.bottom - 1);
+  }
+  for (const edge of ['top', 'bottom', 'left', 'right']) close(layout.alert[edge], attendance.value[edge]);
+  if (minimum) close(layout.alert.height, attendance.minimum);
+  if (wrappedVenue) {
+    expect(venue.valueText.length).toBeGreaterThan(1);
+    expect(layout.alert.height).toBeGreaterThan(attendance.minimum + 1);
+  }
+  within(layout.band, layout.alert);
+  within(layout.body, layout.alert);
+  for (const box of [layout.status, layout.title, ...layout.titleText]) within(box, layout.body);
+  close(layout.band.left, layout.alert.left + 2);
+  close(layout.band.top, layout.alert.top + 2);
+  close(layout.band.bottom, layout.alert.bottom - 2);
+  expect(layout.body.left).toBeGreaterThanOrEqual(layout.band.right);
+  expect(layout.title.top).toBeGreaterThanOrEqual(layout.status.bottom);
+  expect(layout.titleWrapping).toBe('nowrap');
+  expect(layout.titleText).toHaveLength(1);
+  within(layout.note, attendance.item);
+  expect(layout.note.top).toBeGreaterThanOrEqual(layout.alert.bottom);
+  expect(layout.note.top - layout.alert.bottom).toBeLessThanOrEqual(8);
+  for (const box of layout.noteText) {
+    within(box, layout.note);
+    expect(box.top).toBeGreaterThanOrEqual(layout.alert.bottom);
+  }
+  await expectPageWidth(page);
+  return attendance.value;
+}
+
+for (const width of [1440, 390]) {
+  test('EVA practice values and attendance notes share row dimensions at ' + width + 'px', async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.clock.setFixedTime(new Date(fixedToday));
+    const schedule = { ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-16', venue: '公民館' };
+    await prepare(page, {
+      theme: 'eva',
+      businessData: { ...BOOTSTRAP_DATA, schedules: [schedule], extras: { ...BOOTSTRAP_DATA.extras, absences: [] } },
+    });
+    await page.route('**/api/schedules', route => route.fulfill({ json: [schedule] }));
+    await page.route('**/api/extra/absences', route => route.fulfill({ json: [] }));
+    await login(page);
+    const attendance = page.locator('#evaAttendance');
+    await expectAttendanceAlert(attendance, '未登録', 'emergency');
+    const initial = await expectEvaPracticeLayout(page, width, { minimum: true });
+
+    // The form tests cover the API round trip. Hold the schedule and clock fixed
+    // here so the measurements isolate the effect of changing the attendance note.
+    for (const [status, label, tone, time] of [
+      ['present', '出席', 'nominal'],
+      ['absent', '欠席', 'warning'],
+      ['late', '遅刻', 'warning', '09:30'],
+      ['leave_early', '早退', 'warning', '15:05'],
+    ]) {
+      await page.evaluate(({ scheduleId, status, time }) => {
+        appState.absences = [{ schedule_id: scheduleId, member_id: 1, status, planned_time: time }];
+        renderEvaHomeData();
+      }, { scheduleId: schedule.id, status, time: time ? time + ':00' : null });
+      await expectAttendanceAlert(attendance, label, tone, time);
+      const updated = await expectEvaPracticeLayout(page, width, { minimum: true });
+      for (const edge of ['top', 'bottom', 'height']) {
+        expect(Math.abs(updated[edge] - initial[edge])).toBeLessThanOrEqual(1);
+      }
+    }
+
+    const venue = 'オーケストラ練習会場'.repeat(9);
+    await page.evaluate(({ schedule, venue }) => {
+      appState.schedules = [{ ...schedule, venue }];
+      appState.absences = [];
+      renderEvaHomeData();
+    }, { schedule, venue });
+    await expect(page.locator('#evaPracticeDetails .eva-practice-value-text').last()).toHaveText(venue);
+    await expectAttendanceAlert(attendance, '未登録', 'emergency');
+    await expectEvaPracticeLayout(page, width, { wrappedVenue: true });
+  });
+}
+
 async function compareThemeImage(page, testInfo, media, label, afterThemeChange) {
   // Layout can change how the image fits in the viewport. Sample the
   // decoded image at native scale and check its rendered color effects.
@@ -2157,15 +2386,10 @@ for (const width of [1440, 390]) {
       const practice = page.locator('#evaPracticeDetails');
       const attendance = page.locator('#evaAttendance');
       await expect(practice).toContainText(schedules[0].venue);
-      await expectAttendanceAlert(attendance, '未登録', 'warning');
-      const practicePosition = await practice.boundingBox();
-      const attendancePosition = await attendance.boundingBox();
-      if (width === 390) {
-        expect(attendancePosition.y).toBeGreaterThanOrEqual(practicePosition.y + practicePosition.height);
-      } else {
-        expect(attendancePosition.x).toBeGreaterThanOrEqual(practicePosition.x + practicePosition.width);
-      }
+      await expectAttendanceAlert(attendance, '未登録', 'emergency');
+      await expectEvaPracticeLayout(page, width);
     });
+    await expect(page.locator('#evaAttendance')).toHaveCount(0);
     expect(await menuEntries(normalMenu)).toEqual(normalEntries);
     await openCoverageMenu(page, '次回演奏会', width);
     await compareThemeRoundTrip(page, page.locator('#memberPerformanceTab .card'), testInfo, 'member-performance');
