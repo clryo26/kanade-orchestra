@@ -1,6 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { readFile, writeFile } = require('node:fs/promises');
 const { createServer } = require('node:http');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { installPortalApiMocks } = require('./fixtures/mockApi');
 const { BOOTSTRAP_DATA } = require('./fixtures/mockData');
 
@@ -243,6 +244,7 @@ async function expectAttendanceAlert(attendance, label, tone, time) {
   await expect(alert.getByText('ATTENDANCE STATUS', { exact: true })).toBeVisible();
   await expect(alert).toHaveAttribute('data-tone', tone);
   await expect(alert).toHaveCSS('border-top-width', '2px');
+  await expect(alert).toHaveCSS('border-top-style', 'solid');
   await expect(alert).toHaveCSS('border-top-color', {
     nominal: 'rgb(94, 227, 155)', warning: 'rgb(240, 135, 36)', emergency: 'rgb(227, 28, 24)',
   }[tone]);
@@ -364,20 +366,80 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
   });
 }
 
+const startupBaseline = 'd62c33f00c17beed1fce3bd9c60e8cde42b09cdf';
+
+function startupBaselineAssets() {
+  const hasBaseline = () => spawnSync('git', ['cat-file', '-e', `${startupBaseline}^{commit}`]).status === 0;
+  if (!hasBaseline()) {
+    // CI checks out only the current commit. Fetch the pinned baseline without moving a branch.
+    const fetch = spawnSync('git', [
+      'fetch', '--no-tags', '--depth=1', '--no-write-fetch-head', 'origin', startupBaseline,
+    ], { timeout: 15000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    if (!hasBaseline()) {
+      const failure = fetch.error?.code || `exit ${fetch.status}`;
+      throw new Error(`Cannot compare startup APIs: baseline ${startupBaseline} is unavailable after fetching origin (${failure})`);
+    }
+  }
+  // Use the original document and changed static assets without a second server.
+  const paths = execFileSync('git', [
+    'diff', '--no-renames', '--diff-filter=DM', '--name-only', '-z',
+    startupBaseline, '--', 'src/index.html', 'src/static',
+  ], { encoding: 'utf8' }).split('\0').filter(Boolean);
+  return new Map(paths.map(path => [path, execFileSync('git', ['show', startupBaseline + ':' + path])]));
+}
+
 for (const revisit of [false, true]) {
-  test(`normal and EVA preserve startup APIs with revisit=${revisit}`, async ({ browser }) => {
+  test(`normal and EVA preserve startup APIs with revisit=${revisit}`, async ({ browser }, testInfo) => {
+    test.setTimeout(90000);
+    const expectBeforeRelease = expect.configure({ soft: true });
     const requests = {};
     const startupRequests = {};
     const featureRequests = {};
+    const startupFeatures = {};
+    const attendanceRequests = {};
+    const baseline = startupBaselineAssets();
+    const extras = { ...BOOTSTRAP_DATA.extras };
+    // These arrays satisfy the EVA home at bootstrap, so the shared attendance
+    // reminder starts both follow-up requests in the same order for every variant.
+    expect(Array.isArray(BOOTSTRAP_DATA.schedules)).toBe(true);
+    expect(Array.isArray(extras.absences)).toBe(true);
+    delete extras.castings;
     // An omitted theme reproduces the authentication payload before theme support.
-    for (const [label, theme] of [['legacy', undefined], ['normal', 'normal'], ['eva', 'eva']]) {
+    const variants = [['baseline', 'normal'], ['legacy', undefined], ['normal', 'normal'], ['eva', 'eva']];
+    for (const [label, theme] of variants) {
       const context = await browser.newContext();
+      const timeline = [];
+      const bootstrapGate = gate();
+      let phase = 'before bootstrap request';
       try {
         const page = await context.newPage();
         await page.clock.setFixedTime(new Date('2026-08-01T03:00:00Z'));
-        const extras = { ...BOOTSTRAP_DATA.extras };
-        delete extras.castings;
-        const bootstrapGate = gate();
+        if (label === 'baseline') {
+          await page.route(url => baseline.has(url.pathname === '/' ? 'src/index.html' : 'src' + url.pathname), route => {
+            const path = new URL(route.request().url()).pathname;
+            const source = path === '/' ? 'src/index.html' : 'src' + path;
+            const type = { html: 'text/html', js: 'text/javascript', css: 'text/css' }[source.split('.').at(-1)];
+            return route.fulfill({ body: baseline.get(source), contentType: type });
+          });
+        }
+        page.on('request', (request) => {
+          const { pathname } = new URL(request.url());
+          if (pathname === '/api/bootstrap-lite' && phase === 'before bootstrap request') phase = 'bootstrap held';
+          if (pathname.startsWith('/api/') || pathname === '/static/js/modules/notices.js') {
+            const event = { phase, request: `${request.method()} ${pathname}` };
+            if (pathname === '/api/notices' && request.method() === 'GET') {
+              event.url = request.url();
+              event.body = request.postData();
+            }
+            timeline.push(event);
+          }
+        });
+        page.on('response', (response) => {
+          const { pathname } = new URL(response.url());
+          if (['/api/bootstrap-lite', '/api/notices', '/static/js/modules/notices.js'].includes(pathname)) {
+            timeline.push({ phase, response: pathname, status: response.status() });
+          }
+        });
         // Include the existing attendance fetch scheduled after the first paint.
         const attendance = page.waitForResponse((response) =>
           new URL(response.url()).pathname === '/api/extra/absences');
@@ -392,16 +454,40 @@ for (const revisit of [false, true]) {
         try {
           if (!revisit) await login(page);
           await expect.poll(() => state.bootstraps.length).toBe(1);
+          await expect.poll(() => state.apiRequests.filter(request => request === 'GET /api/bootstrap-lite'))
+            .toEqual(['GET /api/bootstrap-lite']);
           if (revisit) await expect(page.locator('#portalStartupPanel')).toBeVisible();
-          startupRequests[label] = state.apiRequests.slice().sort();
+          // The notice script is asynchronous. A bootstrap route hit alone
+          // does not mean the notices hook has installed or sent its request.
+          await expectBeforeRelease.poll(() => page.evaluate(() => window.__KANADE_PORTAL_NOTICES_MODULE_LOADED__ === true))
+            .toBe(true);
+          const noticesReady = await page.evaluate(() => window.__KANADE_PORTAL_NOTICES_MODULE_LOADED__ === true);
+          timeline.push({ phase, noticesReady });
+          await expectBeforeRelease.poll(() => state.apiRequests.filter(request => request === 'GET /api/notices'), {
+            message: label + ' must issue the notice GET while bootstrap-lite is held',
+          }).toEqual(['GET /api/notices']);
+          expect(timeline.filter(entry => entry.response === '/api/bootstrap-lite')).toEqual([]);
+          startupRequests[label] = state.apiRequests.slice();
+          startupFeatures[label] = state.featureRequests.slice();
           expect(state.apiRequests.filter(request => request === 'GET /api/extra/castings')).toEqual([]);
         } finally {
+          phase = 'bootstrap released';
+          timeline.push({ phase, milestone: 'release bootstrap-lite' });
           bootstrapGate.release();
         }
         await attendance;
         await expect(page.locator('#portalStartupPanel')).toBeHidden();
+        timeline.push({ phase, milestone: 'startup panel hidden' });
         await expect(page.locator('#portalHomeAnnouncements')).toContainText('お知らせはまだありません');
-        await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('absences'))).toBe(true);
+        timeline.push({ phase, milestone: 'empty notices rendered' });
+        await expect.poll(() => page.evaluate(() => ({
+          absences: isDeferredPortalDataLoaded('absences'),
+          schedules: isDeferredPortalDataLoaded('schedules'),
+        }))).toEqual({ absences: true, schedules: true });
+        attendanceRequests[label] = timeline.filter(entry =>
+          ['GET /api/extra/absences', 'GET /api/schedules'].includes(entry.request));
+        expect(attendanceRequests[label].filter(entry => entry.request === 'GET /api/extra/absences'))
+          .toHaveLength(1);
         if (theme === 'eva') {
           await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
           await expect(page.locator('#evaParticipantCount')).toHaveText('未設定');
@@ -411,19 +497,39 @@ for (const revisit of [false, true]) {
         expect(state.bootstraps).toHaveLength(1);
         expect(state.saves).toEqual([]);
         expect(state.apiRequests.filter((request) => request.endsWith(' /api/auth/theme'))).toEqual([]);
-        requests[label] = state.apiRequests.slice().sort();
+        expect(state.featureRequests.filter(entry => new URL(JSON.parse(entry)[1]).pathname === '/api/notices'))
+          .toEqual([JSON.stringify(['GET', new URL('/api/notices', page.url()).href, null])]);
+        requests[label] = state.apiRequests.filter(entry => entry !== 'GET /api/extra/castings');
+        expect(state.apiRequests.filter(entry => entry === 'GET /api/extra/castings'))
+          .toEqual(theme === 'eva' ? ['GET /api/extra/castings'] : []);
         featureRequests[label] = state.featureRequests.filter(entry =>
-          new URL(JSON.parse(entry)[1]).pathname !== '/api/extra/castings').sort();
+          new URL(JSON.parse(entry)[1]).pathname !== '/api/extra/castings');
       } finally {
+        bootstrapGate.release();
         await context.close();
+        const path = testInfo.outputPath(label + '-startup-timeline.json');
+        await writeFile(path, JSON.stringify({ revisit, retry: testInfo.retry, timeline }, null, 2));
+        await testInfo.attach(label + '-startup-timeline', {
+          path, contentType: 'application/json',
+        });
       }
     }
     expect(startupRequests.normal).toEqual(startupRequests.legacy);
     expect(startupRequests.eva).toEqual(startupRequests.legacy);
+    expect(startupFeatures.normal).toEqual(startupFeatures.legacy);
+    expect(startupFeatures.eva).toEqual(startupFeatures.legacy);
     expect(requests.normal).toEqual(requests.legacy);
-    expect(requests.eva).toEqual([...requests.legacy, 'GET /api/extra/castings'].sort());
+    expect(requests.eva).toEqual(requests.legacy);
     expect(featureRequests.normal).toEqual(featureRequests.legacy);
     expect(featureRequests.eva).toEqual(featureRequests.legacy);
+    for (const label of ['normal', 'eva']) {
+      expect(startupRequests[label], `${label} API order while bootstrap is held`).toEqual(startupRequests.baseline);
+      expect(startupFeatures[label], `${label} feature requests while bootstrap is held`).toEqual(startupFeatures.baseline);
+      expect(requests[label], `${label} API order through startup`).toEqual(requests.baseline);
+      expect(featureRequests[label], `${label} feature requests through startup`).toEqual(featureRequests.baseline);
+      expect(attendanceRequests[label], `${label} attendance requests by phase and order`)
+        .toEqual(attendanceRequests.baseline);
+    }
   });
 }
 
@@ -1164,7 +1270,9 @@ for (const width of [1440, 1280, 390]) {
     const state = await prepare(page, {
       businessData: {
         ...BOOTSTRAP_DATA, extras, schedules,
-        performances: [{ ...BOOTSTRAP_DATA.performances[0], date: '2026-12-16', start_time: '14:00' }],
+        performances: [{
+          ...BOOTSTRAP_DATA.performances[0], date: '2026-12-16', start_time: '14:00', conductor: '山田 太郎',
+        }],
       },
       castings: route => route.fulfill({ json: [
         { performance_id: 1, members: [{ member_id: 1 }, { member_id: '1' }],
@@ -1219,6 +1327,16 @@ for (const width of [1440, 1280, 390]) {
     await expect(page.locator('#portalHomeAnnouncements table')).toContainText('練習のお知らせ');
     await expect(page.locator('#evaParticipantCount')).toHaveText('4名');
     await expectWithinPageWidth(page.locator('#evaCountdown .eva-segments'));
+    const conductor = page.locator('#evaCountdown .eva-conductor');
+    await expect(conductor.locator('span')).toHaveText('作戦総指揮:');
+    const name = conductor.locator('strong');
+    await expect(name).toBeVisible();
+    await expect(name).toHaveText('山田 太郎');
+    expect(await name.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getClientRects().length;
+    })).toBe(1);
     const attendance = page.locator('#evaAttendance');
     await expectAttendanceAlert(attendance, '未登録', 'warning');
     await expectWithinPageWidth(attendance);
@@ -1824,6 +1942,7 @@ async function compareThemeImage(page, testInfo, media, label, afterThemeChange)
 }
 
 async function compareThemeRoundTrip(page, surface, testInfo, name, expectCaptureState, inspectEva) {
+  const captureStates = [];
   const capture = async () => {
     await expect(surface).toBeVisible();
     await expect(page.locator('#portalDrawer')).toBeHidden();
@@ -1850,34 +1969,47 @@ async function compareThemeRoundTrip(page, surface, testInfo, name, expectCaptur
     // Capture from the same document scroll origin in both themes.
     // Locator screenshots can scroll the surface into a different raster
     // position and change the antialiasing on otherwise identical controls.
-    const clip = await surface.evaluate((element) => {
+    const measure = () => surface.evaluate(element => {
       const { left, top, right, bottom } = element.getBoundingClientRect();
-      const x = Math.floor(left + window.scrollX);
-      const y = Math.floor(top + window.scrollY);
       return {
-        x, y,
-        width: Math.ceil(right + window.scrollX) - x,
-        height: Math.ceil(bottom + window.scrollY) - y,
+        bounds: [left, top, right, bottom],
+        scroll: [window.scrollX, window.scrollY],
+        viewport: [document.documentElement.clientWidth, document.documentElement.clientHeight],
+        tab: element.closest('.tab-content')?.id,
+        card: element.id || element.querySelector('.card-header')?.textContent.trim(),
+        contentSize: [element.scrollWidth, element.scrollHeight],
       };
     });
-    const screenshot = () => hasNativeAudio
-      // Keep rounded audio and adjacent buttons on the same compositor
-      // layers for both captures. Chromium can reassign them after reflow.
-      ? surface.screenshot({
-        animations: 'disabled', caret: 'hide',
-        style: '#songTreeMember :is(audio[controls], .btn) { will-change: transform; }',
-      })
-      : page.screenshot({ fullPage: true, clip, animations: 'disabled', caret: 'hide' });
+    const screenshot = async () => {
+      if (hasNativeAudio) {
+        // Keep rounded audio and adjacent buttons on the same compositor
+        // layers for both captures. Chromium can reassign them after reflow.
+        return { pixels: await surface.screenshot({
+          animations: 'disabled', caret: 'hide',
+          style: '#songTreeMember :is(audio[controls], .btn) { will-change: transform; }',
+        }) };
+      }
+      const geometry = await measure();
+      const { bounds: [left, top, right, bottom], scroll: [scrollX, scrollY] } = geometry;
+      const x = Math.floor(left + scrollX);
+      const y = Math.floor(top + scrollY);
+      const clip = { x, y, width: Math.ceil(right + scrollX) - x, height: Math.ceil(bottom + scrollY) - y };
+      const pixels = await page.screenshot({ fullPage: true, clip, animations: 'disabled', caret: 'hide' });
+      return { pixels, geometry, clip, stable: JSON.stringify(geometry) === JSON.stringify(await measure()) };
+    };
     let frame = await screenshot();
     // The native player and surrounding controls can repaint after a layout
     // change. Wait for identical consecutive captures in this theme.
     await expect.poll(async () => {
       const nextFrame = await screenshot();
-      const stable = frame.equals(nextFrame);
+      const stable = frame.stable !== false && nextFrame.stable !== false
+        && JSON.stringify(frame.geometry) === JSON.stringify(nextFrame.geometry)
+        && frame.pixels.equals(nextFrame.pixels);
       frame = nextFrame;
       return stable;
     }).toBe(true);
-    return frame;
+    captureStates.push({ geometry: frame.geometry, clip: frame.clip });
+    return frame.pixels;
   };
   const before = await capture();
   await applyCoverageTheme(page, 'eva');
@@ -1893,6 +2025,10 @@ async function compareThemeRoundTrip(page, surface, testInfo, name, expectCaptur
       writeFile(testInfo.outputPath(name + '-before.png'), before),
       writeFile(testInfo.outputPath(name + '-after.png'), after),
       writeFile(testInfo.outputPath(name + '-diff.png'), Buffer.from(diff, 'base64')),
+      writeFile(testInfo.outputPath(name + '-capture-state.json'), JSON.stringify({
+        viewport: page.viewportSize(), retry: testInfo.retry,
+        before: captureStates[0], after: captureStates[1],
+      }, null, 2)),
     ]);
   }
   expect(matches, name + ' pixels after a theme round trip').toBe(true);
@@ -1995,7 +2131,18 @@ for (const width of [1440, 390]) {
     });
     await login(page);
     await expect(page.locator('#portalHomeAnnouncements')).toContainText('練習のお知らせ');
+    const normalMenu = page.locator('#portalHomeMenu [data-home-tab]');
+    await expect(normalMenu).toHaveCount(21);
+    const menuEntries = links => links.evaluateAll(buttons => buttons.map(button =>
+      [button.dataset.homeTab, button.textContent.trim()]));
+    const normalEntries = await menuEntries(normalMenu);
     await compareThemeRoundTrip(page, page.locator('#memberHomeTab'), testInfo, 'home', undefined, async () => {
+      const menu = page.locator(width === 390 ? '#portalDrawerMenu' : '#evaSidebar');
+      if (width === 390) await page.locator('#portalDrawerToggle').click();
+      await expect(menu.locator('[data-home-tab="member-home"]')).toHaveText('ホーム');
+      await expect(menu.locator('[data-home-admin], [data-home-system]')).toHaveCount(0);
+      expect(await menuEntries(menu.locator('[data-home-tab]:not([data-home-tab="member-home"])'))).toEqual(normalEntries);
+      if (width === 390) await page.locator('#portalDrawerClose').click();
       const conductor = page.locator('#evaCountdown .eva-conductor');
       const label = conductor.locator('span');
       const name = conductor.locator('strong');
@@ -2019,6 +2166,7 @@ for (const width of [1440, 390]) {
         expect(attendancePosition.x).toBeGreaterThanOrEqual(practicePosition.x + practicePosition.width);
       }
     });
+    expect(await menuEntries(normalMenu)).toEqual(normalEntries);
     await openCoverageMenu(page, '次回演奏会', width);
     await compareThemeRoundTrip(page, page.locator('#memberPerformanceTab .card'), testInfo, 'member-performance');
     await compareThemeImage(page, testInfo, page.locator('#memberPerformanceTab').getByAltText('チラシ画像'), 'performance-flyer');
@@ -2422,6 +2570,13 @@ for (const width of [1440, 390]) {
     await expect(wishTitle).toHaveValue('自分の希望曲');
     await wishTitle.fill('希望曲の編集途中');
     await expect(wishTitle).toHaveValue('希望曲の編集途中');
+    await applyCoverageTheme(page, 'normal');
+    const wishDraft = async () => {
+      await expect(wishes.locator('#desiredPieceId')).toHaveValue('1');
+      await expect(wishTitle).toBeVisible();
+      await expect(wishTitle).toHaveValue('希望曲の編集途中');
+    };
+    await compareThemeRoundTrip(page, wishes, testInfo, 'desired-piece-edit', wishDraft, wishDraft);
 
     const desiredPieces = extras.desired_pieces;
     const ownWish = wishes.getByRole('article').filter({ hasText: '自分の希望曲' });
@@ -2532,7 +2687,23 @@ for (const width of [1440, 390]) {
       await expect(body).toBeVisible();
       await panel.press('Space');
       await expect(body).toBeHidden();
+      const sections = manual.locator('#memberManualInfo > .info-block');
+      await expect(sections).toHaveCount(6);
+      for (const section of await sections.all()) {
+        const toggle = section.locator('.eva-view-disclosure');
+        const content = section.locator(':scope > :is(p, ul)');
+        if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.press('Enter');
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(content).toBeHidden();
+        await toggle.press('Enter');
+        await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+        await expect(content).toBeVisible();
+        await toggle.press('Space');
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+        await expect(content).toBeHidden();
+      }
     });
+    await expect(manual.locator('#memberManualInfo > .info-block > :is(p, ul):visible')).toHaveCount(6);
     await applyCoverageTheme(page, 'eva');
 
     const transfer = gate();
@@ -2747,7 +2918,20 @@ for (const width of [1440, 390]) {
         await expect(section.locator('#perfListItems')).toContainText(BOOTSTRAP_DATA.performances[0].title);
       }
       const activeCard = section.locator(':scope > .tab-content:visible .card').first();
-      await compareThemeRoundTrip(page, activeCard, testInfo, 'management');
+      const system = permission === 'システム管理者';
+      const tabId = system ? 'systemAuthTab' : 'performanceTab';
+      const activeTab = section.locator(':scope > .tab-content:visible');
+      const expectManagementCapture = async () => {
+        await expect(page.locator('#portalStartupPanel')).toBeHidden();
+        await expect(activeTab).toHaveAttribute('id', tabId);
+        await expect(section.locator(`[data-tab="${system ? 'system-auth' : 'performance'}"]`)).toHaveClass(/\bactive\b/);
+        if (system) {
+          await expect(activeCard.locator('#authDeviceListItems')).toHaveText('認証済み端末はまだありません');
+        } else {
+          await expect(activeCard.locator('#perfListItems')).toContainText(BOOTSTRAP_DATA.performances[0].title);
+        }
+      };
+      await compareThemeRoundTrip(page, activeCard, testInfo, 'management', expectManagementCapture);
       await applyCoverageTheme(page, 'eva');
       if (permission === '管理者') {
         const concert = BOOTSTRAP_DATA.performances[0];
