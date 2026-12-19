@@ -1928,24 +1928,42 @@ for (const permission of ['一般', 'エキストラ', 'システム管理者'])
       const errors = [];
       page.on('pageerror', (error) => errors.push(error.message));
       await login(page);
+      await expect(page.locator('html')).not.toHaveAttribute('data-portal-theme', 'eva');
+      await expect.poll(() => page.evaluate(() => window.portalRuntimeContext.appState.currentUserPermission))
+        .toBe(permission);
       await expect(page.locator('#portalHomeMenu [data-home-tab="member-tuner"]')).toBeVisible();
-      expect(requests.filter(memberTunerAsset)).toEqual([]);
 
       for (const id of ['portalHomeMenu', 'portalDrawerMenu']) {
+        const isDrawer = id === 'portalDrawerMenu';
+        if (isDrawer) await page.locator('#portalDrawerToggle').click();
         const menu = page.locator('#' + id);
-        const titles = await menu.locator('.portal-menu-group > h3').allTextContents();
-        expect(titles.slice(titles.indexOf('記録'), titles.indexOf('記録') + 3)).toEqual(['記録', 'ツール', '設定']);
         const button = menu.locator('[data-home-tab="member-tuner"]');
+        await expect(button).toBeVisible();
         await expect(button).toHaveClass('portal-menu-button');
+        const toolsGroup = menu.locator('.portal-menu-group')
+          .filter({ has: page.locator('[data-home-tab="member-tuner"]') });
+        await expect(toolsGroup.locator('h3')).toHaveText('ツール');
+        const adjacentHeadings = await toolsGroup.evaluate((group) => [
+          group.previousElementSibling?.querySelector('h3')?.textContent,
+          group.nextElementSibling?.querySelector('h3')?.textContent,
+        ]);
+        expect(adjacentHeadings).toEqual(['記録', '設定']);
+        if (permission === 'エキストラ') {
+          for (const tab of ['member-payment', 'member-event', 'member-date-adjustment', 'member-desired-piece']) {
+            await expect(menu.locator(`[data-home-tab="${tab}"]`)).toHaveCount(0);
+          }
+        }
+        if (isDrawer) await page.locator('#portalDrawerClose').click();
       }
       const noOverflow = () => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
       if (width === 390) {
-        const columns = await page.locator('#portalHomeMenu .portal-menu-grid').first()
-          .evaluate((grid) => getComputedStyle(grid).gridTemplateColumns.split(' ').length);
-        expect(columns).toBe(2);
+        const toolsGrid = page.locator('#portalHomeMenu .portal-menu-grid')
+          .filter({ has: page.locator('[data-home-tab="member-tuner"]') });
+        await expect(toolsGrid).toHaveCSS('grid-template-columns', /^\d+(?:\.\d+)?px \d+(?:\.\d+)?px$/);
         expect(await noOverflow()).toBe(true);
       }
 
+      expect(requests.filter(memberTunerAsset)).toEqual([]);
       await openMemberTuner(page);
       await expectMemberTone(page);
       const tuner = page.locator('#memberTunerHost');
@@ -1959,6 +1977,7 @@ for (const permission of ['一般', 'エキストラ', 'システム管理者'])
       await expect(reference).toHaveText('A4 = 442 Hz');
       await tuner.locator('[data-tuner-step="-1"]').click();
       await expect(reference).toHaveText('A4 = 441 Hz');
+      await expect(tuner.locator('[data-tuner-reference-note]')).toBeHidden();
       await tuner.locator('[data-tuner-step="1"]').click();
       await expect(reference).toHaveText('A4 = 442 Hz');
       await tuner.locator('[data-tuner-step="-1"]').click();
@@ -1974,6 +1993,7 @@ for (const permission of ['一般', 'エキストラ', 'システム管理者'])
         expect(requests.filter((url) => memberTunerAsset(url) && url.endsWith(asset))).toHaveLength(1);
       }
       expect(requests).not.toContain('/static/js/modules/tuner/workspace.js');
+      expect(requests).not.toContain('/static/js/modules/audio/output_manager.js');
       expect(requests.filter((url) => url.startsWith('/api/tuner'))).toEqual([]);
       expect(await page.evaluate(() => window.__tunerStorageAccess)).toEqual([]);
       await page.locator('.navbar-brand').click();
@@ -2019,7 +2039,7 @@ for (const systemFirst of [false, true]) {
   });
 }
 
-for (const exit of ['logout', 'auth-cleared', 'hidden']) {
+for (const exit of ['logout', 'auth-cleared', 'hidden', 'pagehide']) {
   test('member tuner releases a live capture on ' + exit, async ({ page, context }) => {
     await context.grantPermissions(['microphone']);
     await instrument(page);
@@ -2033,11 +2053,13 @@ for (const exit of ['logout', 'auth-cleared', 'hidden']) {
       await expect(page.locator('#portalLoginPanel')).toBeVisible();
     } else if (exit === 'auth-cleared') {
       await page.evaluate(() => clearPortalAuthState());
-    } else {
+    } else if (exit === 'hidden') {
       await page.evaluate(() => {
         Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
         document.dispatchEvent(new Event('visibilitychange'));
       });
+    } else {
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
     }
     await expectReleased(page);
   });

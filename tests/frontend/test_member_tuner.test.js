@@ -36,7 +36,7 @@ function setup() {
     systemTunerHost: {},
   };
   const window = {
-    portalRuntimeContext: { appState, getById: (id) => elements[id] },
+    portalRuntimeContext: { appState, getById: (id) => elements[id], PORTAL_DEVICE_ID_KEY: 'test-device-key' },
     AudioContext: class {
       state = 'suspended';
       constructor() { contexts.push(this); }
@@ -46,6 +46,7 @@ function setup() {
     PortalTunerLauncher: { enter: vi.fn(), leave: vi.fn() },
     portalMetronomeLeave: vi.fn(),
     ensurePortalTunerLauncherLoaded: vi.fn(async () => {}),
+    scrollTo: vi.fn(),
   };
   const memberLauncher = { adoptPrimed: vi.fn(), enter: vi.fn(), leave: vi.fn() };
   const document = {
@@ -56,9 +57,11 @@ function setup() {
   window.addEventListener = vi.fn();
   const sandbox = vm.createContext({
     window, document, console,
-    localStorage: { setItem: vi.fn() },
+    localStorage: { getItem: vi.fn(() => null), setItem: vi.fn() },
+    fetch: vi.fn(),
+    fetchWithTimeout: vi.fn(async () => {}),
+    PORTAL_TIMEOUT_MUTATION: 1000,
     updateManagerNavigationVisibility: vi.fn(),
-    recordAccessLog: vi.fn(),
     isPortalAuthenticated: vi.fn(async () => authenticated),
   });
   vm.runInContext(read('navigation/helpers.js'), sandbox);
@@ -86,6 +89,22 @@ test('tap prepares audio before authentication; a newer member navigation cancel
   expect(h.memberLauncher.enter).not.toHaveBeenCalled();
 });
 
+test('a second tuner tap takes ownership of audio while the first tap is waiting for auth', async () => {
+  const h = setup();
+  const auth = deferred();
+  h.sandbox.isPortalAuthenticated.mockReturnValueOnce(auth.promise);
+  const first = h.sandbox.showMemberTab('member-tuner', false);
+  await h.sandbox.showMemberTab('member-tuner', false);
+  await vi.waitFor(() => expect(h.memberLauncher.enter).toHaveBeenCalledTimes(1));
+  expect(h.contexts).toHaveLength(2);
+  expect(h.contexts[0].close).toHaveBeenCalledTimes(1);
+  expect(h.contexts[1].close).not.toHaveBeenCalled();
+  expect(h.memberLauncher.adoptPrimed).toHaveBeenCalledWith(h.contexts[1]);
+  auth.resolve(authenticated);
+  await first;
+  expect(h.memberLauncher.enter).toHaveBeenCalledTimes(1);
+});
+
 test('an older member navigation cannot overwrite a newer tuner tap', async () => {
   const h = setup();
   const auth = deferred();
@@ -101,6 +120,21 @@ test('an older member navigation cannot overwrite a newer tuner tap', async () =
   expect(h.contexts[0].close).not.toHaveBeenCalled();
 });
 
+test('member tuner uses the existing access log API with its Japanese menu label', async () => {
+  const h = setup();
+  h.sandbox.localStorage.getItem.mockImplementation((key) => key === 'test-device-key' ? 'test-device' : null);
+  await h.sandbox.showMemberTab('member-tuner', false);
+  await vi.waitFor(() => expect(h.sandbox.fetchWithTimeout).toHaveBeenCalledTimes(1));
+  const [url, options] = h.sandbox.fetchWithTimeout.mock.calls[0];
+  expect(url).toBe('/api/system/access-logs');
+  expect(options.method).toBe('POST');
+  expect(JSON.parse(options.body)).toEqual({
+    panel: '団員メニュー',
+    menu_key: 'member-tuner',
+    menu_label: 'チューナー',
+  });
+});
+
 test.each([
   ['logout', 'laboratory'],
   ['auth-cleared', 'launcher'],
@@ -112,9 +146,12 @@ test.each([
     ? h.sandbox.ensureImprovementSuggestionsLoaded : h.window.ensurePortalTunerLauncherLoaded;
   load.mockReturnValueOnce(gate.promise);
   await h.sandbox.showMemberTab('member-tuner', false);
-  expect(load).toHaveBeenCalled();
+  await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
   if (reason !== 'tab') {
     h.window.portalTunerLeave(reason);
+    // Authentication hooks must release the tap before any later panel switch.
+    expect(h.contexts[0].close).toHaveBeenCalledTimes(1);
+    expect(h.window.PortalTunerLauncher.leave).toHaveBeenCalledWith(reason);
     h.appState.portalAuthVerified = false;
   }
   await h.sandbox.switchTab('memberPanel', 'member-home', false);
@@ -132,6 +169,7 @@ test.each(['visibilitychange', 'pagehide'])('pending tap audio closes on %s and 
   const gate = deferred();
   h.window.ensurePortalTunerLauncherLoaded.mockReturnValueOnce(gate.promise);
   await h.sandbox.showMemberTab('member-tuner', false);
+  await vi.waitFor(() => expect(h.window.ensurePortalTunerLauncherLoaded).toHaveBeenCalledTimes(1));
   if (event === 'visibilitychange') {
     h.document.visibilityState = 'hidden';
     h.document.addEventListener.mock.calls.find(([name]) => name === event)[1]();
@@ -156,6 +194,7 @@ test('a failed first load releases the context and retry primes a fresh one in t
   const h = setup();
   h.sandbox.ensureImprovementSuggestionsLoaded.mockRejectedValueOnce(new Error('script unavailable'));
   await h.sandbox.showMemberTab('member-tuner', false);
+  await vi.waitFor(() => expect(h.host.replaceChildren).toHaveBeenCalledTimes(1));
   expect(h.contexts[0].state).toBe('closed');
   const [message, retry] = h.host.replaceChildren.mock.calls[0];
   expect(message.textContent).toContain('チューナーを読み込めませんでした');
@@ -194,15 +233,17 @@ test.each(['unavailable', 'unauthenticated'])('member tuner closes tap audio whe
   expect(status === 'unavailable' ? h.sandbox.showAlert : h.sandbox.showPortalLogin).toHaveBeenCalledTimes(1);
 });
 
-test('the loaded laboratory exit still stops the member tuner when the system stop throws', () => {
+test.each(['before', 'after'])('shared exit stops both launchers when system stop throws (%s laboratory load)', (phase) => {
   const h = setup();
   h.document.readyState = 'loading';
   h.window.PortalMemberTunerLauncher = h.memberLauncher;
   h.window.PortalTunerLauncher.leave.mockImplementation(() => { throw new Error('system stop failed'); });
   h.sandbox.console = { warn: vi.fn() };
   const initialLeave = h.window.portalTunerLeave;
-  vm.runInContext(read('improvement_suggestions.js'), h.sandbox);
-  expect(h.window.portalTunerLeave).not.toBe(initialLeave);
+  if (phase === 'after') {
+    vm.runInContext(read('improvement_suggestions.js'), h.sandbox);
+    expect(h.window.portalTunerLeave).not.toBe(initialLeave);
+  }
   h.window.portalTunerLeave('logout');
   expect(h.window.PortalTunerLauncher.leave).toHaveBeenCalledWith('logout');
   expect(h.memberLauncher.leave).toHaveBeenCalledWith('logout');

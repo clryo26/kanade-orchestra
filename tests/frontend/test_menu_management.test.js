@@ -13,13 +13,15 @@ function menus({ admin = true, system = true, extra = false, notifications } = {
         paymentAlertInfo: () => ({ hasAlert: false }), orgShortName: () => '奏',
         canAccessAdmin: () => admin, canAccessSystemAdmin: () => system,
         canManageRecordings: () => admin, canManageSheets: () => admin,
-        visibleMemberMenuItems: (items) => items.filter((item) => !extra ||
-            !['member-payment', 'member-event', 'member-date-adjustment', 'member-desired-piece'].includes(item.tab)),
         escapeHtml: String, currentRevisionText: () => 'test', updateCloudRunRevision: vi.fn(),
     };
     context.window = context;
-    context.portalRuntimeContext = { appState: {}, getById: (id) => containers.get(id) || null };
+    context.portalRuntimeContext = {
+        appState: { currentUserPermission: extra ? 'エキストラ' : '一般' },
+        getById: (id) => containers.get(id) || null,
+    };
     vm.createContext(context);
+    vm.runInContext(source('src/static/js/modules/navigation/helpers.js'), context);
     let menuSource = source('src/static/js/modules/navigation/menu.js');
     if (notifications === false) menuSource = menuSource.replace(/^.*\{ tab: 'notification-settings', label:.*\r?\n/m, '');
     if (notifications === true && !menuSource.includes("tab: 'notification-settings'")) {
