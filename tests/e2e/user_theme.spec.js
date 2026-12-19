@@ -1871,17 +1871,26 @@ for (const width of [1440, 390]) {
     await login(page);
     if (width === 390) await page.locator('#portalDrawerToggle').click();
     const menu = page.locator(width === 390 ? '#portalDrawerMenu' : '#evaSidebar');
-    await expect(menu.locator('.portal-menu-group h3')).toHaveText(['訓練', '作戦', '人員', '組織', '記録', 'ツール', '設定']);
+    await expect(menu.locator('.portal-menu-group h3')).toHaveText(['訓練', '作戦', '人員', '組織', '記録', '道具', '設定']);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
     for (const [action, color] of [['manual', 'rgb(240, 135, 36)'], ['logout', 'rgb(255, 77, 67)'], ['reload', 'rgb(94, 227, 155)']]) {
       const button = menu.locator('[data-drawer-action="' + action + '"]');
+      await page.mouse.move(0, 0);
       await expect(button).toHaveCSS('color', color);
       await button.press('Tab');
       await button.focus();
+      await expect(button).toBeFocused();
       await expect(button).toHaveCSS('background-color', color);
       await button.evaluate(element => element.blur());
-      await button.hover();
-      await expect(button).toHaveCSS('background-color', color);
-      await expect(button).toHaveCSS('color', 'rgb(22, 16, 20)');
+      await expect(async () => {
+        // Sidebar reflow can move the button away from the pointer.
+        await button.hover({ timeout: 1000 });
+        const hoveredStyle = await button.evaluate(element => {
+          const style = getComputedStyle(element);
+          return [element.matches(':hover'), style.backgroundColor, style.color];
+        });
+        expect(hoveredStyle).toEqual([true, color, 'rgb(22, 16, 20)']);
+      }).toPass({ timeout: 10000 });
     }
     await expect(page.locator('#evaShortcuts button')).toHaveText(['練習予定', '録音部屋']);
     await expect(page.locator('.eva-home-heading p')).toContainText('次期作戦目標:');

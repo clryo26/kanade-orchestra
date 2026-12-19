@@ -187,6 +187,10 @@ function mountEvaHome() {
                 <time id="evaToday"></time>
                 <div id="evaShortcuts"></div>
             </div>
+            <section id="evaEquipment" hidden aria-labelledby="evaEquipmentTitle">
+                <h2 id="evaEquipmentTitle">装備機材</h2>
+                <div id="evaEquipmentButtons"></div>
+            </section>
             <section id="evaCountdown" aria-label="本番まで"></section>
             <section id="evaNextPractice" aria-label="次回全体訓練期日"><h2>次回全体訓練期日</h2><div id="evaPracticeDetails"></div><div id="evaAttendance"></div></section>
             <section id="evaPaymentWarning" hidden></section>

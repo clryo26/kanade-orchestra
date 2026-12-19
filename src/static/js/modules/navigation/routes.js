@@ -132,7 +132,7 @@ function ensureImprovementSuggestionsLoaded() {
 
     improvementSuggestionsLoadPromise = new Promise(function (resolve, reject) {
         var script = document.createElement('script');
-        script.src = '/static/js/modules/improvement_suggestions.js?v=20261219-r1';
+        script.src = '/static/js/modules/improvement_suggestions.js?v=20261220-r4';
         script.async = true;
 
         script.addEventListener('load', function () {
@@ -553,6 +553,29 @@ async function startPortalMemberMetronome(request) {
 
 function resumePendingPortalMemberMetronome() {
     if (portalMemberMetronomeRequest?.waiting) void startPortalMemberMetronome(portalMemberMetronomeRequest);
+}
+
+function syncPortalToolTheme() {
+    const tuner = $('memberTunerHost');
+    if (isPortalMemberTunerShowing(tuner)) {
+        leavePortalTuner('theme-change');
+        // Theme changes can finish outside a gesture. Resume on a tap so
+        // the microphone and AudioContext keep their existing activation path.
+        const resume = document.createElement('button');
+        resume.type = 'button';
+        resume.className = 'btn btn-primary';
+        resume.textContent = 'タップして測定を再開';
+        resume.addEventListener('click', () => {
+            if (!isPortalMemberTunerShowing(tuner)) return;
+            createPortalMemberTunerRequest(true);
+            void enterPortalMemberTunerTab();
+        }, { once: true });
+        tuner.replaceChildren(resume);
+    }
+    if (isMemberMetronomeVisible($('memberMetronomeHost'))) {
+        leavePortalMetronome('theme-change');
+        enterPortalMemberMetronomeTab();
+    }
 }
 
 function enterPortalMetronomeTab() {

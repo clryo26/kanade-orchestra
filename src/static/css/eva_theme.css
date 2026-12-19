@@ -292,7 +292,7 @@
     text-shadow: 0 0 .45rem #f087243d;
 }
 
-[data-portal-theme="eva"] :is(.eva-operation-bar, #evaCountdown, #evaStatus > div, #evaPaymentWarning, .portal-home-section:has(#portalHomeAnnouncements)) {
+[data-portal-theme="eva"] :is(.eva-operation-bar, #evaEquipment, #evaCountdown, #evaStatus > div, #evaPaymentWarning, .portal-home-section:has(#portalHomeAnnouncements)) {
     border: 1px solid var(--eva-accent);
     border-radius: 0;
     background-color: var(--eva-panel);
@@ -1522,5 +1522,186 @@
         #memberAlbumTab, #memberConcertRecordTab, #notificationSettingsTab, #themeSettingsTab, #memberManualTab
     ) :is(.eva-view-subtitle, .eva-view-radios, .eva-view-disclosure, .eva-view-panel-heading) {
         display: none !important;
+    }
+}
+
+
+[data-portal-theme="eva"] #evaEquipmentButtons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .75rem;
+}
+[data-portal-theme="eva"] :is(#evaEquipment, [data-eva-tuner], [data-eva-metronome]) :is(button, label:has(input[type="radio"])) {
+    min-height: 44px;
+    touch-action: manipulation;
+}
+[data-portal-theme="eva"] :is(#evaEquipment, [data-eva-tuner], [data-eva-metronome]) :focus-visible {
+    outline: 2px solid #ffc046;
+    outline-offset: 3px;
+}
+[data-portal-theme="eva"] [data-eva-tuner] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    gap: .75rem 1rem;
+}
+[data-portal-theme="eva"] [data-eva-tuner] :is(.tuner-statusbar, [data-tuner-status], .tuner-measure-actions) {
+    grid-column: 1 / -1;
+}
+[data-portal-theme="eva"] [data-eva-tuner] :is([data-tuner-maximize], .tuner-readout, .tuner-meter, [data-tuner-legend], [data-tuner-level-threshold]) {
+    display: none;
+}
+[data-portal-theme="eva"] [data-eva-tuner] .eva-tuner-column {
+    display: grid;
+    min-width: 0;
+    align-content: start;
+    gap: .75rem;
+}
+[data-portal-theme="eva"] [data-eva-tuner] .eva-tuner-reading {
+    --eva-reading: #82ff77;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .5rem;
+    border: 1px solid var(--eva-reading);
+    background: #0d090d;
+    padding: .8rem;
+}
+[data-portal-theme="eva"] [data-eva-tuner] .eva-tuner-reading:is([data-judgment="caution"], [data-judgment="none"]) {
+    --eva-reading: #ffc046;
+}
+[data-portal-theme="eva"] [data-eva-tuner] .eva-tuner-reading[data-judgment="warning"] {
+    --eva-reading: #ff505b;
+    box-shadow: 0 0 16px #ff505b80, inset 0 0 12px #ff505b44;
+}
+[data-portal-theme="eva"] [data-eva-tuner] [data-eva-alert] {
+    grid-column: 1 / -1;
+    margin: 0;
+    border-inline-start: 5px solid var(--eva-reading);
+    padding: .45rem .65rem;
+    color: var(--eva-reading);
+    background: linear-gradient(90deg, #241b22, transparent);
+}
+[data-portal-theme="eva"] [data-eva-tuner] [data-judgment="warning"] [data-eva-alert] {
+    background: repeating-linear-gradient(-45deg, #571d2b 0 7px, #251016 7px 14px);
+}
+[data-portal-theme="eva"] [data-eva-tuner] .eva-tuner-reading strong {
+    display: block;
+    font-family: "Share Tech Mono", monospace;
+    font-size: 1.35rem;
+}
+[data-portal-theme="eva"] [data-eva-tuner] :is([data-eva-sync], [data-eva-note]) {
+    color: var(--eva-reading);
+    font-size: clamp(2rem, 5vw, 3rem);
+}
+[data-portal-theme="eva"] [data-eva-tuner] :is(.eva-tuner-wave, [data-tuner-canvas]) {
+    display: block;
+    width: 100%;
+    height: 180px;
+    border: 1px solid #765124;
+    background: #090609;
+}
+[data-portal-theme="eva"] :is([data-eva-tuner] .eva-tuner-range, [data-eva-metronome] fieldset) label {
+    display: inline-flex;
+    align-items: center;
+    gap: .45rem;
+    margin-inline-end: .9rem;
+}
+[data-portal-theme="eva"] :is([data-eva-tuner], [data-eva-metronome]) input[type="radio"] {
+    accent-color: #ffc046;
+}
+[data-portal-theme="eva"] [data-eva-metronome] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 1rem;
+}
+[data-portal-theme="eva"] [data-eva-metronome][data-display="scope"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+[data-portal-theme="eva"] [data-eva-metronome][data-display="scope"] .eva-metronome-visual {
+    grid-column: 1 / -1;
+    grid-row: 1;
+}
+[data-portal-theme="eva"] [data-eva-metronome][data-display="scope"] .eva-metronome-center,
+[data-portal-theme="eva"] [data-eva-metronome] :is(.metronome-pendulum, .metronome-beat) {
+    display: none;
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-visual {
+    position: relative;
+    min-width: 0;
+    color: #ffc046;
+    background: radial-gradient(ellipse, #240f17, #080609 75%);
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-visual svg {
+    display: block;
+    width: 100%;
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-center {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    font: 700 clamp(2rem, 5vw, 4rem) "Barlow Condensed", sans-serif;
+    pointer-events: none;
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-grid {
+    fill: none;
+    stroke: #98602e;
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-sweep {
+    stroke: #ffda92;
+    stroke-width: 2;
+    filter: drop-shadow(0 0 5px #ff9c3e);
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-trail {
+    fill: #ff9c3e42;
+}
+[data-portal-theme="eva"] [data-eva-metronome] [data-downbeat="true"] .eva-metronome-sweep {
+    stroke: #ff505b;
+    filter: drop-shadow(0 0 5px #ff505b);
+}
+[data-portal-theme="eva"] [data-eva-metronome] [data-downbeat="true"] .eva-metronome-trail {
+    fill: #ff505b42;
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-light {
+    color: #ffc046;
+    opacity: .58;
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-light.eva-downbeat {
+    color: #ff505b;
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-light.eva-lit {
+    opacity: 1;
+    filter: drop-shadow(0 0 5px currentColor);
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-light circle {
+    stroke: currentColor;
+    fill: #151017;
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-light.eva-current circle {
+    stroke-width: 3;
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-light text {
+    fill: currentColor;
+    font: 700 13px "Share Tech Mono", monospace;
+    text-anchor: middle;
+}
+[data-portal-theme="eva"] [data-eva-metronome] .eva-metronome-peak {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+}
+@media (max-width: 760px) {
+    [data-portal-theme="eva"] [data-eva-tuner],
+    [data-portal-theme="eva"] [data-eva-metronome]:is([data-display="radar"], [data-display="scope"]) {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    [data-portal-theme="eva"] #evaEquipmentButtons > button {
+        flex: 1 1 auto;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    [data-portal-theme="eva"] [data-eva-metronome] :is(.eva-metronome-trail, .eva-metronome-sweep) {
+        display: none;
     }
 }

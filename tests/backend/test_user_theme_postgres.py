@@ -32,6 +32,8 @@ def connect(monkeypatch):
         try:
             with connection() as conn:
                 conn.execute(Path("db/migrations/036_user_theme_preferences.sql").read_text(encoding="utf-8"))
+                conn.execute("INSERT INTO user_theme_preferences VALUES ('a', 'member:99', 'eva')")
+                conn.execute(Path("db/migrations/037_user_theme_metronome_display.sql").read_text(encoding="utf-8"))
                 conn.execute("""
                     CREATE TABLE members (
                         organization_id text, id bigint, permission text, system_access_until text,
@@ -79,13 +81,19 @@ def test_upsert_shared_by_principal_across_connections_and_devices(connect, clie
         return {"device_id": device_id, "member_id": member_id, "hidden_user": hidden,
                 "authenticated_at": format_instant(generation)}
 
-    def checked_theme(org, device):
+    def checked_preferences(org, device):
         response = client.get(f"/api/auth/devices/{device}", headers={
             "X-Organization-Id": org, "X-Device-Id": device,
         })
         assert response.status_code == 200
         assert response.json()["authenticated"] is True
-        return response.json()["device"]["theme"]
+        return {
+            key: value for key, value in response.json()["device"].items()
+            if key in {"theme", "metronome_display"}
+        }
+
+    def checked_theme(org, device):
+        return checked_preferences(org, device)["theme"]
 
     monkeypatch.setattr(backend_env, "db_data_enabled", lambda: True)
     monkeypatch.setattr(backend_env, "db_load_auth_device", load_session)
@@ -102,11 +110,11 @@ def test_upsert_shared_by_principal_across_connections_and_devices(connect, clie
     other_hidden = login(connect, "a", "sys2", None, hidden=True)
     token = set_current_tenant_id("a")
     try:
-        assert theme_for_device(other_device, db_mode=True) == "normal"
+        assert theme_for_device(other_device, db_mode=True)["theme"] == "normal"
         headers = {"X-Organization-Id": "a", "X-Device-Id": "a1", "X-Auth-Generation": first["authenticated_at"]}
         saved = client.put("/api/auth/theme", headers=headers, json={"theme": "eva"})
         assert saved.status_code == 200
-        assert saved.json() == {"theme": "eva"}
+        assert saved.json() == {"theme": "eva", "metronome_display": "radar"}
         for rejected_headers, payload, status in (
             ({}, {"theme": "normal"}, 401),
             ({**headers, "X-Auth-Generation": "2000-01-01T00:00:00Z"}, {"theme": "normal"}, 409),
@@ -115,31 +123,57 @@ def test_upsert_shared_by_principal_across_connections_and_devices(connect, clie
             (headers, {"theme": "other"}, 422),
         ):
             assert client.put("/api/auth/theme", headers=rejected_headers, json=payload).status_code == status
-        assert theme_for_device(other_device, db_mode=True) == "eva"
-        assert checked_theme("a", "a2") == "eva"
-        assert checked_theme("a", "a3") == "normal"
-        assert checked_theme("b", "a1") == "normal"
-        assert theme_for_device(other_member, db_mode=True) == "normal"
-        assert repository.load_theme("b", "member:1") == "normal"
-        assert save_device_theme(hidden, hidden["authenticated_at"], "eva", db_mode=True) == "eva"
-        assert theme_for_device(other_hidden, db_mode=True) == "eva"
+        assert repository.load_theme("a", "member:99") == ("eva", "radar")
+        display_url = "/api/auth/theme/metronome-display"
+        assert client.put(display_url, headers=headers, json={"metronome_display": "scope"}).json() == {
+            "theme": "eva", "metronome_display": "scope",
+        }
+        assert theme_for_device(other_device, db_mode=True) == {"theme": "eva", "metronome_display": "scope"}
+        assert "metronome_display" not in theme_for_device(other_member, db_mode=True)
+        assert checked_preferences("a", "a2") == {"theme": "eva", "metronome_display": "scope"}
+        assert checked_preferences("a", "a3") == {"theme": "normal"}
+        assert checked_preferences("b", "a1") == {"theme": "normal"}
+        for org, device in (("a", other_member), ("b", other_org)):
+            other_headers = {
+                "X-Organization-Id": org, "X-Device-Id": device["device_id"],
+                "X-Auth-Generation": device["authenticated_at"],
+            }
+            assert client.put(display_url, headers=other_headers, json={"metronome_display": "radar"}).status_code == 409
+            assert client.put("/api/auth/theme", headers=other_headers, json={"theme": "eva"}).json() == {
+                "theme": "eva", "metronome_display": "radar",
+            }
+            assert checked_preferences(org, device["device_id"]) == {"theme": "eva", "metronome_display": "radar"}
+            for target in ({"member_id": 1}, {"organization_id": "a"}):
+                assert client.put(display_url, headers=other_headers, json={
+                    "metronome_display": "radar", **target,
+                }).status_code == 422
+        assert repository.load_theme("a", "member:1") == ("eva", "scope")
+        assert theme_for_device(other_member, db_mode=True) == {"theme": "eva", "metronome_display": "radar"}
+        assert repository.load_theme("b", "member:1") == ("eva", "radar")
+        assert save_device_theme(hidden, hidden["authenticated_at"], "eva", db_mode=True)["theme"] == "eva"
+        assert theme_for_device(other_hidden, db_mode=True)["theme"] == "eva"
         assert checked_theme("a", "sys2") == "eva"
         with connect() as conn:
             conn.execute("UPDATE members SET system_access_until = '2000-01-01' WHERE organization_id = 'a' AND id = 1")
+        assert client.put(display_url, headers=headers, json={"metronome_display": "radar"}).status_code == 403
         with pytest.raises(HTTPException) as expired:
             save_device_theme(first, first["authenticated_at"], "normal", db_mode=True)
         assert expired.value.status_code == 403
         assert checked_theme("a", "a2") == "eva"
         with connect() as conn:
             conn.execute("UPDATE members SET system_access_until = '' WHERE organization_id = 'a' AND id = 1")
-        assert save_device_theme(other_device, other_device["authenticated_at"], "normal", db_mode=True) == "normal"
-        assert theme_for_device(first, db_mode=True) == "normal"
+        assert save_device_theme(other_device, other_device["authenticated_at"], "normal", db_mode=True)["theme"] == "normal"
+        assert theme_for_device(first, db_mode=True) == {"theme": "normal"}
+        assert client.put(display_url, headers=headers, json={"metronome_display": "radar"}).status_code == 409
+        assert client.put("/api/auth/theme", headers=headers, json={"theme": "eva"}).json() == {
+            "theme": "eva", "metronome_display": "scope",
+        }
     finally:
         reset_current_tenant_id(token)
     token = set_current_tenant_id("b")
     try:
-        assert theme_for_device(other_org, db_mode=True) == "normal"
-        assert repository.load_theme("b", "system:hidden-admin") == "normal"
+        assert theme_for_device(other_org, db_mode=True) == {"theme": "eva", "metronome_display": "radar"}
+        assert repository.load_theme("b", "system:hidden-admin") == ("normal", "radar")
     finally:
         reset_current_tenant_id(token)
 
@@ -147,17 +181,35 @@ def test_upsert_shared_by_principal_across_connections_and_devices(connect, clie
 @pytest.mark.parametrize("value,error", [
     ("other", psycopg.errors.CheckViolation), (None, psycopg.errors.NotNullViolation),
 ])
+def test_metronome_display_database_constraint(connect, value, error):
+    with pytest.raises(error), connect() as conn:
+        conn.execute(
+            "UPDATE user_theme_preferences SET metronome_display = %s "
+            "WHERE organization_id = 'a' AND principal_key = 'member:99'",
+            (value,),
+        )
+    assert repository.load_theme("a", "member:99") == ("eva", "radar")
+
+
+@pytest.mark.parametrize("value,error", [
+    ("other", psycopg.errors.CheckViolation), (None, psycopg.errors.NotNullViolation),
+])
 def test_theme_database_constraints(connect, value, error):
     with pytest.raises(error), connect() as conn:
-        conn.execute("INSERT INTO user_theme_preferences VALUES ('a', 'member:1', %s)", (value,))
+        conn.execute(
+            "INSERT INTO user_theme_preferences (organization_id, principal_key, theme) VALUES ('a', 'member:1', %s)",
+            (value,),
+        )
 
 
-def test_old_session_cannot_write_while_same_device_is_switching(connect):
+@pytest.mark.parametrize("change", [{"theme": "normal"}, {"metronome_display": "scope"}])
+def test_old_session_cannot_write_while_same_device_is_switching(connect, change):
     old = login(connect, "a", "browser", 1)
+    generation = parse_instant(old["authenticated_at"])
+    assert repository.save_theme("a", "member:1", old, generation, theme="eva") == ("eva", "radar")
     with ThreadPoolExecutor(max_workers=1) as pool, connect() as switch, connect() as monitor:
         switch.execute("UPDATE auth_devices SET member_id = 2, authenticated_at = clock_timestamp()")
-        future = pool.submit(repository.save_theme, "a", "member:1", old,
-                             parse_instant(old["authenticated_at"]), "eva")
+        future = pool.submit(repository.save_theme, "a", "member:1", old, generation, **change)
         deadline = monotonic() + 3
         waiting = False
         while monotonic() < deadline:
@@ -174,5 +226,5 @@ def test_old_session_cannot_write_while_same_device_is_switching(connect):
         assert waiting
         with pytest.raises(repository.ThemeSessionChanged):
             future.result(timeout=5)
-    assert repository.load_theme("a", "member:1") == "normal"
-    assert repository.load_theme("a", "member:2") == "normal"
+    assert repository.load_theme("a", "member:1") == ("eva", "radar")
+    assert repository.load_theme("a", "member:2") == ("normal", "radar")

@@ -489,7 +489,7 @@ function createLauncherHarness(options = {}) {
     clearTimeout: (id) => { timers = timers.filter((t) => t.id !== id); },
   });
   return {
-    launcher, contexts, loads, fallbacks, body, state, host: { id: 'host' },
+    launcher, contexts, loads, fallbacks, body, state, host: { id: 'host', querySelector: () => null },
     pendingTimers: () => timers.map((t) => t.ms),
     runTimers: () => { const due = timers; timers = []; due.forEach((t) => t.fn()); },
   };
@@ -782,7 +782,7 @@ function browserLaunchers(permission = 'システム管理者') {
   return {
     window, state, contexts, scripts, system, member, MAIN_SCRIPTS, nameOf, finish,
     systemLauncher: window.PortalTunerLauncher, memberLauncher: window.PortalMemberTunerLauncher,
-    host: { isConnected: true, closest: () => null, getClientRects: () => [1], replaceChildren: vi.fn() },
+    host: { isConnected: true, closest: () => null, getClientRects: () => [1], replaceChildren: vi.fn(), querySelector: () => null },
   };
 }
 

@@ -99,7 +99,7 @@ function portalMenuGroups(options = {}) {
                 { tab: 'member-concert-record', label: '演奏会記録' },
             ],
         },
-        { title: 'ツール', items: [{ tab: 'member-tuner', label: 'チューナー' }, { tab: 'member-metronome', label: 'メトロノーム' }] },
+        { title: 'ツール', evaTitle: '道具', items: [{ tab: 'member-tuner', label: 'チューナー' }, { tab: 'member-metronome', label: 'メトロノーム' }] },
         {
             title: '設定',
             items: settingItems,

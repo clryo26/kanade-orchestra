@@ -49,7 +49,7 @@ it('keeps the startup script and stylesheet counts from the portal before this f
   expect(html.match(/<link\b[^>]*\brel="stylesheet"/gi)).toHaveLength(4);
   expect(html).not.toMatch(/(?:src|href)="[^"]*(?:\/metronome\/|\/metronome\.css)/i);
   const routes = source('static/js/modules/navigation/routes.js');
-  expect(routes).toContain('/static/js/modules/improvement_suggestions.js?v=20261219-r1');
+  expect(routes).toContain('/static/js/modules/improvement_suggestions.js?v=20261220-r4');
   const laboratory = source('static/js/modules/improvement_suggestions.js');
   expect(laboratory.match(/\/metronome\/launcher\.js\?/g)).toHaveLength(1);
 });
@@ -136,6 +136,33 @@ it('a launcher resolving after auth clear cannot mount or show a stale error', a
   gate.reject(new Error('body failed after leaving'));
   await settle();
   expect(h.host.replaceChildren).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('checks the auth generation during an EVA=%s launch', async (eva) => {
+  const module = { exports: {} };
+  runInContext(source('static/js/modules/metronome/launcher.js'), createContext({ module }));
+  const gate = deferred();
+  const mount = vi.fn();
+  const loadAssets = vi.fn(() => gate.promise);
+  let generation = 'before';
+  const launcher = module.exports.createMetronomeLauncher({
+    evaActive: () => eva,
+    authGeneration: () => generation,
+    isAllowed: () => true,
+    hostVisible: () => true,
+    isDocumentVisible: () => true,
+    loadAssets,
+    createBody: () => ({ mount }),
+  });
+  const host = {};
+  const mounted = launcher.enter(host);
+  await settle();
+  expect(loadAssets).toHaveBeenCalledTimes(1);
+  generation = 'after';
+  gate.resolve();
+  await expect(mounted).resolves.toBe(!eva);
+  if (eva) expect(mount).not.toHaveBeenCalled();
+  else expect(mount).toHaveBeenCalledWith(host, 1, false);
 });
 
 it.each(['一般', 'エキストラ', '管理者'])('rejects the administrator launcher for %s before loading assets', async (permission) => {
