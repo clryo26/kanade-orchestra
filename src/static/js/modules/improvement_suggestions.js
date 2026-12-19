@@ -455,7 +455,7 @@
     // tuner launcher. Unlike the tuner, entering the metronome screen needs
     // no audio: its AudioContext is created by its own play button. The rev
     // value is maintained by scripts/generate_metronome_release.mjs.
-    var METRONOME_LAUNCHER_URL = '/static/js/modules/metronome/launcher.js?rev=m-d398086cbcb2';
+    var METRONOME_LAUNCHER_URL = '/static/js/modules/metronome/launcher.js?rev=m-ca40b79ce35f';
     var metronomeLauncherPromise = null;
 
     function ensureMetronomeLauncherLoaded() {
@@ -483,7 +483,12 @@
     }
 
     function leaveMetronome(reason) {
-        if (window.PortalMetronomeLauncher) window.PortalMetronomeLauncher.leave(reason);
+        try { window.cancelPortalMemberMetronomeRequest?.(); }
+        catch (error) { console.warn('[メトロノーム] 開始要求の取消に失敗しました', error); }
+        try { window.PortalMetronomeLauncher?.leave(reason); }
+        catch (error) { console.warn('[メトロノーム] 停止に失敗しました', error); }
+        try { window.PortalMemberMetronomeLauncher?.leave(reason); }
+        catch (error) { console.warn('[メトロノーム] 団員用画面の停止に失敗しました', error); }
     }
 
     function enterMetronome() {
