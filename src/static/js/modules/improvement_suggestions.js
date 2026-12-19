@@ -424,7 +424,7 @@
     // not grow. It must be present before the tuner button is tapped because
     // the tap creates the AudioContext synchronously (iOS Safari). The rev
     // value is maintained by scripts/generate_tuner_release.mjs.
-    var TUNER_LAUNCHER_URL = '/static/js/modules/tuner/launcher.js?rev=t-9cf281452cbe';
+    var TUNER_LAUNCHER_URL = '/static/js/modules/tuner/launcher.js?rev=t-5e854a8ac8ec';
     var tunerLauncherPromise = null;
 
     function ensureTunerLauncherLoaded() {
@@ -560,10 +560,17 @@
     // still waiting for the launcher and releases a running tuner.
     function leaveTuner(reason) {
         tunerStartRequested = false;
-        cancelPendingTunerTap();
-        // Also invalidates a tuner history restore that is still waiting (routes.js).
-        if (typeof window.invalidatePortalNavigation === 'function') window.invalidatePortalNavigation();
-        if (window.PortalTunerLauncher) window.PortalTunerLauncher.leave(reason);
+        [
+            cancelPendingTunerTap,
+            // Also invalidates a tuner history restore that is still waiting (routes.js).
+            () => window.invalidatePortalNavigation?.(),
+            () => window.cancelPortalMemberTunerRequest?.(),
+            () => window.PortalTunerLauncher?.leave(reason),
+            () => window.PortalMemberTunerLauncher?.leave(reason),
+        ].forEach((stop) => {
+            try { stop(); }
+            catch (error) { console.warn('[tuner] stop failed', error); }
+        });
     }
 
     // Hand the waiting tap to the launcher, or start without a context after a
@@ -761,8 +768,8 @@
     // session expiry, panel change). It releases the laboratory's audio
     // features: the tuner and the metronome.
     window.portalTunerLeave = function (reason) {
-        leaveTuner(reason);
-        leaveMetronome(reason);
+        try { leaveTuner(reason); }
+        finally { leaveMetronome(reason); }
     };
     window.portalMetronomeLeave = leaveMetronome;
     window.portalMetronomeEnter = enterMetronome;

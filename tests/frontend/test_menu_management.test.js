@@ -35,7 +35,7 @@ test.each([false, true])('exact default menu keys match the catalog with notific
     const { context } = menus({ notifications });
     const configured = keys(context).filter((key) => key !== 'system');
     const backend = [...source('src/backend/services/menu_settings_service.py').matchAll(/\("([a-z-]+)", "[^"\n]+"\)/g)].map((match) => match[1]);
-    expect(configured).toHaveLength(notifications ? 24 : 23);
+    expect(configured).toHaveLength(notifications ? 25 : 24);
     expect([...configured].sort()).toEqual(backend.filter((key) => notifications || key !== 'notification-settings').sort());
     expect(configured.includes('notification-settings')).toBe(notifications);
     expect(configured).toContain('theme-settings');
@@ -176,4 +176,32 @@ test('bootstrap cache preview and latest response apply settings; legacy payload
     context.applyBootstrapData({ menu_visibility: { 'member-recording': true } });
     expect(containers.get('portalHomeMenu').innerHTML).toContain('data-home-tab="member-recording"');
     expect(containers.get('portalHomeMenu').innerHTML).toEqual(containers.get('portalDrawerMenu').innerHTML);
+});
+
+
+test.each([
+    { admin: false, system: false },
+    { admin: false, system: false, extra: true },
+    { admin: true, system: true },
+])('both menus render the tuner in Tools with the normal button class (%j)', (role) => {
+    const { context, containers } = menus(role);
+    for (const visibility of [{}, { 'member-tuner': false }, { 'member-tuner': true }]) {
+        context.applyPortalMenuVisibility(visibility);
+        const visible = visibility['member-tuner'] !== false;
+        const titles = Array.from(context.portalMenuGroups(), (group) => group.title);
+        const records = titles.indexOf('記録');
+        expect(titles.slice(records, records + (visible ? 3 : 2))).toEqual(
+            visible ? ['記録', 'ツール', '設定'] : ['記録', '設定'],
+        );
+        for (const { innerHTML } of containers.values()) {
+            const button = innerHTML.match(/<button[^>]*data-home-tab="member-tuner"[^>]*>/)?.[0];
+            if (visible) {
+                expect(button).toContain('class="portal-menu-button"');
+                expect(innerHTML).toContain('ツール');
+            } else {
+                expect(button).toBeUndefined();
+                expect(innerHTML).not.toContain('ツール');
+            }
+        }
+    }
 });

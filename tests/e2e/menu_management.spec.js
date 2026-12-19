@@ -30,7 +30,7 @@ async function prepare(page, state, permission = 'システム管理者') {
       if (state.failSave) return route.fulfill({ status: 503, json: { detail: '保存失敗テスト' } });
       state.visibility = route.request().postDataJSON().visibility;
     }
-    return route.fulfill({ json: { groups: [{ title: 'メインメニュー', items: catalog }], visibility: state.visibility, optional_keys: ['notification-settings', 'theme-settings'] } });
+    return route.fulfill({ json: { groups: [{ title: 'メインメニュー', items: catalog }], visibility: state.visibility, optional_keys: ['member-tuner', 'notification-settings', 'theme-settings'] } });
   });
   await page.goto('/');
   await page.fill('#portalNameInput', '団員テスト');
@@ -57,7 +57,7 @@ test('bulk save changes only shared main menus and persists for another user', a
   }
   await openManagement(page);
   const switches = page.locator('#systemMenuManagementList [role="switch"]');
-  await expect(switches).toHaveCount(24);
+  await expect(switches).toHaveCount(25);
   const order = await switches.evaluateAll((inputs) => inputs.map((input) => input.dataset.menuKey));
   expect(order).toEqual(declaredKeys);
   expect(order[order.indexOf('notification-settings') + 1]).toBe('theme-settings');
@@ -67,9 +67,11 @@ test('bulk save changes only shared main menus and persists for another user', a
   await page.locator('#menu-visible-member-recording').uncheck();
   await page.locator('#menu-visible-notification-settings').uncheck();
   await page.locator('#menu-visible-theme-settings').uncheck();
+  await page.locator('#menu-visible-member-tuner').uncheck();
   expect(state.visibility['member-recording']).toBe(true);
   expect(state.visibility['notification-settings']).toBe(true);
   expect(state.visibility['theme-settings']).toBe(true);
+  expect(state.visibility['member-tuner']).toBe(true);
   await page.screenshot({ path: '.tmp/menu-management-screen.png', fullPage: true });
   await page.click('#systemMenuManagementSaveBtn');
   await expect(page.locator('#systemMenuManagementStatus')).toHaveText('保存しました。');
@@ -78,6 +80,8 @@ test('bulk save changes only shared main menus and persists for another user', a
     await expect(page.locator(`#${container} [data-home-tab="member-recording"]`)).toHaveCount(0);
     await expect(page.locator(`#${container} [data-home-tab="notification-settings"]`)).toHaveCount(0);
     await expect(page.locator(`#${container} [data-home-tab="theme-settings"]`)).toHaveCount(0);
+    await expect(page.locator('#' + container + ' [data-home-tab="member-tuner"]')).toHaveCount(0);
+    await expect(page.locator('#' + container + ' h3').filter({ hasText: /^ツール$/ })).toHaveCount(0);
     await expect(page.locator(`#${container} [data-home-system]`)).toHaveCount(1);
   }
   // Existing toolbar elements and direct feature routing remain intact.
@@ -98,12 +102,15 @@ test('bulk save changes only shared main menus and persists for another user', a
 
   await openManagement(page);
   await page.locator('#menu-visible-theme-settings').check();
+  await page.locator('#menu-visible-member-tuner').check();
   await page.click('#systemMenuManagementSaveBtn');
   await expect(page.locator('#systemMenuManagementStatus')).toHaveText('保存しました。');
   expect(state.visibility['theme-settings']).toBe(true);
   expect(state.visibility['notification-settings']).toBe(false);
   for (const container of ['portalHomeMenu', 'portalDrawerMenu']) {
     await expect(page.locator(`#${container} [data-home-tab="theme-settings"]`)).toHaveCount(1);
+    await expect(page.locator('#' + container + ' [data-home-tab="member-tuner"]')).toHaveCount(1);
+    await expect(page.locator('#' + container + ' h3').filter({ hasText: /^ツール$/ })).toHaveCount(1);
     await expect(page.locator(`#${container} [data-home-tab="notification-settings"]`)).toHaveCount(0);
   }
 });
@@ -149,6 +156,7 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
     }
     await prepare(page, { theme: 'eva', visibility }, permission);
     expect(expected).not.toContainEqual([]);
+    expect(expected).toContainEqual(['member-tuner']);
     const keys = expected.flat();
     expect(keys.every(Boolean)).toBe(true);
     for (const key of Object.keys(visibility)) expect(keys).not.toContain(key);
@@ -212,7 +220,7 @@ for (const permission of ['エキストラ', '一般', 'システム管理者'])
       await expect(sidebar).toBeHidden();
       await page.locator('#systemPanel .toolbar').getByRole('button', { name: 'メニュー管理', exact: true }).click();
       const switches = page.locator('#systemMenuManagementList [role="switch"]');
-      await expect(switches).toHaveCount(24);
+      await expect(switches).toHaveCount(25);
       expect(await switches.evaluateAll((inputs) => inputs.map((input) => input.dataset.menuKey))).toEqual(declaredKeys);
       await page.locator('#menu-visible-member-sheet').check();
       await page.locator('#menu-visible-member-schedule').uncheck();

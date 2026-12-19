@@ -2361,7 +2361,7 @@ for (const width of [1440, 390]) {
     await login(page);
     await expect(page.locator('#portalHomeAnnouncements')).toContainText('練習のお知らせ');
     const normalMenu = page.locator('#portalHomeMenu [data-home-tab]');
-    await expect(normalMenu).toHaveCount(21);
+    await expect(normalMenu).toHaveCount(22);
     const menuEntries = links => links.evaluateAll(buttons => buttons.map(button =>
       [button.dataset.homeTab, button.textContent.trim()]));
     const normalEntries = await menuEntries(normalMenu);

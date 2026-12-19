@@ -99,6 +99,7 @@ function portalMenuGroups(options = {}) {
                 { tab: 'member-concert-record', label: '演奏会記録' },
             ],
         },
+        { title: 'ツール', items: [{ tab: 'member-tuner', label: 'チューナー' }] },
         {
             title: '設定',
             items: settingItems,
