@@ -10,6 +10,7 @@ const R = require(path.join(dir, 'rational.js'));
 const SM = require(path.join(dir, 'score_model.js'));
 const TM = require(path.join(dir, 'tempo_map.js'));
 const EC = require(path.join(dir, 'event_compiler.js'));
+const playback = require(path.join(dir, 'playback.js'));
 
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -117,6 +118,80 @@ describe('6/8 with either reference (design 5)', () => {
     const ev = compileAll(s, R.ZERO, R.make(7, 8)).events;
     expect(ev).toHaveLength(7);
     expect(ev.filter((e) => e.accentLevel === 'group').map((e) => R.toString(e.offset))).toEqual(['0', '1/4', '1/2']);
+  });
+});
+
+describe('basic playback beat heads and click selection', () => {
+  it.each([2, 3, 4])('%i/4 assigns a high click only to the downbeat', (numerator) => {
+    const snap = snapshotOf(basic({
+      meter: { numerator, denominator: 4 },
+      groups: Array(numerator).fill(1),
+      accent: { group: Array(numerator).fill(1), pulse: Array(numerator).fill(1), subdivision: 0.3 },
+    }));
+    const end = R.make(numerator, 4);
+    const legacy = compileAll(snap, R.ZERO, end).events;
+    const basicEvents = compileAll({ ...snap, firstBeatTone: true }, R.ZERO, end).events;
+    expect(basicEvents.map((event) => event.soundLevel)).toEqual(['group', ...Array(numerator - 1).fill('pulse')]);
+    expect(basicEvents.map(({ soundLevel, ...event }) => event)).toEqual(legacy);
+    expect(legacy.every((event) => !Object.hasOwn(event, 'soundLevel'))).toBe(true);
+    const bank = { soundIndex: (id, level) => level };
+    expect(playback.toVoices(basicEvents, bank, 1).map((voice) => voice.sound))
+      .toEqual(['group', ...Array(numerator - 1).fill('pulse')]);
+    expect(playback.toVoices(legacy, bank, 1).map((voice) => voice.sound)).toEqual(Array(numerator).fill('group'));
+  });
+
+  it('dotted-quarter 6/8 keeps inner eighths low and keeps rests silent', () => {
+    const snap = snapshotOf(basic({
+      tempo: { bpmTenths: 1200, reference: R.make(3, 8) },
+      meter: { numerator: 6, denominator: 8 }, groups: [3, 3], pulse: R.make(1, 8),
+      accent: { group: [1, 0], pulse: [1, 0.7, 0.7, 1, 0.7, 0.7], subdivision: 0.3 },
+    }));
+    expect(EC.beatHeads(snap.barTemplate, snap.tempo.reference).map((head) => R.toString(head.offset)))
+      .toEqual(['0', '3/8']);
+    const marked = { ...snap, firstBeatTone: true };
+    const events = compileAll(marked, R.ZERO, R.make(3, 4)).events;
+    expect(events.map((event) => event.soundLevel))
+      .toEqual(['group', 'subdivision', 'subdivision', 'pulse', 'subdivision', 'subdivision']);
+    expect(events[3].emit).toBe(false);
+    expect(events.map(({ soundLevel, ...event }) => event)).toEqual(compileAll(snap, R.ZERO, R.make(3, 4)).events);
+    const countIn = EC.compileCountIn({
+      snapshot: marked, tempoMap: TM.fromSnapshot(marked), start: R.ZERO,
+      bars: 1, originFrame: 96000, sampleRate: 48000,
+    });
+    expect(countIn.length).toBeGreaterThan(0);
+    expect(countIn.every((event) => !Object.hasOwn(event, 'soundLevel'))).toBe(true);
+  });
+
+  it.each([
+    [8, ['0', '1/4', '1/2', '3/4']],
+    [2, ['0', '1/2']],
+  ])('uses the reference only when every boundary has a candidate (pulse 1/%i)', (denominator, expected) => {
+    const snap = snapshotOf(basic({
+      groups: [4], pulse: R.make(1, denominator),
+      subdivision: { unit: R.make(1, 8) },
+      accent: { group: [1], pulse: Array(denominator).fill(1), subdivision: 0.3 },
+    }));
+    expect(EC.beatHeads(snap.barTemplate, snap.tempo.reference).map((head) => R.toString(head.offset))).toEqual(expected);
+  });
+
+  it('keeps an off-grid group head at medium pitch and leaves an independent layer unchanged', () => {
+    const base = basic({
+      groups: [1, 3], pulse: R.make(1, 8), tempo: { bpmTenths: 1200, reference: R.make(1, 2) },
+      accent: { group: [1, 0.8], pulse: Array(8).fill(0.7), subdivision: 0.3 },
+    });
+    const advanced = {
+      schemaVersion: 1, id: uuid(70), revision: 1, kind: 'advanced', title: '独立した層',
+      payload: { basePresetId: base.id, baseRevision: 1, layers: [{ id: 'two', cycle: R.ONE, pulses: 2, phase: R.ZERO }] },
+    };
+    const snap = snapshotOf(base, advanced);
+    const old = compileAll(snap, R.ZERO, R.ONE).events;
+    const marked = compileAll({ ...snap, firstBeatTone: true }, R.ZERO, R.ONE).events;
+    const meter = marked.filter((event) => event.layerId === 'meter');
+    expect(meter.map((event) => event.soundLevel)).toEqual([
+      'group', 'subdivision', 'pulse', 'subdivision', 'pulse', 'subdivision', 'subdivision', 'subdivision',
+    ]);
+    expect(marked.filter((event) => event.layerId === 'two')).toEqual(old.filter((event) => event.layerId === 'two'));
+    expect(marked.filter((event) => event.layerId === 'two')).toHaveLength(2);
   });
 });
 
@@ -264,6 +339,13 @@ describe('score expansion, fermata and cues (design 13)', () => {
     const bs = bars.map((bar, i) => Object.assign({}, bar, { mute: mutes.includes(i) }));
     return snapshotOf(b, { schemaVersion: 1, id: uuid(8), revision: 1, kind: 'score', title: 's', payload: { basePresetId: b.id, baseRevision: 1, bars: bs, tempoMap: [], events } });
   }
+
+  it('ignores the basic tone flag for a finite score', () => {
+    const snap = scoreWith([]);
+    const old = compileAll(snap, R.ZERO, R.ONE).events;
+    expect(old).toHaveLength(4);
+    expect(compileAll({ ...snap, firstBeatTone: true }, R.ZERO, R.ONE).events).toEqual(old);
+  });
 
   it('repeats expand to occurrences; the finite score ends', () => {
     const snap = scoreWith([{ id: 'r', kind: 'repeat', startBarId: bars[0].id, endBarId: bars[1].id, count: 2 }]);

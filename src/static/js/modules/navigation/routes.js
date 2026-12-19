@@ -132,7 +132,7 @@ function ensureImprovementSuggestionsLoaded() {
 
     improvementSuggestionsLoadPromise = new Promise(function (resolve, reject) {
         var script = document.createElement('script');
-        script.src = '/static/js/modules/improvement_suggestions.js?v=20261019-jst1';
+        script.src = '/static/js/modules/improvement_suggestions.js?v=20261219-r1';
         script.async = true;
 
         script.addEventListener('load', function () {
@@ -457,6 +457,7 @@ function stopPortalTunerLauncher(launcher, reason) {
 
 function leavePortalTunersBeforeLaboratory(reason) {
     cancelPortalMemberTunerRequest();
+    cancelPortalMemberMetronomeRequest();
     stopPortalTunerLauncher(window.PortalTunerLauncher, reason);
     stopPortalTunerLauncher(window.PortalMemberTunerLauncher, reason);
 }
@@ -476,9 +477,92 @@ function leavePortalTuner(reason) {
 // The metronome shares the laboratory exit (portalTunerLeave releases it
 // too); only switching to the tuner tab has to release it explicitly.
 function leavePortalMetronome(reason) {
+    cancelPortalMemberMetronomeRequest();
     if (typeof window.portalMetronomeLeave === 'function') window.portalMetronomeLeave(reason);
-    else if (window.PortalMetronomeLauncher) window.PortalMetronomeLauncher.leave(reason);
+    else {
+        for (const launcher of [window.PortalMetronomeLauncher, window.PortalMemberMetronomeLauncher]) {
+            try { launcher?.leave(reason); }
+            catch (error) { console.warn('[メトロノーム] 停止に失敗しました', error); }
+        }
+    }
 }
+
+let portalMemberMetronomeRequest = null;
+let memberMetronomePageHidden = false;
+
+function cancelPortalMemberMetronomeRequest() {
+    portalMemberMetronomeRequest = null;
+}
+window.cancelPortalMemberMetronomeRequest = cancelPortalMemberMetronomeRequest;
+
+function isMemberMetronomeVisible(host) {
+    return Boolean(host?.isConnected && !host.closest('[hidden]') && host.getClientRects().length);
+}
+
+function enterPortalMemberMetronomeTab() {
+    const host = $('memberMetronomeHost');
+    if (appState.portalAuthVerified !== true || !isMemberMetronomeVisible(host)) return;
+    const request = { host, starting: false, waiting: false };
+    portalMemberMetronomeRequest = request;
+    host.textContent = '読み込み中';
+    void startPortalMemberMetronome(request);
+}
+
+async function startPortalMemberMetronome(request) {
+    const { host } = request;
+    const isCurrent = () => request === portalMemberMetronomeRequest &&
+        appState.portalAuthVerified === true && isMemberMetronomeVisible(host);
+    const canMount = () => {
+        if (!isCurrent()) return false;
+        request.waiting = memberMetronomePageHidden || document.visibilityState === 'hidden';
+        return !request.waiting;
+    };
+    if (request.starting || !canMount()) return;
+    request.starting = true;
+    try {
+        await ensureImprovementSuggestionsLoaded();
+        if (!canMount()) return;
+        await window.ensurePortalMetronomeLauncherLoaded();
+        if (!canMount()) return;
+        const entered = await window.PortalMemberMetronomeLauncher.enter(host, {
+            canMount,
+            retry: () => { if (canMount()) enterPortalMemberMetronomeTab(); },
+        });
+        if (!entered && !request.waiting) canMount();
+    } catch (_) {
+        if (!canMount()) return;
+        const message = document.createElement('p');
+        message.setAttribute('role', 'status');
+        message.textContent = 'メトロノームを読み込めませんでした。通信状況を確認してください。';
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'btn btn-primary';
+        retry.textContent = 'もう一度試す';
+        retry.addEventListener('click', () => {
+            if (canMount()) enterPortalMemberMetronomeTab();
+        }, { once: true });
+        host.replaceChildren(message, retry);
+    } finally {
+        request.starting = false;
+        // Visibility can return before the launcher's promise settles.
+        if (request.waiting && isCurrent() && !memberMetronomePageHidden && document.visibilityState !== 'hidden') {
+            void startPortalMemberMetronome(request);
+        }
+    }
+}
+
+function resumePendingPortalMemberMetronome() {
+    if (portalMemberMetronomeRequest?.waiting) void startPortalMemberMetronome(portalMemberMetronomeRequest);
+}
+
+document.addEventListener?.('visibilitychange', () => {
+    if (document.visibilityState !== 'hidden') resumePendingPortalMemberMetronome();
+});
+window.addEventListener?.('pagehide', () => { memberMetronomePageHidden = true; });
+window.addEventListener?.('pageshow', () => {
+    memberMetronomePageHidden = false;
+    resumePendingPortalMemberMetronome();
+});
 
 function enterPortalMetronomeTab() {
     if (typeof window.portalMetronomeEnter === 'function') window.portalMetronomeEnter();
@@ -919,6 +1003,7 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
     if (isSystemTunerTab) enterPortalTunerTab();
     if (isMemberTunerTab) void enterPortalMemberTunerTab();
     if (isMetronomeTab) enterPortalMetronomeTab();
+    if (panelId === 'memberPanel' && tabName === 'member-metronome') enterPortalMemberMetronomeTab();
     if (panelId === 'systemPanel' && tabName === 'system-laboratory') void preloadPortalTuner();
     recordAccessLog(panelId, tabName);
     if (renderOnShow) {

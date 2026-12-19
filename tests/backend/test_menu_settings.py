@@ -35,13 +35,14 @@ def repository(monkeypatch):
 
 def test_unregistered_defaults_and_protected_scope(repository):
     settings = service.visibility_settings()
-    assert len(settings) == 25
+    assert len(settings) == 26
     assert len(service.REQUIRED_MENU_KEYS) == 22
     assert "member-part-info" in service.REQUIRED_MENU_KEYS
     assert settings["member-part-info"] is True
     assert all(settings.values())
     assert settings["theme-settings"] is True
     assert settings["member-tuner"] is True
+    assert settings["member-metronome"] is True
     keys = [key for _, items in service.MENU_GROUPS for key, _ in items]
     assert keys[keys.index("notification-settings") + 1] == "theme-settings"
     assert not {"system", "system-menu-management", "system-auth", "member-absence", "manual"} & settings.keys()
@@ -61,7 +62,7 @@ def test_save_accepts_exact_required_menus_with_optional_settings(repository, no
     assert result["visibility"]["member-recording"] is False
     assert result["visibility"]["notification-settings"] is notifications
     assert result["visibility"]["theme-settings"] is theme
-    assert result["optional_keys"] == ["member-tuner", "notification-settings", "theme-settings"]
+    assert result["optional_keys"] == ["member-metronome", "member-tuner", "notification-settings", "theme-settings"]
     assert set(repository.rows["default"]) == set(settings) | {"notification-settings", "theme-settings"}
     for key in service.REQUIRED_MENU_KEYS:
         missing = {k: value for k, value in settings.items() if k != key}
@@ -80,6 +81,18 @@ def test_tuner_visibility_off_survives_legacy_save_without_tuner_key(repository)
     assert service.save_settings(legacy)["visibility"]["member-tuner"] is False
     settings["member-tuner"] = True
     assert service.save_settings(settings)["visibility"]["member-tuner"] is True
+
+
+def test_metronome_visibility_survives_save_from_old_menu(repository):
+    settings = service.visibility_settings()
+    settings["member-metronome"] = False
+    assert service.save_settings(settings)["visibility"]["member-metronome"] is False
+    assert repository.rows["default"]["member-metronome"] is False
+
+    legacy = {key: value for key, value in settings.items() if key != "member-metronome"}
+    assert service.save_settings(legacy)["visibility"]["member-metronome"] is False
+    assert service.visibility_settings()["member-metronome"] is False
+    assert service.save_settings({**legacy, "member-metronome": True})["visibility"]["member-metronome"] is True
 
 
 def test_shared_by_users_and_isolated_between_organizations(repository):

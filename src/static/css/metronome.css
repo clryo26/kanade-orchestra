@@ -281,26 +281,39 @@
     font-weight: 700;
 }
 
-.metronome-pendulum {
+.metronome .metronome-pendulum {
     --metronome-swing: 0;
-    height: 60px;
+    display: block;
+    height: auto;
     margin: 0 auto;
-    position: relative;
-    width: min(100%, 280px);
+    width: min(100%, 200px);
 }
 
-.metronome-pendulum[hidden] {
+.metronome .metronome-figure-body {
+    fill: var(--metronome-surface);
+    stroke: var(--metronome-line);
+    stroke-width: 3;
+}
+
+.metronome .metronome-figure-arm {
+    transform-box: view-box;
+    transform-origin: 100px 190px;
+    transform: rotate(calc(var(--metronome-swing) * 25deg));
+}
+
+.metronome [data-metronome-needle] {
+    stroke: var(--metronome-text);
+    stroke-width: 3;
+    stroke-linecap: round;
+}
+
+.metronome [data-metronome-weight],
+.metronome .metronome-figure-pivot {
+    fill: var(--metronome-accent);
+}
+
+.metronome .metronome-beat:empty {
     display: none;
-}
-
-.metronome-pendulum-bob {
-    background: var(--metronome-accent);
-    border-radius: 50%;
-    height: 20px;
-    left: calc(50% - 10px + var(--metronome-swing) * (50% - 12px));
-    position: absolute;
-    top: 20px;
-    width: 20px;
 }
 
 .metronome-tap-row {
@@ -562,10 +575,6 @@
     display: none;
 }
 
-.metronome[data-conceal-tempo="true"] [data-metronome-bpm-input] {
-    visibility: hidden;
-}
-
 /* 指揮の図の打点編集: ドラッグ中にページがスクロールしないようにする */
 .metronome-conductor {
     touch-action: none;
@@ -605,7 +614,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .metronome-pendulum {
-        display: none;
+    .metronome .metronome-figure-arm {
+        transform: none;
     }
 }

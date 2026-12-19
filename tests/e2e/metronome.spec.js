@@ -331,6 +331,10 @@ test.describe('metronome for system administrators', () => {
     // Entering the screen creates no AudioContext and never asks for the microphone.
     expect(await probe(page)).toMatchObject({ gum: 0, contexts: [] });
     await expect(host(page).locator('[data-metronome-chip-input]')).toHaveText('マイク：使っていません');
+    await expect(host(page).getByRole('tab')).toHaveText(['基本', '拍子・リズム', '高度なリズム', '練習', '楽曲', '演奏解析', '設定']);
+    for (const control of ['bpm-input', 'bpm-apply', 'bpm-error', 'count-in', 'timer', 'timer-left']) {
+      await expect(host(page).locator(`[data-metronome-${control}]`)).toHaveCount(0);
+    }
     // One release query for every metronome asset; the shared audio uses its own id.
     const metronomeRevs = new Set(requests.filter((u) => u.includes('/metronome/')).map((u) => new URL(u).searchParams.get('rev')));
     const audioRevs = new Set(requests.filter((u) => u.includes('/audio/')).map((u) => new URL(u).searchParams.get('rev')));
@@ -343,7 +347,15 @@ test.describe('metronome for system administrators', () => {
     await play.click();
     await expect(host(page).locator('[data-metronome-chip-state]')).toHaveText(/再生中|カウント/);
     await expect.poll(async () => (await probe(page)).contexts).toEqual(['running']);
-    await expect(host(page).locator('[data-metronome-position]')).toContainText('小節', { timeout: 5000 });
+    const position = host(page).locator('[data-metronome-position]');
+    await expect(position).toBeHidden();
+    await expect(position).toHaveText(/^\d+小節 \d+拍$/);
+    for (const tab of ['拍子・リズム', '高度なリズム', '練習', '楽曲', '演奏解析', '設定']) {
+      await showTab(page, tab);
+      await expect(position).toBeVisible();
+    }
+    await showTab(page, '基本');
+    await expect(position).toBeHidden();
     expect((await probe(page)).gum).toBe(0); // the click never needs the microphone
     await play.click(); // stop
     await expect(host(page).locator('[data-metronome-chip-state]')).toHaveText('停止中');
@@ -515,12 +527,272 @@ for (const width of [390, 1280]) {
 }
 });
 
-test('members without the system administrator permission do not get the metronome', async ({ page }) => {
-  await installPortalApiMocks(page, { permission: '団員' });
+const memberHost = (page) => page.locator('#memberMetronomeHost');
+const memberEntry = (page) => page.locator('#portalHomeMenu [data-home-tab="member-metronome"]');
+const launcherScript = 'script[src*="/metronome/launcher.js?"]';
+const bodyScript = 'script[src*="/metronome/index.js?"]';
+const metronomeStyle = 'link[href*="/metronome.css?"]';
+
+async function tapIntervals(scope, interval) {
+  await scope.locator('[data-metronome-tap]').evaluate((button, ms) => {
+    for (let i = 0; i < 5; i += 1) {
+      const event = new PointerEvent('pointerdown', { isPrimary: true });
+      Object.defineProperty(event, 'timeStamp', { value: 100 + i * ms });
+      button.dispatchEvent(event);
+    }
+  }, interval);
+}
+
+function weightPosition(scope) {
+  return scope.locator('[data-metronome-weight]').getAttribute('transform');
+}
+
+for (const basicOnly of [false, true]) {
+  test(`integer tempo, TAP and weight on the ${basicOnly ? 'member' : 'system'} view`, async ({ page }) => {
+    await installPortalApiMocks(page, { permission: basicOnly ? '一般' : 'システム管理者' });
+    await login(page);
+    if (basicOnly) await memberEntry(page).click();
+    else await openMetronome(page);
+    const scope = basicOnly ? memberHost(page) : host(page);
+    await expect(scope.locator('[data-metronome-root]')).toBeVisible();
+    const bpm = scope.locator('[data-metronome-bpm]');
+    const live = scope.locator('[data-metronome-tap-result][aria-live="polite"]');
+    const apply = scope.locator('[data-metronome-tap-apply]');
+    const update = (bpmTenths) => page.evaluate(({ basicOnly, bpmTenths }) => {
+      const launcher = basicOnly ? window.PortalMemberMetronomeLauncher : window.PortalMetronomeLauncher;
+      return launcher.getBody().api.setDraft({ bpmTenths });
+    }, { basicOnly, bpmTenths });
+    expect((await update(1206)).ok).toBe(true);
+    await expect(bpm).toHaveText('121');
+    await expect(scope.locator('[data-metronome-bpm-ref]')).toHaveText('♩ =');
+    const svg = scope.locator('svg[data-metronome-pendulum]');
+    await expect(svg).toHaveAttribute('aria-hidden', 'true');
+    await expect(svg).toHaveAttribute('viewBox', '0 0 200 220');
+    const distances = [];
+    for (const [tempo, distance] of [[20, 150], [60, 107.4], [120, 80.5], [208, 59.2], [300, 45]]) {
+      expect((await update(tempo * 10)).ok).toBe(true);
+      await expect(bpm).toHaveText(String(tempo));
+      const transform = await weightPosition(scope);
+      expect(transform).toMatch(/^translate\(0 [\d.]+\)$/);
+      const actual = 190 - Number(transform.slice(12, -1));
+      expect(Math.abs(actual - distance)).toBeLessThan(0.1);
+      expect(actual).toBeGreaterThan(0);
+      expect(actual).toBeLessThan(170);
+      distances.push(actual);
+    }
+    expect(distances).toEqual([...distances].sort((a, b) => b - a));
+    await update(1200);
+    const beforeStep = await weightPosition(scope);
+    await scope.locator('[data-metronome-bpm-step="10"]').click();
+    await expect(bpm).toHaveText('130');
+    const afterStep = await weightPosition(scope);
+    expect(afterStep).not.toBe(beforeStep);
+    await expect(apply).toBeDisabled();
+    await tapIntervals(scope, 497);
+    await expect(live).toHaveText('推定 121（有効な間隔 4）');
+    await apply.click();
+    await expect(bpm).toHaveText('121');
+    expect(await weightPosition(scope)).not.toBe(afterStep);
+    const afterTap = await weightPosition(scope);
+    await tapIntervals(scope, 187.5);
+    await expect(live).toHaveText('推定 320（20～300の範囲外のため使えません）');
+    await expect(apply).toBeDisabled();
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    // Dispatching instead of clicking also exercises the guarded handler.
+    await apply.dispatchEvent('click');
+    await expect(scope.locator('[data-metronome-message]')).toHaveText('テンポは20～300の範囲で指定してください。');
+    await expect(bpm).toHaveText('121');
+    expect(await weightPosition(scope)).toBe(afterTap);
+    expect(errors).toEqual([]);
+    if (!basicOnly) {
+      const conceal = () => page.evaluate(() => window.PortalMetronomeLauncher.getBody().api.setConcealTempo(true));
+      await conceal();
+      await expect(bpm).toHaveText('？');
+      const neutral = await weightPosition(scope);
+      await update(2080);
+      await expect(bpm).toHaveText('？');
+      expect(await weightPosition(scope)).toBe(neutral);
+    }
+  });
+}
+
+for (const [permission, width] of [['一般', 320], ['エキストラ', 390], ['管理者', 390]]) {
+  test(`${permission}: opens the basic metronome on demand and operates at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await instrument(page);
+    await page.addInitScript(() => {
+      window.metronomeStorageCalls = [];
+      for (const method of ['getItem', 'setItem', 'removeItem']) {
+        const original = Storage.prototype[method];
+        Storage.prototype[method] = function (key, ...args) {
+          if (key === 'portalMetronomeSettings') window.metronomeStorageCalls.push(method);
+          return original.call(this, key, ...args);
+        };
+      }
+    });
+    const requests = [];
+    page.on('request', (request) => requests.push(new URL(request.url()).pathname));
+    await installPortalApiMocks(page, { permission });
+    await login(page);
+    for (const asset of [launcherScript, bodyScript, metronomeStyle]) await expect(page.locator(asset)).toHaveCount(0);
+    await expect(page.locator('[data-tab="system-metronome"]')).toHaveCount(0);
+    await memberEntry(page).click();
+    const root = memberHost(page);
+    await expect(root.locator('[data-metronome-root]')).toBeVisible();
+    await expect(page.locator(launcherScript)).toHaveCount(1);
+    await expect(page.locator(bodyScript)).toHaveCount(1);
+    await expect(page.locator(metronomeStyle)).toHaveCount(1);
+    expect(requests.filter((url) => /\/metronome\/(presets|trainer|storage_local|storage_remote|view_(advanced|practice|score|analysis))\.js$/.test(url))).toEqual([]);
+    await expect(root.locator('[role="tablist"], [role="tabpanel"], [data-metronome-panel][aria-labelledby], [data-metronome-position], [data-metronome-chip-input], [data-metronome-chip-save]')).toHaveCount(0);
+    await expect(root.locator('[data-metronome-meter-preset] option')).toHaveCount(9);
+    await expect(root).not.toContainText(/拍子・リズム|マイク|記録/);
+    await expect(root.locator('[data-metronome-bpm]')).toHaveText('120');
+    await expect.poll(() => root.evaluate((element) => Math.max(
+      element.scrollWidth - element.clientWidth,
+      document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    ))).toBeLessThanOrEqual(1);
+    const chip = root.locator('[data-metronome-chip-state]');
+    const play = root.locator('[data-metronome-play]');
+    const pause = root.locator('[data-metronome-pause]');
+    await expect(chip).toHaveText('停止中');
+    await play.click();
+    await expect(chip).toHaveText('再生中');
+    await pause.click();
+    await expect(chip).toHaveText('一時停止中');
+    await expect(pause).toHaveText('続きから再生');
+    await pause.click();
+    await expect(chip).toHaveText('再生中');
+    await play.click();
+    await expect(chip).toHaveText('停止中');
+    expect((await probe(page)).gum).toBe(0);
+    expect(requests.filter((url) => /^\/api\/metronome(?:\/|$)/.test(url))).toEqual([]);
+    expect(await page.evaluate(() => window.metronomeStorageCalls)).toEqual([]);
+  });
+}
+
+test('system laboratory preloads only the shared launcher; the member and system views reuse assets', async ({ page }) => {
+  await installPortalApiMocks(page, { permission: 'システム管理者' });
   await login(page);
-  await expect(page.locator('#memberPanel')).toBeVisible();
-  expect(await page.evaluate(() => typeof window.PortalMetronomeLauncher)).toBe('undefined');
-  await expect(page.locator('[data-tab="system-metronome"]')).toHaveCount(0);
+  await openLaboratory(page);
+  await expect.poll(() => page.evaluate(() => Boolean(window.PortalMemberMetronomeLauncher))).toBe(true);
+  await expect(page.locator(launcherScript)).toHaveCount(1);
+  await expect(page.locator(bodyScript)).toHaveCount(0);
+  await expect(page.locator(metronomeStyle)).toHaveCount(0);
+  await page.locator('#system-laboratoryTab').getByRole('button', { name: 'メトロノーム', exact: true }).click();
+  await expect(host(page).locator('[data-metronome-root]')).toBeVisible();
+  await page.locator('.navbar-brand').click();
+  await memberEntry(page).click();
+  await expect(memberHost(page).locator('[data-metronome-root]')).toBeVisible();
+  await expect(page.locator(launcherScript)).toHaveCount(1);
+  await expect(page.locator(bodyScript)).toHaveCount(1);
+  await expect(page.locator(metronomeStyle)).toHaveCount(1);
+  for (const id of ['metronomeVolume', 'memberMetronomeVolume']) await expect(page.locator(`#${id}`)).toHaveCount(1);
+});
+
+test('member history stops output and restores the screen without starting it', async ({ page }) => {
+  await instrument(page);
+  await installPortalApiMocks(page);
+  await login(page);
+  await memberEntry(page).click();
+  const scope = memberHost(page);
+  const chip = scope.locator('[data-metronome-chip-state]');
+  const play = scope.locator('[data-metronome-play]');
+  await play.click();
+  await expect(chip).toHaveText('再生中');
+  await page.goBack();
+  await expect(memberEntry(page)).toBeVisible();
+  await expect.poll(async () => (await probe(page)).contexts).toEqual(['closed']);
+  await page.goForward();
+  await expect(chip).toBeVisible();
+  await expect(chip).toHaveText('停止中');
+  await expect(play).toHaveText('再生');
+  expect((await probe(page)).contexts).toEqual(['closed']);
+});
+
+for (const reason of ['logout', 'auth-cleared']) {
+  for (const onScreen of [true, false]) {
+    test(`${reason} resets member controls ${onScreen ? 'on screen' : 'after leaving'}`, async ({ page }) => {
+      await installPortalApiMocks(page);
+      await login(page);
+      await memberEntry(page).click();
+      const scope = memberHost(page);
+      await scope.locator('[data-metronome-meter-preset]').selectOption('3/4');
+      await scope.locator('[data-metronome-bpm-step="10"]').click();
+      await scope.locator('[data-metronome-volume]').fill('25');
+      await tapIntervals(scope, 400);
+      await expect(scope.locator('[data-metronome-tap-result]')).toContainText('推定 150');
+      if (!onScreen) await page.locator('.navbar-brand').click();
+      // Exercise the shared logout/expiry notification after either staying or leaving.
+      await page.evaluate((reason) => window.portalTunerLeave(reason), reason);
+      if (onScreen) await page.locator('.navbar-brand').click();
+      await memberEntry(page).click();
+      await expect(scope.locator('[data-metronome-bpm]')).toHaveText('120');
+      await expect(scope.locator('[data-metronome-meter-preset]')).toHaveValue('4/4');
+      await expect(scope.locator('[data-metronome-volume]')).toHaveValue('60');
+      await expect(scope.locator('[data-metronome-tap-result]')).toContainText('有効なタップ間隔 0');
+      await expect(scope.locator('[data-metronome-pause]')).toBeDisabled();
+    });
+  }
+}
+
+test('member and system metronomes arbitrate output across two tabs', async ({ context }) => {
+  const member = await context.newPage();
+  const system = await context.newPage();
+  await installPortalApiMocks(member, { permission: '一般' });
+  await installPortalApiMocks(system, { permission: 'システム管理者' });
+  await login(member);
+  await memberEntry(member).click();
+  await memberHost(member).locator('[data-metronome-play]').click();
+  await expect(memberHost(member).locator('[data-metronome-chip-state]')).toHaveText('再生中');
+  await system.goto('/');
+  await expect(system.locator('#portalNameInput:visible, #memberPanel:visible').first()).toBeVisible();
+  if (await system.locator('#portalNameInput').isVisible()) await login(system);
+  await openMetronome(system);
+  const play = host(system).locator('[data-metronome-play]');
+  const chip = host(system).locator('[data-metronome-chip-state]');
+  await play.click();
+  await expect(chip).toHaveText('別のタブで使用中');
+  await expect(host(system).locator('[data-metronome-message]')).toContainText('別のタブ');
+  await member.locator('.navbar-brand').click();
+  await expect.poll(() => system.evaluate(async () => (await navigator.locks.query()).held.length)).toBe(0);
+  await play.click();
+  await expect(chip).toHaveText('再生中');
+});
+
+for (const [asset, retry] of [
+  ['improvement_suggestions.js', 'もう一度試す'], ['launcher.js', 'もう一度試す'],
+  ['index.js', 'もう一度読み込む'], ['metronome.css', 'もう一度読み込む'],
+]) {
+  test(`member metronome retries a failed ${asset} load`, async ({ page }) => {
+    await installPortalApiMocks(page);
+    let attempts = 0;
+    await page.route((url) => url.pathname.endsWith(`/${asset}`) && (
+      asset === 'improvement_suggestions.js' || asset === 'metronome.css' || url.pathname.includes('/metronome/')
+    ), (route) => ++attempts === 1 ? route.abort() : route.continue());
+    await login(page);
+    await memberEntry(page).click();
+    await expect(memberHost(page).getByRole('status')).toContainText('メトロノームを読み込めませんでした');
+    await expect(memberHost(page).locator('[data-metronome-root]')).toHaveCount(0);
+    if (asset === 'metronome.css') await expect(page.locator(metronomeStyle)).toHaveCount(0);
+    await memberHost(page).getByRole('button', { name: retry, exact: true }).click();
+    await expect(memberHost(page).locator('[data-metronome-root]')).toBeVisible();
+    expect(attempts).toBe(2);
+    await expect.poll(() => page.locator(metronomeStyle).evaluate((link) => Boolean(link.sheet))).toBe(true);
+  });
+}
+
+test('member metronome asks for a reload when a script registers the wrong release', async ({ page }) => {
+  await installPortalApiMocks(page);
+  await page.route('**/metronome/index.js?*', (route) => route.fulfill({
+    contentType: 'application/javascript',
+    body: "window.PortalMetronomeLib.releases.index = 'stale-test-release';",
+  }));
+  await login(page);
+  await memberEntry(page).click();
+  await expect(memberHost(page).getByRole('status')).toContainText('新しい版が配信されています');
+  await expect(memberHost(page).getByRole('button', { name: '再読み込み', exact: true })).toBeVisible();
+  await expect(memberHost(page).locator('[data-metronome-root]')).toHaveCount(0);
 });
 
 
@@ -574,14 +846,16 @@ for (const width of [1440, 390]) {
     await play.click();
     await expect(state).toHaveText(/再生中/);
     await expect(state).toHaveCSS('color', 'rgb(94, 227, 155)');
-    await expect(root.locator('[data-metronome-position]')).toContainText('小節');
-    await expect(root.locator('.metronome-pendulum-bob')).toHaveCSS('background-color', 'rgb(240, 135, 36)');
+    await expect(root.locator('[data-metronome-position]')).toBeHidden();
+    await expect(root.locator('[data-metronome-weight]')).toHaveCSS('fill', 'rgb(240, 135, 36)');
     await play.click();
     await expect(state).toHaveText('停止中');
     expect((await probe(page)).gum).toBe(0);
 
     for (const name of ['基本', '拍子・リズム', '高度なリズム', '練習', '楽曲', '設定', '演奏解析']) {
       await showTab(page, name);
+      if (name === '基本') await expect(root.locator('[data-metronome-position]')).toBeHidden();
+      else await expect(root.locator('[data-metronome-position]')).toBeVisible();
       const tab = root.getByRole('tab', { name, exact: true });
       await expect(tab).toHaveCSS('color', 'rgb(240, 135, 36)');
       await expect(tab).toHaveCSS('border-bottom-color', 'rgb(240, 135, 36)');

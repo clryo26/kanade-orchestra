@@ -1,6 +1,6 @@
 # メトロノーム 実装状況
 
-確認日: 2026-10-18（第2回: レビュー指摘R-01〜R-09の修正、未完機能A〜Dの実装。第3回: 再レビューの指摘10件の修正、2.1節）。対象: [基本・詳細設計](METRONOME_DESIGN.md)、[データ/API設計](METRONOME_DATA_API_DESIGN.md)、[実装計画](METRONOME_IMPLEMENTATION_PLAN.md)、[設計対応表](METRONOME_DESIGN_TRACEABILITY.md)。公開範囲はシステム管理者の実験室だけで、団員への公開は別の判断とする（設計1章）。作業はworktree `C:\AITool\okeportal-metronome`（ブランチ `feat/metronome-20261018`、基点 `3b9a3d9`、未コミット）で行った。
+確認日: 2026-10-18（第2回: レビュー指摘R-01〜R-09の修正、未完機能A〜Dの実装。第3回: 再レビューの指摘10件の修正、2.1節）。対象: [基本・詳細設計](METRONOME_DESIGN.md)、[データ/API設計](METRONOME_DATA_API_DESIGN.md)、[実装計画](METRONOME_IMPLEMENTATION_PLAN.md)、[設計対応表](METRONOME_DESIGN_TRACEABILITY.md)。実験室の7画面はシステム管理者向け。「ツール」では認証済みの利用者に基本機能を公開する（設計1章）。作業はworktree `C:\AITool\okeportal-metronome`（ブランチ `feat/metronome-20261018`、基点 `3b9a3d9`、未コミット）で行った。
 
 | 表記 | 意味 |
 |---|---|
@@ -16,7 +16,7 @@
 | フェーズ | 実装 | 自動試験／ブラウザー | 残る受入条件 |
 |---|---|---|---|
 | 01a 基盤 | 有理数位置、プリセット検証、秒domainテンポ曲線、イベントコンパイラー、transport（fenceの準備・確認・確定）、3方式の再生backend、共通出力管理 | 自動試験済み、Chromium確認済み（Offline比較・実時間停止） | 先読み・guardの採用値（実機のMT-07/08）、方式の採用決定 |
-| 01b 基本画面 | 基本・拍子・設定、TAP、音色、予備拍、タイマー、表示、Wake Lock・振動、設定保存、端末プリセット、実験室組込み、退出・背景・ログアウト停止 | 自動試験済み、Chromium確認済み（E2E） | iPhone／Android／PC初期実機（MD-01〜12） |
+| 01b 基本画面 | 基本・拍子・設定、整数テンポ、SVGの針と対数で動く重り、TAP、再生種別ごとの予備拍とタイマー、設定保存、端末プリセット、団員用の基本機能 | 2026-12-19の変更はCI・実機確認待ち | iPhone／Android／PC初期実機（MD-01〜12） |
 | 02 高度なリズム | 4層ポリリズム、カスタムリズム、連符、スウィング、共通格子（256マス超は層ごと）、密度検査、拍子の連続切替 | 自動試験済み、Chromium確認済み | 最大密度・最大tailでの端末負荷 |
 | 03 練習 | 無音・ランダム無音・裏拍・拍感、加減速、練習プログラム、テンポ当て、記録（初期off、端末／アカウント、64 MiB予算、30分記録枠） | 自動試験済み、Chromium確認済み（実IndexedDBのH-010順序） | Safariの2タブ（MD-17）、端末容量・永続化の実機 |
 | 04 オーケストラ | 楽曲、長休符、テンポ変化、出番予告、フェルマータ、メトリック・モジュレーション、繰り返し、小節番号から再生、指揮の図（打点・軌跡の編集・保存・復元） | 自動試験済み、Chromium確認済み | 実機の表示と音の同期（MD-08）、出番の音声読み上げ（採否保留） |
@@ -95,7 +95,7 @@ Worker（compiler／解析）の判断: 対応付けはR-01でO(N+M)・有界に
 | M-OPEN-02 | H-010と音声の引継ぎ・二重発音の実機確認 | Chromiumの2タブは確認済み（時計をずらし主スレッドを6秒止める条件、削除順序は別connection）。実際の15秒失効待ち・音の重複の計測、SafariのMD-17、旧タブ復帰時の実音（MD-19）は未確認 |
 | M-OPEN-03 | 発音検出・校正の実楽器精度と合格閾値 | MT-16/17の拡張、MD-14/15。合否表示は無効のまま |
 | M-OPEN-05 | 全端末・30分・光・割込み・電池・Bluetooth | MD-01〜19（[手動確認](MANUAL_DEVICE_QA_CHECKLIST.md)7-12、全項目未実施） |
-| M-OPEN-07 | 団員公開、出番の音声読み上げ | 公開は別判断、読み上げは採否保留 |
+| M-OPEN-07 | 団員公開、出番の音声読み上げ | 基本機能を公開。追加機能と読み上げは保留 |
 | M-OPEN-10 | 共有テスト環境DB・本番DBへの019の適用 | 通常のリリース手順。今回は未適用（019の変更なし） |
 | M-OPEN-11 | 端末容量の実測（索引込み、5記録、eviction、永続化拒否） | 実ブラウザーのMT-13（今回は見積り式とfake-indexeddb、Chromiumの順序だけ） |
 
@@ -241,7 +241,7 @@ DB（`db/migrations/019_metronome_practice.sql`）とサーバーのAPIは第2�
 | MX-13 | 019, repository | backend（使い捨てDB） | 自動試験済み | 共有／本番DBに未適用 |
 | MX-14 | transport, workspace, calibration（世代） | engine, storage, review | 自動試験済み | — |
 | MX-15 | output_manager（claim・permit）, storage_local（token） | engine, 2タブ | 自動試験済み・Chromium確認済み・実機未確認 | Safari・実機（MD-17/19） |
-| MX-16 | improvement_suggestions, routes（管理者のみ） | E2E（団員は表示なし） | Chromium確認済み | 団員公開は別判断 |
+| MX-16 | improvement_suggestions、routes、団員用ランチャー | 団員・エキストラ・管理者の入口と遅延読み込み | CI・実機確認待ち | 実験室はシステム管理者限定 |
 | MX-17 | launcher, routes（portalAppState） | E2E, 契約試験 | 自動試験済み・Chromium確認済み | — |
 | MX-18 | release生成（m-/a-/t-） | release check, shared_output | 自動試験済み・実機未確認 | MD-19（旧cache） |
 | MX-19 | 全体（録音・PCM非保存） | backend契約, release safety | 自動試験済み | — |
@@ -259,6 +259,8 @@ DB（`db/migrations/019_metronome_practice.sql`）とサーバーのAPIは第2�
 | MQ-12 | MANUAL_DEVICE_QA_CHECKLIST 7-12 | — | 文書（項目は未実施）・実機未確認 | MD-01〜19 |
 
 ## 改訂履歴
+
+- 2026-12-19 基本タブと団員用メトロノームを更新。基本再生はカウントインと練習タイマーを使わず、従来再生は保存値を引き継ぐ。楽曲・高度なリズム・練習の設定が無効な基本再生では、拍グループ先頭と刻みから求めた最初の拍を高く鳴らす。SVGの針も同じ拍の頭に合わせ、重りはテンポに対して対数で移動する。
 
 | 日付 | 修正点 | 影響要件ID |
 |---|---|---|

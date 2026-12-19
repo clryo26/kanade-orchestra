@@ -21,11 +21,11 @@ MENU_GROUPS = (
     ("団員情報", (("member-intro", "団員紹介"), ("member-payment", "支払状況"))),
     ("団体情報", (("member-event", "イベント調整"), ("member-sns", "SNS"), ("member-date-adjustment", "日程調整"), ("member-desired-piece", "演奏希望曲"))),
     ("記録", (("member-promotion", "宣伝"), ("member-album", "アルバム"), ("member-concert-record", "演奏会記録"))),
-    ("ツール", (("member-tuner", "チューナー"),)),
+    ("ツール", (("member-tuner", "チューナー"), ("member-metronome", "メトロノーム"))),
     ("設定", (("notification-settings", "通知設定"), ("theme-settings", "画面テーマ"), ("upload", "録音管理"), ("sheet-admin", "楽譜管理"), ("admin", "管理者メニュー"))),
 )
 MENU_KEYS = frozenset(key for _, items in MENU_GROUPS for key, _ in items)
-OPTIONAL_MENU_KEYS = frozenset({"notification-settings", "theme-settings", "member-tuner"})
+OPTIONAL_MENU_KEYS = frozenset({"notification-settings", "theme-settings", "member-tuner", "member-metronome"})
 REQUIRED_MENU_KEYS = MENU_KEYS - OPTIONAL_MENU_KEYS
 
 

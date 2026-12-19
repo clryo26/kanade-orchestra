@@ -73,6 +73,23 @@ function harness(kind = 'main') {
 }
 
 describe('transport', () => {
+  it.each([true, false])('uses each segment snapshot for click selection at an edit fence (%s)', async (startsBasic) => {
+    const h = harness();
+    h.tp.load({ ...snap(), firstBeatTone: startsBasic }, 1);
+    const start = h.tp.start({ countInBars: 0 });
+    h.advance(0.6);
+    const edited = snap({ tempo: { bpmTenths: 600, reference: R.make(1, 4) } });
+    const fence = await h.tp.edit({ ...edited, firstBeatTone: !startsBasic }, 2, 'nextBar');
+    h.advance(5);
+    const meter = h.scheduled.filter((event) => event.layerId === 'meter');
+    const firstBar = (frame) => meter.filter((event) => event.frame >= frame).slice(0, 4);
+    const basicLevels = ['group', 'pulse', 'pulse', 'pulse'];
+    const legacyLevels = Array(4).fill(undefined);
+    expect(firstBar(start.originFrame).map((event) => event.soundLevel)).toEqual(startsBasic ? basicLevels : legacyLevels);
+    expect(firstBar(fence.fenceFrame).map((event) => event.soundLevel)).toEqual(startsBasic ? legacyLevels : basicLevels);
+    expect(firstBar(fence.fenceFrame).map((event) => event.accentLevel)).toEqual(Array(4).fill('group'));
+  });
+
   it('starts after the start delay, fills only the look-ahead horizon and keeps exact frames', () => {
     const h = harness('main');
     h.tp.load(snap());
