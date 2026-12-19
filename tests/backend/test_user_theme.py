@@ -96,6 +96,7 @@ def test_theme_is_absent_from_password_setup_and_device_list(client, backend_env
     assert setup.status_code == 200
     assert setup.json()["needs_password_setup"] is True
     assert "theme" not in setup.json()
+    assert "metronome_display" not in setup.json()
     missing = client.get("/api/auth/devices/new-browser", headers={"X-Device-Id": "new-browser"})
     assert missing.json() == {"authenticated": False}
 
@@ -107,6 +108,7 @@ def test_theme_is_absent_from_password_setup_and_device_list(client, backend_env
     assert listing.status_code == 200
     assert "known-browser" in {device["device_id"] for device in listing.json()}
     assert all("theme" not in device for device in listing.json())
+    assert all("metronome_display" not in device for device in listing.json())
 
 
 def test_expired_and_old_generations_are_rejected(client, theme_db, monkeypatch):

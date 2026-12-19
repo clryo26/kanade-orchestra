@@ -242,6 +242,25 @@ it.each(['4/4', '6/8-2'])('通常とEVAで%sの発音時刻・音色・強さが
   expect(eva.compile(await eva.start(), eva.R.make(2, 1))).toEqual(expected);
 });
 
+it.each([false, true])('EVAの6/8表示は実再生位置に従う（動きを減らす=%s）', async (reducedMotion) => {
+  const h = playbackHarness({ eva: true, reducedMotion });
+  h.body.handlers.onMeterPreset('6/8-2');
+  await h.body.api.setDraft({ bpmTenths: 1200 });
+  const transport = await h.start();
+  const origin = transport.getSegment().originFrame;
+  const update = h.basicView.eva.update;
+  const expected = { offsets: [0, 3 / 8], length: 6 / 8, unaccented: false, reduced: reducedMotion };
+  for (const [frames, index, offset] of [[0, 0, 0], [36000, 1, 9 / 16], [48000, 0, 0]]) {
+    h.drawAt(origin + frames);
+    expect(update).toHaveBeenLastCalledWith({ ...expected, index, offset: expect.any(Number) });
+    expect(update.mock.lastCall[0].offset).toBeCloseTo(offset);
+  }
+  h.body.api.stop();
+  expect(update).toHaveBeenLastCalledWith(null);
+  h.body.leave('navigate');
+  expect(h.basicView.eva.destroy).toHaveBeenCalledOnce();
+});
+
 it.each([['3/4', 1310], ['6/8-2', 873]])('EVAの拍子なしから%sに復帰する', async (meter, bpmTenths) => {
   const h = playbackHarness({ eva: true, reducedMotion: true });
   h.body.handlers.onMeterPreset(meter);

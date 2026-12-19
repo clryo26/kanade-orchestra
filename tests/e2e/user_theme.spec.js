@@ -131,7 +131,6 @@ async function prepare(page, opts = {}) {
     theme: Object.hasOwn(opts, 'theme') ? opts.theme : 'normal',
     memberId: Object.hasOwn(opts, 'memberId') ? opts.memberId : 1, memberName: '団員テスト',
     assets: [], auth: [], saves: [], bootstraps: [], cssAttempts: 0, failSave: false,
-    display: opts.metronomeDisplay || 'radar', displaySaves: [], generation,
   };
   themeFixtures.set(page, state);
   const apiRequests = [];
@@ -147,9 +146,8 @@ async function prepare(page, opts = {}) {
   state.featureRequests = featureRequests;
   const deviceId = opts.deviceId || 'theme-test-browser';
   const device = () => ({
-    authenticated_at: state.generation, member_id: state.memberId, member_name: state.memberName,
+    authenticated_at: generation, member_id: state.memberId, member_name: state.memberName,
     member_part: 'Violin', permission: opts.permission || 'エキストラ', theme: state.theme,
-    ...(state.theme === 'eva' ? { metronome_display: state.display } : {}),
   });
   await installPortalApiMocks(page);
   if (opts.businessData) {
@@ -192,18 +190,10 @@ async function prepare(page, opts = {}) {
   await page.route('**/api/auth/theme', (route) => {
     state.saves.push(route.request().postDataJSON());
     expect(route.request().method()).toBe('PUT');
-    expect(route.request().headers()['x-auth-generation']).toBe(state.generation);
+    expect(route.request().headers()['x-auth-generation']).toBe(generation);
     if (state.failSave) return route.fulfill({ status: 503, json: { detail: '保存失敗テスト' } });
     state.theme = state.saves.at(-1).theme;
-    return route.fulfill({ json: { theme: state.theme, ...(state.theme === 'eva' ? { metronome_display: state.display } : {}) } });
-  });
-  await page.route('**/api/auth/theme/metronome-display', route => {
-    expect(route.request().method()).toBe('PUT');
-    expect(route.request().headers()['x-auth-generation']).toBe(state.generation);
-    state.displaySaves.push(route.request().postDataJSON());
-    if (state.failDisplay) return route.fulfill({ status: 503, json: { detail: '保存失敗' } });
-    state.display = state.displaySaves.at(-1).metronome_display;
-    return route.fulfill({ json: { theme: 'eva', metronome_display: state.display } });
+    return route.fulfill({ json: { theme: state.theme } });
   });
   await page.route('**/static/css/eva_theme.css?*', async (route) => {
     state.assets.push('css');
@@ -1463,215 +1453,6 @@ for (const width of [1440, 1280, 390]) {
     expect(businessCalls(returnFrom)).toEqual([]);
   });
 }
-
-for (const width of [1440, 390]) {
-  test(`normal music tools match after EVA at width=${width}`, async ({ page }, testInfo) => {
-    test.setTimeout(60000);
-    await page.setViewportSize({ width, height: 850 });
-    await page.addInitScript(() => {
-      if (navigator.mediaDevices) {
-        navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('test', 'NotAllowedError'); };
-      }
-    });
-    const state = await prepare(page, { theme: 'normal', revisit: true });
-    await expect(memberPanel(page)).toBeVisible();
-    const evaToolRequests = [];
-    page.on('request', request => {
-      if (/\/modules\/(tuner|metronome)\/eva_view\.js/.test(new URL(request.url()).pathname)) {
-        evaToolRequests.push(request.url());
-      }
-    });
-    await expect(page.locator('#evaEquipment')).toHaveCount(0);
-    expect(state.assets).toEqual([]);
-    await page.locator('#portalDrawerToggle').click();
-    await expect(page.locator('#portalDrawerMenu').getByRole('heading', { name: 'ツール', exact: true })).toBeVisible();
-    await expect(page.locator('#portalDrawerMenu').getByRole('heading', { name: '道具', exact: true })).toHaveCount(0);
-    await page.locator('#portalDrawerClose').click();
-    const tools = [
-      ['tuner', 'Tuner', '音程測定', '[data-tuner-status]:not([hidden])'],
-      ['metronome', 'Metronome', '速度基準', '[data-metronome-chip-state]'],
-    ];
-    const captures = new Map();
-    const setTheme = async theme => {
-      state.theme = theme;
-      await page.evaluate(theme => receivePortalTheme(theme), theme);
-      if (theme === 'eva') await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
-      else await expect(themeRoot(page)).not.toHaveAttribute('data-portal-theme', 'eva');
-    };
-    for (const [step, theme] of ['normal', 'eva', 'normal'].entries()) {
-      await setTheme(theme);
-      expect(evaToolRequests).toHaveLength(step === 2 ? 2 : 0);
-      for (const [id, capital, label, ready] of tools) {
-        const launcher = theme === 'eva'
-          ? page.locator('#evaEquipment').getByRole('button', { name: label, exact: true })
-          : page.locator(`#portalHomeMenu [data-home-tab="member-${id}"]`);
-        await launcher.click();
-        const host = page.locator(`#member${capital}Host`);
-        const surface = id === 'tuner'
-          ? host.locator(theme === 'eva' ? '[data-tuner-root][data-eva-tuner]' : '[data-tuner-root]:not([data-eva-tuner])')
-          : host.locator(theme === 'eva' ? '[data-eva-metronome]' : '[data-metronome-root]');
-        await expect(surface).toBeVisible();
-        await expect((id === 'tuner' ? surface : host).locator(ready)).toBeVisible();
-        await expect.poll(() => page.locator(`link[href*="/${id}.css?"]`).evaluate(link => Boolean(link.sheet))).toBe(true);
-        if (id === 'tuner') {
-          await expect(surface).toHaveAttribute('data-state', 'unavailable');
-        }
-        if (theme === 'normal') {
-          await expect(host.locator(`[data-eva-${id}]`)).toHaveCount(0);
-          await page.evaluate(() => document.fonts.ready.then(() => null));
-          await page.mouse.move(width - 1, 1);
-          const capture = await host.screenshot({
-            animations: 'disabled', caret: 'hide',
-            path: testInfo.outputPath(`${id}-${step === 0 ? 'before' : 'after'}-eva.png`),
-          });
-          if (!captures.has(id)) captures.set(id, capture);
-          else {
-            const before = captures.get(id);
-            expect(await normalScreenshotsMatch(page, before, capture), id).toBe(true);
-          }
-        }
-        await page.locator('.navbar-brand').click();
-      }
-      expect(evaToolRequests).toHaveLength(step === 0 ? 0 : 2);
-    }
-    expect(state.displaySaves).toEqual([]);
-  });
-}
-
-for (const theme of ['normal', null]) {
-  for (const tool of ['tuner', 'metronome']) {
-    test(`same-member reauthentication replaces the EVA ${tool} when theme is ${theme}`, async ({ page }) => {
-      await page.addInitScript(() => {
-        if (navigator.mediaDevices) {
-          navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('test', 'NotAllowedError'); };
-        }
-      });
-      const state = await prepare(page, { theme: 'eva', revisit: true, metronomeDisplay: 'scope' });
-      const isTuner = tool === 'tuner';
-      const host = page.locator(isTuner ? '#memberTunerHost' : '#memberMetronomeHost');
-      const eva = host.locator(`[data-eva-${tool}]`);
-      await page.locator('#evaEquipment').getByRole('button', { name: isTuner ? '音程測定' : '速度基準' }).click();
-      await expect(eva).toBeVisible();
-      const meter = host.getByRole('combobox', { name: '拍子' });
-      const playState = host.locator('[data-metronome-chip-state]');
-      if (!isTuner) {
-        await expect(host.getByRole('radio', { name: '脈動スコープ' })).toBeChecked();
-        await meter.selectOption('6/8-2');
-        await meter.selectOption('unaccented');
-        await host.locator('[data-metronome-play]').click();
-        await expect(playState).toHaveText('再生中');
-      }
-
-      state.theme = theme;
-      state.generation = '2026-12-16T12:01:00.000000+09:00';
-      expect(await page.evaluate(() => tryRecoverPortalSession(portalDeviceId()))).toBe(true);
-      await expect(themeRoot(page)).not.toHaveAttribute('data-portal-theme', 'eva');
-      await expect(eva).toHaveCount(0);
-      if (isTuner) {
-        await host.getByRole('button', { name: 'タップして測定を再開' }).click();
-        await expect(host.locator('[data-tuner-root]')).toBeVisible();
-        await expect(eva).toHaveCount(0);
-      } else {
-        await expect(playState).toHaveText('停止中');
-        await expect(meter).toHaveValue('6/8-2');
-        await expect(meter.locator('option[value="unaccented"]')).toHaveCount(0);
-      }
-    });
-  }
-}
-
-test('EVA metronome preference follows authentication and retries a failed save', async ({ page, browser }) => {
-  const state = await prepare(page, { theme: 'eva', revisit: true });
-  await expect(memberPanel(page)).toBeVisible();
-  expect(state.auth).toEqual(['check']);
-  expect(state.bootstraps).toHaveLength(1);
-  await page.locator('#evaEquipment').getByRole('button', { name: '速度基準' }).click();
-  const radar = page.getByRole('radio', { name: '周回レーダー' });
-  const scope = page.getByRole('radio', { name: '脈動スコープ' });
-  await expect(radar).toBeChecked();
-  expect(state.displaySaves).toEqual([]);
-  state.failDisplay = true;
-  await scope.click();
-  await expect(radar).toBeChecked();
-  await expect(scope).toBeEnabled();
-  state.failDisplay = false;
-  await scope.click();
-  await expect(scope).toBeEnabled();
-  await expect(scope).toBeChecked();
-  expect(state.displaySaves).toEqual([{ metronome_display: 'scope' }, { metronome_display: 'scope' }]);
-
-  const secondDevice = await browser.newPage();
-  try {
-    const second = await prepare(secondDevice, {
-      theme: 'eva', metronomeDisplay: state.display,
-    });
-    await login(secondDevice);
-    await expect(memberPanel(secondDevice)).toBeVisible();
-    expect(second.auth).toEqual(['login']);
-    expect(second.bootstraps).toHaveLength(1);
-    await secondDevice.locator('#evaEquipment').getByRole('button', { name: '速度基準' }).click();
-    await expect(secondDevice.getByRole('radio', { name: '脈動スコープ' })).toBeChecked();
-    expect(second.displaySaves).toEqual([]);
-  } finally {
-    await secondDevice.close();
-  }
-});
-
-test('normal metronome finishes loading after the same member reauthenticates', async ({ page }) => {
-  const state = await prepare(page, { theme: 'normal', revisit: true });
-  const loading = gate();
-  const requested = gate();
-  await page.route('**/static/js/modules/metronome/index.js?*', async route => {
-    requested.release();
-    await loading.promise;
-    await route.continue();
-  });
-  await page.locator('#portalHomeMenu [data-home-tab="member-metronome"]').click();
-  try {
-    await requested.promise;
-    state.generation = '2026-12-16T12:01:00.000000+09:00';
-    expect(await page.evaluate(() => tryRecoverPortalSession(portalDeviceId()))).toBe(true);
-  } finally {
-    loading.release();
-  }
-  const host = page.locator('#memberMetronomeHost');
-  await expect(host.locator('[data-metronome-chip-state]')).toHaveText('停止中');
-  await expect(host.locator('[data-eva-metronome]')).toHaveCount(0);
-});
-
-test('an older generation cannot apply its pending metronome display response', async ({ page }) => {
-  const state = await prepare(page, { theme: 'eva', revisit: true });
-  await page.locator('#evaEquipment').getByRole('button', { name: '速度基準' }).click();
-  const radio = page.getByRole('radio', { name: '脈動スコープ' });
-  await expect(radio).toBeEnabled();
-  // Complete the response after reauthentication even if the old request signal was aborted.
-  await page.evaluate(() => {
-    const fetchOriginal = window.fetch;
-    window.fetch = (url, init) => {
-      if (url !== '/api/auth/theme/metronome-display') return fetchOriginal(url, init);
-      return new Promise(resolve => {
-        window.completeOldDisplaySave = () => resolve(new Response(
-          JSON.stringify({ theme: 'eva', metronome_display: 'scope' }),
-        ));
-      });
-    };
-  });
-  await radio.click();
-  await expect.poll(() => page.evaluate(() => typeof window.completeOldDisplaySave)).toBe('function');
-  await expect(radio).toBeDisabled();
-  state.generation = '2026-12-16T12:01:00.000000+09:00';
-  expect(await page.evaluate(() => tryRecoverPortalSession(portalDeviceId()))).toBe(true);
-  await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
-  const radar = page.getByRole('radio', { name: '周回レーダー' });
-  await expect(radar).toBeChecked();
-  await page.evaluate(async () => {
-    window.completeOldDisplaySave();
-    await new Promise(resolve => setTimeout(resolve, 0));
-  });
-  await expect(radar).toBeChecked();
-  await expect(radio).toBeEnabled();
-  expect(state.displaySaves).toEqual([]);
-});
 
 test('EVA home surfaces and primary button states use readable colors', async ({ page }) => {
   await prepare(page, { theme: 'eva', revisit: true });

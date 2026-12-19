@@ -139,9 +139,17 @@ def test_upsert_shared_by_principal_across_connections_and_devices(connect, clie
                 "X-Auth-Generation": device["authenticated_at"],
             }
             assert client.put(display_url, headers=other_headers, json={"metronome_display": "radar"}).status_code == 409
+            assert client.put("/api/auth/theme", headers=other_headers, json={"theme": "eva"}).json() == {
+                "theme": "eva", "metronome_display": "radar",
+            }
+            assert checked_preferences(org, device["device_id"]) == {"theme": "eva", "metronome_display": "radar"}
+            for target in ({"member_id": 1}, {"organization_id": "a"}):
+                assert client.put(display_url, headers=other_headers, json={
+                    "metronome_display": "radar", **target,
+                }).status_code == 422
         assert repository.load_theme("a", "member:1") == ("eva", "scope")
-        assert theme_for_device(other_member, db_mode=True)["theme"] == "normal"
-        assert repository.load_theme("b", "member:1") == ("normal", "radar")
+        assert theme_for_device(other_member, db_mode=True) == {"theme": "eva", "metronome_display": "radar"}
+        assert repository.load_theme("b", "member:1") == ("eva", "radar")
         assert save_device_theme(hidden, hidden["authenticated_at"], "eva", db_mode=True)["theme"] == "eva"
         assert theme_for_device(other_hidden, db_mode=True)["theme"] == "eva"
         assert checked_theme("a", "sys2") == "eva"
@@ -164,7 +172,7 @@ def test_upsert_shared_by_principal_across_connections_and_devices(connect, clie
         reset_current_tenant_id(token)
     token = set_current_tenant_id("b")
     try:
-        assert theme_for_device(other_org, db_mode=True)["theme"] == "normal"
+        assert theme_for_device(other_org, db_mode=True) == {"theme": "eva", "metronome_display": "radar"}
         assert repository.load_theme("b", "system:hidden-admin") == ("normal", "radar")
     finally:
         reset_current_tenant_id(token)

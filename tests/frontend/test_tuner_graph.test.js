@@ -23,7 +23,7 @@ describe('EVA measurement', () => {
       expect(reading).toMatchObject({ judgment, cents, note: 'A4', hz: 444 });
       expect(reading.rate.toFixed(1)).toBe(rate.toFixed(1));
       expect(reading.angle).toBeCloseTo(cents * 0.06);
-      expect(Math.abs(reading.marker)).toBe(Math.min(abs, 50));
+      expect(reading.marker).toBe(Math.max(-50, Math.min(50, cents)));
       if (!abs) expect(evaLib.evaView.waveY(30, 120, reading.angle, 1, 100))
         .toBe(evaLib.evaView.waveY(30, 120, 0, 1, 100));
     }
@@ -32,12 +32,12 @@ describe('EVA measurement', () => {
 
   it('uses measured frequency pairs and preserves gaps', () => {
     const points = evaLib.evaView.spectrumPoints({
-      frequencies: [-1, 500, 1000, 2500, 3501, 4001],
-      values: [-20, -40, -100, 0, -40, -40],
-      source: [-20, -40, NaN, 0, -40, -40],
+      frequencies: [-1, 500, 1000, 2500, 3500, 3501, 4001],
+      values: [-20, -40, -100, 0, -20, -40, -40],
+      source: [-20, -40, NaN, 0, -20, -40, -40],
       floor: -80, ceiling: 0, nyquist: 3500,
     });
-    expect(points).toEqual([null, [500, 50], null, [2500, 100], null, null]);
+    expect(points).toEqual([null, [500, 50], null, [2500, 100], [3500, 75], null, null]);
     expect(evaLib.evaView.spectrumPoints({
       frequencies: [25, 4000, 4001], values: [-100, -20, -20], source: [-100, -20, -20],
       floor: -80, ceiling: 0, nyquist: 24000,
