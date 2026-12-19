@@ -95,23 +95,6 @@ describe('tuner reference A4 setting', () => {
     expect(store.setTenths(4801)).toMatchObject({ changed: false });
   });
 
-  it('parses only integer A4 values, including full-width digits', () => {
-    expect(settings.parseA4Input('442')).toEqual({ ok: true, tenths: 4420 });
-    expect(settings.parseA4Input('４４３')).toEqual({ ok: true, tenths: 4430 });
-    expect(settings.parseA4Input('390')).toEqual({ ok: true, tenths: 3900 });
-    expect(settings.parseA4Input('480')).toEqual({ ok: true, tenths: 4800 });
-    expect(settings.parseA4Input(' 441 ')).toEqual({ ok: true, tenths: 4410 });
-    const messages = {
-      empty: '基準周波数を入力してください。',
-      format: '390～480 の整数で入力してください。',
-      range: '390～480 Hz の範囲で入力してください。',
-    };
-    for (const [text, reason] of [['', 'empty'], ['389', 'range'], ['481', 'range'], ['441.5', 'format'], ['442.5', 'format'], ['442.0', 'format'], ['４４３．２', 'format'], ['4.42e2', 'format'], ['abc', 'format']]) {
-      expect(settings.parseA4Input(text), text).toEqual({ ok: false, reason, message: messages[reason] });
-    }
-    expect(settings.PRESETS_TENTHS).toEqual([4400, 4410, 4420, 4430]);
-  });
-
   it('keeps an unknown settings schema untouched and works with defaults', () => {
     const raw = JSON.stringify({ schemaVersion: 99, a4Tenths: 4500, future: true });
     const storage = memoryStorage({ [settings.SETTINGS_KEY]: raw });

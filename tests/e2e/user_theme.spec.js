@@ -1871,7 +1871,7 @@ for (const width of [1440, 390]) {
     await login(page);
     if (width === 390) await page.locator('#portalDrawerToggle').click();
     const menu = page.locator(width === 390 ? '#portalDrawerMenu' : '#evaSidebar');
-    await expect(menu.locator('.portal-menu-group h3')).toHaveText(['訓練', '作戦', '人員', '組織', '記録', '設定']);
+    await expect(menu.locator('.portal-menu-group h3')).toHaveText(['訓練', '作戦', '人員', '組織', '記録', 'ツール', '設定']);
     for (const [action, color] of [['manual', 'rgb(240, 135, 36)'], ['logout', 'rgb(255, 77, 67)'], ['reload', 'rgb(94, 227, 155)']]) {
       const button = menu.locator('[data-drawer-action="' + action + '"]');
       await expect(button).toHaveCSS('color', color);
@@ -2361,7 +2361,7 @@ for (const width of [1440, 390]) {
     await login(page);
     await expect(page.locator('#portalHomeAnnouncements')).toContainText('練習のお知らせ');
     const normalMenu = page.locator('#portalHomeMenu [data-home-tab]');
-    await expect(normalMenu).toHaveCount(21);
+    await expect(normalMenu).toHaveCount(22);
     const menuEntries = links => links.evaluateAll(buttons => buttons.map(button =>
       [button.dataset.homeTab, button.textContent.trim()]));
     const normalEntries = await menuEntries(normalMenu);

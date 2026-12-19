@@ -411,12 +411,66 @@ function isLatestPortalNavigation(ticket) {
 }
 window.invalidatePortalNavigation = nextPortalNavigation;
 
+let portalMemberTunerRequest = null;
+let memberTunerPageHidden = false;
+
+function closePortalMemberTunerAudio(request) {
+    const context = request?.context;
+    if (!context) return;
+    request.context = null;
+    try {
+        if (context.state !== 'closed') context.close()?.catch(() => {});
+    } catch (_) { /* The context may already be closing. */ }
+}
+
+function cancelPortalMemberTunerRequest() {
+    const request = portalMemberTunerRequest;
+    portalMemberTunerRequest = null;
+    closePortalMemberTunerAudio(request);
+}
+window.cancelPortalMemberTunerRequest = cancelPortalMemberTunerRequest;
+
+function createPortalMemberTunerRequest(fromTap = false) {
+    cancelPortalMemberTunerRequest();
+    const request = { context: null, handedOff: false, starting: false };
+    portalMemberTunerRequest = request;
+    if (fromTap) {
+        // iPhone Safari needs the AudioContext to start inside the tap,
+        // before waiting for either authentication or scripts.
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        try {
+            if (AudioContext) {
+                request.context = new AudioContext({ latencyHint: 'interactive' });
+                request.context.resume()?.catch(() => {});
+            }
+        } catch (_) {
+            closePortalMemberTunerAudio(request);
+        }
+    }
+    return request;
+}
+
+function stopPortalTunerLauncher(launcher, reason) {
+    try { launcher?.leave(reason); }
+    catch (error) { console.warn('[tuner] stop failed', error); }
+}
+
+function leavePortalTunersBeforeLaboratory(reason) {
+    cancelPortalMemberTunerRequest();
+    stopPortalTunerLauncher(window.PortalTunerLauncher, reason);
+    stopPortalTunerLauncher(window.PortalMemberTunerLauncher, reason);
+}
+
+// Logout and auth expiry can happen while the first script is still loading.
+// improvement_suggestions.js replaces this hook once it is ready.
+if (!window.portalTunerLeave) window.portalTunerLeave = leavePortalTunersBeforeLaboratory;
+
 function leavePortalTuner(reason) {
     nextPortalNavigation();
     // portalTunerLeave (laboratory module) also cancels a tap that is still
     // waiting for the launcher to load.
     if (typeof window.portalTunerLeave === 'function') window.portalTunerLeave(reason);
-    else if (window.PortalTunerLauncher) window.PortalTunerLauncher.leave(reason);
+    else leavePortalTunersBeforeLaboratory(reason);
 }
 
 // The metronome shares the laboratory exit (portalTunerLeave releases it
@@ -434,6 +488,83 @@ function enterPortalTunerTab() {
     const host = $('systemTunerHost');
     if (window.PortalTunerLauncher && host) void window.PortalTunerLauncher.enter(host);
 }
+
+function isPortalMemberTunerShowing(host) {
+    return Boolean(host?.isConnected && !host.closest('[hidden]') && host.getClientRects().length);
+}
+
+function isMemberTunerPageVisible() {
+    return !memberTunerPageHidden && document.visibilityState !== 'hidden';
+}
+
+async function enterPortalMemberTunerTab() {
+    const host = $('memberTunerHost');
+    if (!isPortalMemberTunerShowing(host) || appState.portalAuthVerified !== true) return;
+    const request = portalMemberTunerRequest || createPortalMemberTunerRequest();
+    if (!isMemberTunerPageVisible()) return;
+    if (request.handedOff) {
+        void window.PortalMemberTunerLauncher.enter(host);
+        return;
+    }
+    if (request.starting) return;
+    request.starting = true;
+    const canEnter = () => request === portalMemberTunerRequest &&
+        appState.portalAuthVerified === true && isPortalMemberTunerShowing(host) &&
+        isMemberTunerPageVisible();
+    try {
+        if (!window.PortalMemberTunerLauncher) host.textContent = '読み込み中';
+        await ensureImprovementSuggestionsLoaded();
+        if (!canEnter()) return;
+        await window.ensurePortalTunerLauncherLoaded();
+        if (!canEnter()) return;
+    } catch (_) {
+        if (request === portalMemberTunerRequest) closePortalMemberTunerAudio(request);
+        if (!canEnter()) return;
+        const message = document.createElement('p');
+        message.setAttribute('role', 'status');
+        message.textContent = 'チューナーを読み込めませんでした。通信状況を確認してください。';
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'btn btn-primary';
+        retry.textContent = 'もう一度試す';
+        retry.addEventListener('click', () => {
+            if (!canEnter()) return;
+            createPortalMemberTunerRequest(true);
+            void enterPortalMemberTunerTab();
+        }, { once: true });
+        host.replaceChildren(message, retry);
+        return;
+    } finally {
+        request.starting = false;
+    }
+    const context = request.context;
+    request.context = null;
+    // Keep the request identity until exit, even after the launcher owns the
+    // context, so an older navigation waiting on auth cannot replace this tab.
+    request.handedOff = true;
+    const launcher = window.PortalMemberTunerLauncher;
+    launcher.adoptPrimed(context);
+    void launcher.enter(host);
+}
+
+function resumePendingPortalMemberTuner() {
+    if (portalMemberTunerRequest && !portalMemberTunerRequest.handedOff) {
+        void enterPortalMemberTunerTab();
+    }
+}
+
+document.addEventListener?.('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') closePortalMemberTunerAudio(portalMemberTunerRequest);
+    else resumePendingPortalMemberTuner();
+});
+window.addEventListener?.('pagehide', () => {
+    memberTunerPageHidden = true;
+    closePortalMemberTunerAudio(portalMemberTunerRequest);
+});
+window.addEventListener?.('pageshow', (event) => {
+    memberTunerPageHidden = false;
+    if (event.persisted) resumePendingPortalMemberTuner();
+});
 
 // The launcher is loaded by the laboratory module (improvement_suggestions.js).
 // Preloading fetches code only: no AudioContext and no microphone.
@@ -558,8 +689,19 @@ function showMemberPanel(shouldRender = true) {
 
 function showMemberTab(tabName, shouldRender = true) {
     leavePortalTuner('member-panel');
+    const isMemberTuner = tabName === 'member-tuner';
+    const tunerRequest = isMemberTuner ? createPortalMemberTunerRequest(true) : portalMemberTunerRequest;
     return (async () => {
         const authResult = await isPortalAuthenticated();
+        if (isMemberTuner) {
+            if (authResult.status !== 'authenticated') {
+                if (tunerRequest === portalMemberTunerRequest) cancelPortalMemberTunerRequest();
+            } else if (tunerRequest !== portalMemberTunerRequest) {
+                return;
+            }
+        } else if (portalMemberTunerRequest && tunerRequest !== portalMemberTunerRequest) {
+            return;
+        }
         if (authResult.status === 'unavailable') {
             if (!authResult.error?.portalRetryWait?.noticeShown) showAlert(authResult.error?.portalRetryWait ? authResult.error.message : '通信が不安定なため確認できません。しばらくしてから再試行してください。', 'warning');
             return;
@@ -718,10 +860,20 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
     // Used to refetch the visible screen after a bootstrap-lite refetch.
     appState.currentPortalTab = { panelId, tabName };
     nextPortalNavigation();
-    const isTunerTab = panelId === 'systemPanel' && tabName === 'system-tuner';
+    const isSystemTunerTab = panelId === 'systemPanel' && tabName === 'system-tuner';
+    const isMemberTunerTab = panelId === 'memberPanel' && tabName === 'member-tuner';
+    const isTunerTab = isSystemTunerTab || isMemberTunerTab;
     const isMetronomeTab = panelId === 'systemPanel' && tabName === 'system-metronome';
     if (!isTunerTab) leavePortalTuner('tab');
-    else leavePortalMetronome('tab');
+    else {
+        if (isMemberTunerTab) {
+            stopPortalTunerLauncher(window.PortalTunerLauncher, 'tab');
+        } else {
+            cancelPortalMemberTunerRequest();
+            stopPortalTunerLauncher(window.PortalMemberTunerLauncher, 'tab');
+        }
+        leavePortalMetronome('tab');
+    }
     const bowingNavigation = portalNavigationSequence;
     const bowingAuthTransition = appState.portalAuthTransition;
     if (tabName !== 'member-bowing') window.PortalBowings?.leave?.();
@@ -764,7 +916,8 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
     if (button) button.classList.add('active');
     // Entered after the tab is visible so the tuner's visibility guard passes.
     // Runs regardless of renderOnShow because the laboratory buttons pass false.
-    if (isTunerTab) enterPortalTunerTab();
+    if (isSystemTunerTab) enterPortalTunerTab();
+    if (isMemberTunerTab) void enterPortalMemberTunerTab();
     if (isMetronomeTab) enterPortalMetronomeTab();
     if (panelId === 'systemPanel' && tabName === 'system-laboratory') void preloadPortalTuner();
     recordAccessLog(panelId, tabName);

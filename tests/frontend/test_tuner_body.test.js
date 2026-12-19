@@ -176,24 +176,23 @@ describe('tuner body: playback and measurement switching', () => {
     expect(h.playbackView().summary).toContain('500.500 Hz');
   });
 
-  it('refused measuring A4 input leaves the reference and playing note unchanged', async () => {
-    const h = harness();
+  it.each([
+    [3900, -10, 10, 391],
+    [4800, 10, -10, 479],
+  ])('clamps A4 steps at %i and only retunes and saves an in-range change', async (limit, outward, inward, next) => {
+    const h = harness({ storageData: { portalTunerSettings: JSON.stringify({ schemaVersion: 1, a4Tenths: limit }) } });
     await h.body.start(h.startOptions);
     h.handlers.onPlay();
     const freq = h.contexts[0].oscillators[0].frequency.events;
     const count = freq.length;
-    for (const text of ['389', '481', '442.5', '442.0']) {
-      h.handlers.onA4Input(text);
-      expect(h.body.api.getA4()).toBe(442);
-      expect(h.body.api.getA4Tenths()).toBe(4420);
-      expect(h.view.setReference.mock.calls.at(-1)[0]).toBe(442);
-      expect(freq).toHaveLength(count);
-      expect(h.playbackView().summary).toContain('A4基準 442.0 Hz');
-    }
-    h.handlers.onA4Input('４４３');
-    expect(h.body.api.getA4Tenths()).toBe(4430);
-    expect(freq.at(-1)).toEqual(['exp', 443, lib.playback.FREQUENCY_GLIDE_SECONDS]);
-    expect(h.playbackView().summary).toContain('A4基準 443.0 Hz');
+    h.handlers.onStep(outward);
+    expect(h.body.api.getA4Tenths()).toBe(limit);
+    expect(freq).toHaveLength(count);
+    expect(JSON.parse(h.storage.data.portalTunerSettings).a4Tenths).toBe(limit);
+    h.handlers.onStep(inward);
+    expect(h.view.setReference.mock.calls.at(-1)[0]).toBe(next);
+    expect(freq.at(-1)).toEqual(['exp', next, lib.playback.FREQUENCY_GLIDE_SECONDS]);
+    expect(JSON.parse(h.storage.data.portalTunerSettings)).toMatchObject({ schemaVersion: 1, a4Tenths: next * 10 });
   });
 
   it('playing pauses measurement, releases the microphone path and clears old readings', async () => {

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import vm from 'node:vm';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { describe, expect, it, vi } from 'vitest';
@@ -718,4 +720,114 @@ describe('tuner launcher (first tap and generations)', () => {
     await flush();
     expect(h.body.starts).toHaveLength(2);
   });
+});
+
+function browserLaunchers(permission = 'システム管理者') {
+  const { TUNER_RELEASE_ID, TUNER_AUDIO_RELEASE_ID, MAIN_SCRIPTS, MEMBER_SCRIPTS } =
+    require(path.join(root, 'src/static/js/modules/tuner/launcher.js'));
+  const scripts = [];
+  const contexts = [];
+  const releases = {};
+  let stylesheet = null;
+  const document = {
+    visibilityState: 'visible',
+    addEventListener: vi.fn(),
+    querySelector: () => stylesheet,
+    createElement(tag) {
+      return {
+        tag, attributes: {}, events: {}, remove: vi.fn(), appendChild: vi.fn(),
+        setAttribute(key, value) { this.attributes[key] = value; },
+        addEventListener(name, callback) { this.events[name] = callback; },
+      };
+    },
+    head: {
+      appendChild(node) {
+        if (node.tag === 'link') stylesheet = node;
+        else scripts.push(node);
+      },
+    },
+  };
+  const makeBody = () => ({
+    verifyRelease: () => ({ ok: true }),
+    start: vi.fn(async () => {}),
+    stop: vi.fn(),
+  });
+  const system = makeBody();
+  const member = makeBody();
+  const state = { portalAuthVerified: true, currentUserPermission: permission };
+  const window = {
+    document, addEventListener: vi.fn(), portalRuntimeContext: { appState: state },
+    AudioContext: class {
+      state = 'running';
+      constructor() { contexts.push(this); }
+      resume() { return Promise.resolve(); }
+      close() { this.state = 'closed'; return Promise.resolve(); }
+    },
+    PortalTunerLib: {
+      releases,
+      ensureBrowserBodies() {
+        if (MEMBER_SCRIPTS.every((name) => releases[name] === TUNER_RELEASE_ID)) window.PortalMemberTunerBody ??= member;
+        if (MAIN_SCRIPTS.every((name) => releases[name] === TUNER_RELEASE_ID)) window.PortalTunerBody ??= system;
+      },
+    },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'src/static/js/modules/tuner/launcher.js'), 'utf8'), { window, console });
+  const nameOf = (node) => node.attributes['data-tuner-script'];
+  const finish = (node) => {
+    const name = nameOf(node);
+    if (name === 'output_manager') window.PortalAudioLib = { releases: { output_manager: TUNER_AUDIO_RELEASE_ID } };
+    else releases[name] = TUNER_RELEASE_ID;
+    node.events.load();
+  };
+  return {
+    window, state, contexts, scripts, system, member, MAIN_SCRIPTS, nameOf, finish,
+    systemLauncher: window.PortalTunerLauncher, memberLauncher: window.PortalMemberTunerLauncher,
+    host: { isConnected: true, closest: () => null, getClientRects: () => [1], replaceChildren: vi.fn() },
+  };
+}
+
+it('shares pending browser scripts between the two launchers and starts distinct bodies', async () => {
+  const h = browserLaunchers();
+  expect(h.scripts).toHaveLength(0);
+  expect(h.contexts).toHaveLength(0);
+  h.memberLauncher.prime();
+  h.systemLauncher.prime();
+  const member = h.memberLauncher.enter(h.host);
+  const system = h.systemLauncher.enter(h.host);
+  h.finish(h.scripts.find((node) => h.nameOf(node) === 'output_manager'));
+  await flush();
+  expect(h.scripts.map(h.nameOf).sort()).toEqual(['output_manager', ...h.MAIN_SCRIPTS].sort());
+  for (const node of h.scripts.filter((node) => h.nameOf(node) !== 'output_manager')) h.finish(node);
+  await Promise.all([member, system]);
+  expect(h.member.start.mock.calls[0][0].audioContext).toBe(h.contexts[0]);
+  expect(h.system.start.mock.calls[0][0].audioContext).toBe(h.contexts[1]);
+  h.memberLauncher.leave('member-exit');
+  expect(h.member.stop).toHaveBeenCalledWith('member-exit');
+  expect(h.system.stop).not.toHaveBeenCalled();
+  h.systemLauncher.leave('system-exit');
+  expect(h.system.stop).toHaveBeenCalledWith('system-exit');
+});
+
+it('allows an authenticated extra to use only the member launcher and retries a failed script', async () => {
+  const h = browserLaunchers('エキストラ');
+  h.state.portalAuthVerified = false;
+  expect(h.memberLauncher.prime()).toBeNull();
+  h.state.portalAuthVerified = true;
+  expect(h.systemLauncher.prime()).toBeNull();
+  await h.systemLauncher.enter(h.host);
+  expect(h.scripts).toHaveLength(0);
+  const preload = h.memberLauncher.preload();
+  const [failed, ...succeeded] = h.scripts;
+  failed.events.error();
+  succeeded.forEach(h.finish);
+  expect(await preload).toBe(false);
+  expect(failed.remove).toHaveBeenCalledTimes(1);
+  const count = h.scripts.length;
+  const retry = h.memberLauncher.preload();
+  expect(h.scripts.slice(count).map(h.nameOf)).toEqual([h.nameOf(failed)]);
+  h.finish(h.scripts.at(-1));
+  expect(await retry).toBe(true);
+  expect(h.scripts.map(h.nameOf)).not.toContain('workspace');
+  expect(h.scripts.map(h.nameOf)).not.toContain('output_manager');
+  expect(h.contexts).toHaveLength(0);
 });

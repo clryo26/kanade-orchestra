@@ -91,7 +91,10 @@ describe('tuner module boundaries', () => {
 
   it('shows no internal file names or storage locations on screen', () => {
     const view = read(`${tunerDir}/view.js`);
-    const template = view.slice(view.indexOf('var TEMPLATE'), view.indexOf("].join('\\n')"));
+    const template = ['TEMPLATE', 'PLAYBACK_TEMPLATE', 'TEMPLATE_END'].map((name) => {
+      const start = view.indexOf('var ' + name + ' =');
+      return view.slice(start, view.indexOf("].join('\\n')", start));
+    }).join('\n');
     const errors = require(path.join(root, tunerDir, 'errors.js'));
     const userText = template + JSON.stringify(errors.MESSAGES);
     expect(userText).not.toMatch(/localStorage|portalTuner|\.js\b|static\/|worker|worklet/i);
@@ -150,8 +153,11 @@ describe('tuner module boundaries', () => {
 });
 
 describe('tuner connection to the portal', () => {
-  it('adds no initial script: the laboratory loads the launcher, only for system administrators', () => {
-    expect(read('src/index.html')).not.toContain('tuner');
+  it('adds no initial script: the laboratory loads the launcher, preloading it only for system administrators', () => {
+    const html = read('src/index.html');
+    expect(html).not.toContain('tuner');
+    expect(html.match(/<script\s+src=/g)).toHaveLength(44);
+    expect(html.match(/<link\b[^>]*\brel="stylesheet"/g)).toHaveLength(4);
     expect(read('src/static/js/app.js')).not.toContain('tuner');
     const lab = read('src/static/js/modules/improvement_suggestions.js');
     const init = lab.slice(lab.indexOf('    function init() {'));
@@ -190,9 +196,11 @@ describe('tuner connection to the portal', () => {
     expect(handover.indexOf('if (!tunerStartRequested) return;')).toBeLessThan(handover.indexOf('launcher.adoptPrimed('));
     expect(handover.indexOf('tunerScreenIsShowing()')).toBeLessThan(handover.indexOf('launcher.adoptPrimed('));
     const leave = lab.slice(lab.indexOf('function leaveTuner(reason)'));
-    expect(leave.indexOf('tunerStartRequested = false;')).toBeLessThan(leave.indexOf('PortalTunerLauncher.leave(reason)'));
-    expect(leave.indexOf('cancelPendingTunerTap()')).toBeLessThan(leave.indexOf('PortalTunerLauncher.leave(reason)'));
-    expect(leave).toContain('window.invalidatePortalNavigation()');
+    expect(leave.indexOf('tunerStartRequested = false;')).toBeLessThan(leave.indexOf('PortalTunerLauncher?.leave(reason)'));
+    expect(leave.indexOf('            cancelPendingTunerTap,')).toBeLessThan(leave.indexOf('PortalTunerLauncher?.leave(reason)'));
+    expect(leave).toContain('window.invalidatePortalNavigation?.()');
+    expect(leave).toContain('window.cancelPortalMemberTunerRequest?.()');
+    expect(leave).toContain('window.PortalMemberTunerLauncher?.leave(reason)');
     // Before the launcher exists, background/page hide release the pending tap's context here.
     expect(lab).toContain("document.addEventListener('visibilitychange'");
     expect(lab).toContain("window.addEventListener('pagehide', handleTunerPageHidden);");
@@ -209,7 +217,10 @@ describe('tuner connection to the portal', () => {
     const routes = read('src/static/js/modules/navigation/routes.js');
     const switchTab = routes.slice(routes.indexOf('async function switchTab('));
     expect(switchTab.indexOf("if (!isTunerTab) leavePortalTuner('tab');")).toBeGreaterThan(0);
-    expect(switchTab.indexOf('if (isTunerTab) enterPortalTunerTab();')).toBeGreaterThan(switchTab.indexOf('if (target) target.hidden = false;'));
+    for (const entry of ['if (isSystemTunerTab) enterPortalTunerTab();', 'if (isMemberTunerTab) void enterPortalMemberTunerTab();']) {
+      expect(switchTab.indexOf(entry)).toBeGreaterThan(switchTab.indexOf('if (target) target.hidden = false;'));
+    }
+    expect(routes).toContain('if (!window.portalTunerLeave) window.portalTunerLeave = leavePortalTunersBeforeLaboratory;');
     expect(switchTab).toContain("if (panelId === 'systemPanel' && tabName === 'system-laboratory') void preloadPortalTuner();");
     for (const fn of ['function showAdminPanel(', 'function showSystemPanel()', 'function showMemberTab(']) {
       const body = routes.slice(routes.indexOf(fn), routes.indexOf(fn) + 200);
@@ -262,4 +273,15 @@ describe('tuner connection to the portal', () => {
     }
     expect(outside.filter((sel) => !sel.startsWith('.tuner'))).toEqual([]);
   });
+});
+
+
+it('loads only measurement modules for the member tuner', () => {
+  const { MEMBER_SCRIPTS } = require(path.join(root, tunerDir, 'launcher.js'));
+  const { MEMBER_MODULES } = require(path.join(root, tunerDir, 'index.js'));
+  expect(MEMBER_MODULES).toEqual(MEMBER_SCRIPTS);
+  expect(MEMBER_SCRIPTS).toEqual([
+    'music', 'temperament', 'target_model', 'display_filter', 'settings', 'errors',
+    'audio', 'scheduler', 'playback', 'graph', 'view', 'controller', 'index',
+  ]);
 });

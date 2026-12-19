@@ -917,10 +917,10 @@ test.describe('tuner with a granted fake microphone', () => {
     expect(state.contexts).toEqual(['running']);
   });
 
-  // Measuring A4: integer 390-480 Hz in 1 Hz steps, presets and direct
-  // input; stored as portalTunerSettings (a4Tenths). The old key is only a
+  // Measuring A4: integer 390-480 Hz in 1 Hz steps, stored as
+  // portalTunerSettings (a4Tenths). The old key is only a
   // read-once migration source and is never written again.
-  test('reference A4: 1 Hz steps, integer input limits, legacy migration and restore', async ({ page }) => {
+  test('reference A4: 1 Hz steps, legacy migration and restore', async ({ page }) => {
     await page.addInitScript(() => {
       if (!sessionStorage.getItem('tunerE2eSeeded')) {
         sessionStorage.setItem('tunerE2eSeeded', '1');
@@ -952,48 +952,17 @@ test.describe('tuner with a granted fake microphone', () => {
     await expect(reference).toHaveText('A4 = 441 Hz');
     await expect(announcer).toHaveText('基準周波数 A4 = 441 Hz');
     expect(JSON.parse(await page.evaluate(() => localStorage.getItem('portalTunerSettings'))).a4Tenths).toBe(4410);
-    // Preset 440 Hz: 440 Hz input is now in tune.
-    await tuner.locator('[data-tuner-presets]').getByRole('button', { name: '440 Hz' }).click();
+    await expect(tuner.locator('[data-tuner-presets], [data-tuner-a4-input], [data-tuner-a4-apply], [data-tuner-a4-error]')).toHaveCount(0);
+    await expect(tuner.getByRole('button', { name: /^(440|441|442|443) Hz$/ })).toHaveCount(0);
+    await expect(tuner.getByLabel('基準周波数を入力（390～480 Hz）')).toHaveCount(0);
+    await expect(tuner.getByRole('button', { name: '適用', exact: true })).toHaveCount(0);
+    await down.click();
     await expect(reference).toHaveText('A4 = 440 Hz');
-    await expect(tuner.locator('[data-tuner-presets]').getByRole('button', { name: '440 Hz' })).toHaveAttribute('aria-pressed', 'true');
     await expect(tuner.locator('[data-tuner-cents]')).toHaveText(/^(−1|0|\+1) cent$/);
     await expect(tuner.locator('[data-tuner-judgment]')).toContainText('合っています');
-    // Direct input: out of range is explained and not applied; the lower limit disables "−".
-    const input = tuner.getByLabel('基準周波数を入力（390～480 Hz）');
-    await expect(input).toHaveAttribute('inputmode', 'numeric');
-    await input.fill('389');
-    await tuner.locator('[data-tuner-a4-apply]').click();
-    await expect(tuner.locator('[data-tuner-a4-error]')).toBeVisible();
-    await expect(tuner.locator('[data-tuner-a4-error]')).toHaveText('390～480 Hz の範囲で入力してください。');
-    await expect(reference).toHaveText('A4 = 440 Hz');
-    await input.fill('390');
-    await tuner.locator('[data-tuner-a4-apply]').click();
-    await expect(reference).toHaveText('A4 = 390 Hz');
-    await expect(tuner.locator('[data-tuner-a4-error]')).toBeHidden();
-    await expect(down).toBeDisabled();
-    await expect(up).toBeEnabled();
-    await input.fill('480');
-    await tuner.locator('[data-tuner-a4-apply]').click();
-    await expect(reference).toHaveText('A4 = 480 Hz');
-    await expect(tuner.locator('[data-tuner-a4-error]')).toBeHidden();
-    await expect(up).toBeDisabled();
-    await expect(down).toBeEnabled();
-    for (const [text, message] of [
-      ['481', '390～480 Hz の範囲で入力してください。'],
-      ['442.5', '390～480 の整数で入力してください。'],
-      ['442.0', '390～480 の整数で入力してください。'],
-    ]) {
-      await input.fill(text);
-      await tuner.locator('[data-tuner-a4-apply]').click();
-      await expect(tuner.locator('[data-tuner-a4-error]')).toBeVisible();
-      await expect(tuner.locator('[data-tuner-a4-error]')).toHaveText(message);
-      await expect(reference).toHaveText('A4 = 480 Hz');
-    }
-    for (const text of ['443', '４４３']) {
-      await input.fill(text);
-      await tuner.locator('[data-tuner-a4-apply]').click();
-      await expect(reference).toHaveText('A4 = 443 Hz');
-      await expect(tuner.locator('[data-tuner-a4-error]')).toBeHidden();
+    for (const hz of [441, 442, 443]) {
+      await up.click();
+      await expect(reference).toHaveText('A4 = ' + hz + ' Hz');
     }
     // Logout keeps the device setting; the next login restores it.
     await page.click('#portalDrawerToggle');
@@ -1162,7 +1131,7 @@ test.describe('tuner judgment modes, display range and reference tone', () => {
       const positions = { 10: [-18.5, 128], 25: [22.6, 81.2], 50: [36.3, 65.6], 100: [43.15, 57.8] };
       for (const [index, cent] of [-13.7, 15.6].entries()) {
         const marks = tuner.locator(`[data-tuner-reference-cent="${cent}"]`);
-        await expect(marks).toHaveCount(2); // stem and its accessible label
+        await expect(marks).toHaveCount(1); // the stem
         for (const mark of await marks.all()) {
           // Even hidden references keep their true position, never a clamped edge.
           expect(await mark.evaluate((el) => parseFloat(el.style.left))).toBeCloseTo(positions[range][index], 5);
@@ -1172,7 +1141,7 @@ test.describe('tuner judgment modes, display range and reference tone', () => {
             const geometry = await mark.evaluate((el) => {
               const box = el.getBoundingClientRect();
               const parent = el.parentElement.getBoundingClientRect();
-              return { left: parseFloat(el.style.left), x: box.x + (el.classList.contains('tuner-meter-reference-label') ? box.width / 2 : 0), origin: parent.x, width: el.parentElement.clientWidth };
+              return { left: parseFloat(el.style.left), x: box.x, origin: parent.x, width: el.parentElement.clientWidth };
             });
             const expected = positions[range][index];
             expect(geometry.left).toBeCloseTo(expected, 5);
@@ -1198,9 +1167,8 @@ test.describe('tuner judgment modes, display range and reference tone', () => {
       const percent = await tuner.locator('[data-tuner-needle]').evaluate((el) => parseFloat(el.style.left));
       expect(Math.abs(percent - (50 + 50 * (1200 * Math.log2(440 / 442)) / range))).toBeLessThan(50 / range);
     }
-    await expect(tuner.locator('.tuner-meter-reference-label').first()).toHaveText('参考：純正長3度 −13.7 cent');
-    await expect(tuner.locator('.tuner-meter-reference-label').last()).toHaveText('参考：純正短3度 +15.6 cent');
-    expect(await tuner.locator('.tuner-meter-references').evaluate((el) => Boolean(el.closest('[aria-live], [role="status"], [role="alert"]')))).toBe(false);
+    await expect(tuner.locator('.tuner-meter-references, .tuner-meter-reference-label')).toHaveCount(0);
+    await expect(tuner.getByText(/参考：純正[長短]3度/)).toHaveCount(0);
     // A tolerance edit changes the pass band, while references remain static.
     await showTunerTab(page, '履歴・楽器・設定');
     await tuner.locator('[data-tuner-menu-section="settings"]').click();
@@ -1240,28 +1208,19 @@ test.describe('tuner judgment modes, display range and reference tone', () => {
   });
 
   for (const width of [277, 390]) {
-    test(`reference stems and labels have distinct borders at ${width} px`, async ({ page }) => {
+    test(`reference stems keep their distinct borders at ${width} px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 844 });
       await login(page);
       await openTuner(page);
       const tuner = page.locator('#systemTunerHost');
-      // R1: a bare minor-reference selector also draws a spurious vertical
-      // dotted border at the label's left edge, away from the true reference.
       for (const forcedColors of ['none', 'active']) {
         await page.emulateMedia({ forcedColors });
         for (const [kind, style] of [['major', 'dashed'], ['minor', 'dotted']]) {
           const stem = tuner.locator(`.tuner-meter-reference.tuner-meter-reference-${kind}`);
-          const label = tuner.locator(`.tuner-meter-reference-label.tuner-meter-reference-${kind}`);
           await expect(stem).toBeVisible();
           await expect(stem).toHaveCSS('border-left-style', style);
           await expect(stem).toHaveCSS('border-left-width', '2px');
           await expect(stem).toHaveCSS('pointer-events', 'none');
-          await expect(label).toBeVisible();
-          await expect(label).toHaveCSS('border-left-width', '0px');
-          await expect(label).toHaveCSS('border-right-width', '0px');
-          await expect(label).toHaveCSS('border-bottom-style', style);
-          await expect(label).toHaveCSS('border-bottom-width', '1px');
-          await expect(label).toHaveCSS('pointer-events', 'none');
         }
       }
     });
@@ -1785,9 +1744,8 @@ for (const width of [1440, 390]) {
       await expect(scale).toBeVisible();
       await expect(scale.locator('span')).toHaveText(['−50 低い', '0', '高い +50']);
       await expect(scale).toHaveCSS('color', high ? 'rgb(244, 232, 220)' : 'rgb(207, 187, 174)');
-      const references = root.locator('.tuner-meter-references');
-      await expect(references.getByText(/純正長3度/)).toBeVisible();
-      await expect(references.getByText(/純正短3度/)).toBeVisible();
+      await expect(root.locator('.tuner-meter-reference:visible')).toHaveCount(2);
+      await expect(root.getByText(/参考：純正[長短]3度/)).toHaveCount(0);
       await expect(root.locator('[data-tuner-legend]')).toContainText('平均律');
       await expect(root.locator('[data-tuner-legend]')).toBeVisible();
       const legend = root.locator('[data-tuner-legend] .tuner-legend-item');
@@ -1922,4 +1880,354 @@ test('EVA styles the tuner load failure before the tuner mounts', async ({ page 
   await expect(fallback).toHaveCSS('background-color', 'rgb(48, 32, 25)');
   await expect(fallback).toHaveCSS('color', 'rgb(244, 232, 220)');
   await expect(fallback).toHaveCSS('border-top-color', 'rgb(99, 69, 51)');
+});
+
+async function openMemberTuner(page, drawer = false) {
+  if (drawer) await page.locator('#portalDrawerToggle').click();
+  await page.locator(drawer ? '#portalDrawerMenu' : '#portalHomeMenu')
+    .getByRole('button', { name: 'チューナー', exact: true }).click();
+  await expect(page.locator('#memberTunerTab')).toBeVisible();
+}
+
+async function expectMemberTone(page) {
+  const tuner = page.locator('#memberTunerHost');
+  const note = tuner.locator('[data-tuner-note]').filter({ hasText: /^A4$/ });
+  const resume = tuner.getByRole('button', { name: 'タップして測定を再開', exact: true });
+  await expect(note.or(resume)).toBeVisible({ timeout: 15000 });
+  if (await resume.isVisible()) await resume.click();
+  await expect(note).toBeVisible();
+  await expect.poll(async () => {
+    const hz = parseFloat(await tuner.locator('[data-tuner-frequency]').textContent());
+    return hz > 439.5 && hz < 440.5;
+  }).toBe(true);
+  expect((await probe(page)).tracks).toContain('live');
+}
+
+const memberTunerAsset = (url) => /\/modules\/tuner\/|\/css\/tuner\.css/.test(url);
+
+for (const permission of ['一般', 'エキストラ', 'システム管理者']) {
+  for (const width of [1280, 390]) {
+    test('member tuner menus and measurement for ' + permission + ' at ' + width + 'px', async ({ page, context }) => {
+      test.setTimeout(60000);
+      await page.setViewportSize({ width, height: 844 });
+      await context.grantPermissions(['microphone']);
+      await instrument(page);
+      await installPortalApiMocks(page, { permission });
+      const requests = [];
+      page.on('request', (request) => requests.push(new URL(request.url()).pathname));
+      await page.addInitScript(() => {
+        window.__tunerStorageAccess = [];
+        for (const method of ['getItem', 'setItem', 'removeItem']) {
+          const original = Storage.prototype[method];
+          Storage.prototype[method] = function (key, ...args) {
+            if (/^portalTuner/.test(key)) window.__tunerStorageAccess.push([method, key]);
+            return original.call(this, key, ...args);
+          };
+        }
+      });
+      const errors = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      await login(page);
+      await expect(page.locator('html')).not.toHaveAttribute('data-portal-theme', 'eva');
+      await expect.poll(() => page.evaluate(() => window.portalRuntimeContext.appState.currentUserPermission))
+        .toBe(permission);
+      await expect(page.locator('#portalHomeMenu [data-home-tab="member-tuner"]')).toBeVisible();
+
+      for (const id of ['portalHomeMenu', 'portalDrawerMenu']) {
+        const isDrawer = id === 'portalDrawerMenu';
+        if (isDrawer) await page.locator('#portalDrawerToggle').click();
+        const menu = page.locator('#' + id);
+        const button = menu.locator('[data-home-tab="member-tuner"]');
+        await expect(button).toBeVisible();
+        await expect(button).toHaveClass('portal-menu-button');
+        const toolsGroup = menu.locator('.portal-menu-group')
+          .filter({ has: page.locator('[data-home-tab="member-tuner"]') });
+        await expect(toolsGroup.locator('h3')).toHaveText('ツール');
+        const adjacentHeadings = await toolsGroup.evaluate((group) => [
+          group.previousElementSibling?.querySelector('h3')?.textContent,
+          group.nextElementSibling?.querySelector('h3')?.textContent,
+        ]);
+        expect(adjacentHeadings).toEqual(['記録', '設定']);
+        if (permission === 'エキストラ') {
+          for (const tab of ['member-payment', 'member-event', 'member-date-adjustment', 'member-desired-piece']) {
+            await expect(menu.locator(`[data-home-tab="${tab}"]`)).toHaveCount(0);
+          }
+        }
+        if (isDrawer) await page.locator('#portalDrawerClose').click();
+      }
+      const noOverflow = () => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+      if (width === 390) {
+        const toolsGrid = page.locator('#portalHomeMenu .portal-menu-grid')
+          .filter({ has: page.locator('[data-home-tab="member-tuner"]') });
+        await expect(toolsGrid).toHaveCSS('grid-template-columns', /^\d+(?:\.\d+)?px \d+(?:\.\d+)?px$/);
+        expect(await noOverflow()).toBe(true);
+      }
+
+      expect(requests.filter(memberTunerAsset)).toEqual([]);
+      await openMemberTuner(page);
+      await expectMemberTone(page);
+      const tuner = page.locator('#memberTunerHost');
+      await expect(tuner.locator('[data-tuner-tab], .tuner-playback')).toHaveCount(0);
+      await expect(tuner.getByText('基準音の再生', { exact: true })).toHaveCount(0);
+      await expect(tuner.locator('[data-tuner-needle]')).toBeVisible();
+      await expect(tuner.locator('[data-tuner-level-fill]')).toBeVisible();
+      await expect(tuner.locator('[data-tuner-canvas]')).toBeVisible();
+      await expect(tuner.getByLabel('判定する音', { exact: true })).toBeVisible();
+      const reference = tuner.locator('[data-tuner-reference]');
+      await expect(reference).toHaveText('A4 = 442 Hz');
+      await tuner.locator('[data-tuner-step="-1"]').click();
+      await expect(reference).toHaveText('A4 = 441 Hz');
+      await expect(tuner.locator('[data-tuner-reference-note]')).toBeHidden();
+      await tuner.locator('[data-tuner-step="1"]').click();
+      await expect(reference).toHaveText('A4 = 442 Hz');
+      await tuner.locator('[data-tuner-step="-1"]').click();
+      if (width === 390) expect(await noOverflow()).toBe(true);
+      await tuner.locator('[data-tuner-pause]').click();
+      await expect(tuner.locator('[data-tuner-status-detail]')).toHaveText('ボタンを押すと測定を再開します。');
+      await expectReleased(page);
+      await page.locator('.navbar-brand').click();
+      await openMemberTuner(page, true);
+      await expectMemberTone(page);
+      await expect(reference).toHaveText('A4 = 441 Hz');
+      for (const asset of ['/launcher.js', '/index.js', '/tuner.css']) {
+        expect(requests.filter((url) => memberTunerAsset(url) && url.endsWith(asset))).toHaveLength(1);
+      }
+      expect(requests).not.toContain('/static/js/modules/tuner/workspace.js');
+      expect(requests).not.toContain('/static/js/modules/audio/output_manager.js');
+      expect(requests.filter((url) => url.startsWith('/api/tuner'))).toEqual([]);
+      expect(await page.evaluate(() => window.__tunerStorageAccess)).toEqual([]);
+      await page.locator('.navbar-brand').click();
+      await expectReleased(page);
+      expect(errors).toEqual([]);
+    });
+  }
+}
+
+for (const systemFirst of [false, true]) {
+  test('administrator switches between both tuners with system first=' + systemFirst, async ({ page, context }) => {
+    test.setTimeout(60000);
+    await context.grantPermissions(['microphone']);
+    await instrument(page);
+    await installPortalApiMocks(page, { permission: 'システム管理者' });
+    const scripts = [];
+    page.on('request', (request) => {
+      const pathname = new URL(request.url()).pathname;
+      if (memberTunerAsset(pathname) && request.resourceType() === 'script') scripts.push(pathname);
+    });
+    const enterSystem = async () => {
+      await openTuner(page);
+      await expectMeasuringA4(page);
+    };
+    const enterMember = async () => {
+      await openMemberTuner(page, true);
+      await expectMemberTone(page);
+    };
+    const [first, second] = systemFirst ? [enterSystem, enterMember] : [enterMember, enterSystem];
+    await login(page);
+    await first();
+    const firstCapture = await probe(page);
+    await second();
+    const secondCapture = await probe(page);
+    expect(secondCapture.tracks.slice(0, firstCapture.tracks.length)).toEqual(firstCapture.tracks.map(() => 'ended'));
+    expect(secondCapture.captureContexts.slice(0, firstCapture.captureContexts.length))
+      .toEqual(firstCapture.captureContexts.map(() => 'closed'));
+    expect(secondCapture.tracks).toContain('live');
+    const mainScripts = scripts.filter((url) => !url.endsWith('.worker.js') && !url.endsWith('.worklet.js'));
+    for (const name of ['launcher', 'index', 'workspace', 'view']) {
+      expect(mainScripts.filter((url) => url.endsWith('/' + name + '.js'))).toHaveLength(1);
+    }
+  });
+}
+
+for (const exit of ['logout', 'auth-cleared', 'hidden', 'pagehide']) {
+  test('member tuner releases a live capture on ' + exit, async ({ page, context }) => {
+    await context.grantPermissions(['microphone']);
+    await instrument(page);
+    await installPortalApiMocks(page);
+    await login(page);
+    await openMemberTuner(page);
+    await expectMemberTone(page);
+    if (exit === 'logout') {
+      await page.locator('#portalDrawerToggle').click();
+      await page.locator('#portalDrawer [data-drawer-action="logout"]').click();
+      await expect(page.locator('#portalLoginPanel')).toBeVisible();
+    } else if (exit === 'auth-cleared') {
+      await page.evaluate(() => clearPortalAuthState());
+    } else if (exit === 'hidden') {
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    } else {
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+    }
+    await expectReleased(page);
+  });
+}
+
+test('leaving the member tuner during a microphone request stops the late stream', async ({ page, context }) => {
+  await context.grantPermissions(['microphone']);
+  await instrument(page);
+  await page.addInitScript(() => {
+    const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      await new Promise((resolve) => { window.__finishTunerPermission = resolve; });
+      return getUserMedia(constraints);
+    };
+  });
+  await installPortalApiMocks(page);
+  await login(page);
+  await openMemberTuner(page);
+  await page.waitForFunction(() => typeof window.__finishTunerPermission === 'function');
+  await page.locator('.navbar-brand').click();
+  await expectReleased(page);
+  await page.evaluate(() => window.__finishTunerPermission());
+  await expect.poll(async () => (await probe(page)).tracks).toEqual(['ended']);
+  await expectReleased(page);
+  await expect(page.locator('#memberTunerTab')).toBeHidden();
+});
+
+for (const [name, title] of [
+  ['NotAllowedError', 'マイクの使用が許可されていません'],
+  ['NotFoundError', 'マイクが見つかりません'],
+]) {
+  test('member tuner shows and recovers from ' + name, async ({ page, context }) => {
+    await context.grantPermissions(['microphone']);
+    await instrument(page);
+    await page.addInitScript((errorName) => {
+      const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      let fail = true;
+      navigator.mediaDevices.getUserMedia = (constraints) => {
+        if (!fail) return getUserMedia(constraints);
+        fail = false;
+        return Promise.reject(new DOMException(errorName, errorName));
+      };
+    }, name);
+    await installPortalApiMocks(page);
+    await login(page);
+    await openMemberTuner(page);
+    const tuner = page.locator('#memberTunerHost');
+    await expect(tuner.getByText(title, { exact: true })).toBeVisible();
+    await expectReleased(page);
+    await tuner.getByRole('button', { name: 'もう一度試す', exact: true }).click();
+    await expectMemberTone(page);
+  });
+}
+
+test('member tuner history works with the menu entry OFF', async ({ page, context }) => {
+  await context.grantPermissions(['microphone']);
+  await instrument(page);
+  await installPortalApiMocks(page);
+  await login(page);
+  await openMemberTuner(page);
+  await expectMemberTone(page);
+  await page.evaluate(() => applyPortalMenuVisibility({ 'member-tuner': false }));
+  await page.goBack();
+  await expectReleased(page);
+  await expect(page.locator('#memberTunerTab')).toBeHidden();
+  await expect(page.locator('#portalHomeMenu [data-home-tab="member-tuner"]')).toHaveCount(0);
+  await page.goForward();
+  await expect(page.locator('#memberTunerTab')).toBeVisible();
+  await expectMemberTone(page);
+});
+
+test('member tuner retries its launcher download after the first request fails', async ({ page, context }) => {
+  await context.grantPermissions(['microphone']);
+  await instrument(page);
+  await installPortalApiMocks(page);
+  await page.route(/\/modules\/tuner\/launcher\.js\?rev=/, (route) => route.abort(), { times: 1 });
+  await login(page);
+  await openMemberTuner(page);
+  const host = page.locator('#memberTunerHost');
+  const retry = host.getByRole('button', { name: 'もう一度試す', exact: true });
+  await expect(retry).toBeVisible();
+  expect(await probe(page)).toMatchObject({ gum: 0, contexts: ['closed'] });
+  await retry.click();
+  await expectMemberTone(page);
+});
+
+test('member and system views use distinct IDs and keep their respective measurement guidance', async ({ page, context }) => {
+  await context.grantPermissions(['microphone']);
+  await instrument(page);
+  await installPortalApiMocks(page, { permission: 'システム管理者' });
+  await login(page);
+  await openTuner(page);
+  await expectMeasuringA4(page);
+  await openMemberTuner(page, true);
+  await expectMemberTone(page);
+
+  const views = await page.evaluate(() => {
+    const hosts = ['systemTunerHost', 'memberTunerHost'].map((id) => document.getElementById(id));
+    return hosts.map((host, index) => {
+      const view = window.PortalTunerLib.view.createTunerView(host, {}, { measureOnly: index === 1 });
+      view.setStatus({ state: 'paused' });
+      view.setLevel({ ambiguous: true });
+      const refs = [...host.querySelectorAll('[aria-labelledby], label[for]')].flatMap((el) =>
+        (el.getAttribute('aria-labelledby') || el.htmlFor).split(/\s+/));
+      return {
+        ids: [...host.querySelectorAll('[id]')].map((el) => el.id),
+        missing: refs.filter((id) => !host.contains(document.getElementById(id))),
+        pause: host.querySelector('[data-tuner-status-detail]').textContent,
+        ambiguous: host.querySelector('[data-tuner-confidence-note]').textContent,
+        statusBeforeActions: Boolean(host.querySelector('[data-tuner-status]').compareDocumentPosition(
+          host.querySelector('.tuner-measure-actions')) & Node.DOCUMENT_POSITION_FOLLOWING),
+      };
+    });
+  });
+  const [system, member] = views;
+  expect(system.ids).not.toEqual([]);
+  expect(member.ids).not.toEqual([]);
+  expect(system.ids.filter((id) => member.ids.includes(id))).toEqual([]);
+  expect(system.missing).toEqual([]);
+  expect(member.missing).toEqual([]);
+  expect(member.statusBeforeActions).toBe(true);
+  expect(system.statusBeforeActions).toBe(true);
+  expect(system.pause).toBe('ボタンを押すと測定を再開します。再開すると新しい区間として記録します。');
+  expect(member.pause).toBe('ボタンを押すと測定を再開します。');
+  expect(system.ambiguous).toBe('基音を特定できない音です（オクターブが曖昧）。表示は参考値で、統計には使いません。');
+  expect(member.ambiguous).toBe('基音を特定できない音です（オクターブが曖昧）。表示は参考値です。');
+});
+
+test('overlapping browser loads execute the shared scripts once and register both bodies', async ({ page, context }) => {
+  test.setTimeout(60000);
+  await context.grantPermissions(['microphone']);
+  await instrument(page);
+  await installPortalApiMocks(page, { permission: 'システム管理者' });
+  let releaseIndex;
+  const holdIndex = new Promise((resolve) => { releaseIndex = resolve; });
+  await page.route(/\/modules\/tuner\/index\.js\?rev=/, async (route) => {
+    await holdIndex;
+    await route.continue();
+  });
+  await login(page);
+  await openLaboratory(page);
+  try {
+    await page.waitForFunction(() => document.querySelector('script[data-tuner-script="index"]'));
+    await page.evaluate(() => {
+      window.__systemPreload = window.PortalTunerLauncher.preload();
+      const launcher = window.PortalMemberTunerLauncher;
+      const enter = launcher.enter;
+      launcher.enter = (host) => {
+        window.__memberEnterStarted = true;
+        return enter(host);
+      };
+    });
+    await openMemberTuner(page, true);
+    await page.waitForFunction(() => window.__memberEnterStarted);
+    const counts = await page.locator('script[data-tuner-script]').evaluateAll((nodes) =>
+      nodes.reduce((counts, node) => {
+        const name = node.dataset.tunerScript;
+        counts[name] = (counts[name] || 0) + 1;
+        return counts;
+      }, {}));
+    expect(counts).toMatchObject({ index: 1, view: 1, workspace: 1 });
+    expect(Object.values(counts).every((count) => count === 1)).toBe(true);
+    releaseIndex();
+    expect(await page.evaluate(() => window.__systemPreload)).toBe(true);
+    await expectMemberTone(page);
+    await openTuner(page);
+    await expectMeasuringA4(page);
+  } finally {
+    releaseIndex();
+  }
 });
