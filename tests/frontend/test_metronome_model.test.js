@@ -11,6 +11,8 @@ const SM = require(path.join(dir, 'score_model.js'));
 const TM = require(path.join(dir, 'tempo_map.js'));
 const EC = require(path.join(dir, 'event_compiler.js'));
 const playback = require(path.join(dir, 'playback.js'));
+const tunerAdapter = require(path.join(dir, 'tuner_adapter.js'));
+const settings = require(path.join(dir, 'settings.js'));
 
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -122,6 +124,18 @@ describe('6/8 with either reference (design 5)', () => {
 });
 
 describe('basic playback beat heads and click selection', () => {
+  it('keeps the tuner exercise on the original group click for every quarter note', () => {
+    const { ok, snapshot } = tunerAdapter.snapshotFor(1200, 4);
+    expect(ok).toBe(true);
+    expect(snapshot).not.toHaveProperty('firstBeatTone');
+    const { events } = compileAll(snapshot, R.ZERO, R.ONE);
+    expect(events.map((event) => event.frame)).toEqual([0, 24000, 48000, 72000]);
+    expect(events.every((event) => !Object.hasOwn(event, 'soundLevel'))).toBe(true);
+    const bank = { soundIndex: (id, level) => `${id}:${level}` };
+    expect(playback.toVoices(events, bank, 1).map((voice) => voice.sound))
+      .toEqual(Array(4).fill('click:group'));
+  });
+
   it.each([2, 3, 4])('%i/4 assigns a high click only to the downbeat', (numerator) => {
     const snap = snapshotOf(basic({
       meter: { numerator, denominator: 4 },
@@ -193,6 +207,21 @@ describe('basic playback beat heads and click selection', () => {
     expect(marked.filter((event) => event.layerId === 'two')).toEqual(old.filter((event) => event.layerId === 'two'));
     expect(marked.filter((event) => event.layerId === 'two')).toHaveLength(2);
   });
+});
+
+it('keeps legacy count-in and timer settings when saving a different setting', () => {
+  let saved = JSON.stringify({
+    schemaVersion: 1, persistSettings: true, settings: { countInBars: 4, timerMinutes: 15 },
+  });
+  const storage = {
+    getItem: () => saved,
+    setItem: (_, value) => { saved = value; },
+  };
+  const store = settings.createSettingsStore(storage);
+  expect(store.load()).toMatchObject({ countInBars: 4, timerMinutes: 15 });
+  expect(store.set({ volume: 0.25 }).ok).toBe(true);
+  expect(settings.createSettingsStore(storage).load())
+    .toMatchObject({ countInBars: 4, timerMinutes: 15, volume: 0.25 });
 });
 
 describe('tempo curves end at score positions (design 6)', () => {

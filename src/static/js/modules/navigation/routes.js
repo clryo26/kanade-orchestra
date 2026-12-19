@@ -555,15 +555,6 @@ function resumePendingPortalMemberMetronome() {
     if (portalMemberMetronomeRequest?.waiting) void startPortalMemberMetronome(portalMemberMetronomeRequest);
 }
 
-document.addEventListener?.('visibilitychange', () => {
-    if (document.visibilityState !== 'hidden') resumePendingPortalMemberMetronome();
-});
-window.addEventListener?.('pagehide', () => { memberMetronomePageHidden = true; });
-window.addEventListener?.('pageshow', () => {
-    memberMetronomePageHidden = false;
-    resumePendingPortalMemberMetronome();
-});
-
 function enterPortalMetronomeTab() {
     if (typeof window.portalMetronomeEnter === 'function') window.portalMetronomeEnter();
 }
@@ -638,14 +629,21 @@ function resumePendingPortalMemberTuner() {
 }
 
 document.addEventListener?.('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') closePortalMemberTunerAudio(portalMemberTunerRequest);
-    else resumePendingPortalMemberTuner();
+    if (document.visibilityState === 'hidden') {
+        closePortalMemberTunerAudio(portalMemberTunerRequest);
+        return;
+    }
+    resumePendingPortalMemberMetronome();
+    resumePendingPortalMemberTuner();
 });
 window.addEventListener?.('pagehide', () => {
+    memberMetronomePageHidden = true;
     memberTunerPageHidden = true;
     closePortalMemberTunerAudio(portalMemberTunerRequest);
 });
 window.addEventListener?.('pageshow', (event) => {
+    memberMetronomePageHidden = false;
+    resumePendingPortalMemberMetronome();
     memberTunerPageHidden = false;
     if (event.persisted) resumePendingPortalMemberTuner();
 });

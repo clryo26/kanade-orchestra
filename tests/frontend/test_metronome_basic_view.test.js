@@ -2,8 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
-function loadMetronome() {
-  const context = createContext({});
+function loadMetronome(context = createContext({})) {
   for (const name of ['rational', 'score_model', 'tempo_map', 'event_compiler', 'settings', 'tap', 'transport', 'view', 'index']) {
     const url = new URL(`../../src/static/js/modules/metronome/${name}.js`, import.meta.url);
     runInContext(readFileSync(url, 'utf8'), context, { filename: name });
@@ -121,7 +120,8 @@ describe('再生準備の中断', () => {
 });
 
 function playbackHarness({ reducedMotion = false } = {}) {
-  const lib = loadMetronome();
+  const vmContext = createContext({});
+  const lib = loadMetronome(vmContext);
   const { rational: R } = lib;
   const storage = {
     getItem: vi.fn(() => JSON.stringify({
@@ -203,7 +203,7 @@ function playbackHarness({ reducedMotion = false } = {}) {
   });
   body.mount({}, 1);
   return {
-    body, R, shell, beat, presetStore, basicView,
+    body, R, shell, beat, presetStore, basicView, vmContext,
     setTab: (tab) => { currentTab = tab; },
     swing: () => swing,
     drawAt(nextFrame, elapsedMs = 40) {
@@ -237,6 +237,25 @@ it('TAPで丸めたテンポを内部値にも適用し、範囲外の推定値�
 });
 
 describe('再生元と保存済み設定', () => {
+  it.each(['rhythm', 'advanced', 'practice'])('%sで始めた再生は基本タブで設定を反映しても従来音を維持する', async (tab) => {
+    const h = playbackHarness();
+    h.setTab(tab);
+    const transport = await h.start();
+    const originalRevision = transport.getRevision();
+    h.drawAt(transport.getSegment().originFrame);
+    h.setTab('basic');
+    const edit = await h.body.api.setDraft({ bpmTenths: 1350 }, 'tempo', 'nextBar');
+    expect(edit.ok).toBe(true);
+    const fenceFrame = edit.fence.fenceFrame;
+    h.drawAt(fenceFrame);
+    expect(transport.positionAt(fenceFrame - 1).revision).toBe(originalRevision);
+    expect(transport.positionAt(fenceFrame).revision).toBeGreaterThan(originalRevision);
+    const events = transport.eventsBetween(fenceFrame, fenceFrame + 1);
+    expect(events).toEqual([expect.objectContaining({ layerId: 'meter', accentLevel: 'group' })]);
+    expect(events[0]).not.toHaveProperty('soundLevel');
+    expect(transport.getSnapshot()).not.toHaveProperty('firstBeatTone');
+  });
+
   it.each(['rhythm', 'advanced', 'practice'])('%sから始めると従来の音とカウントインを使う', async (tab) => {
     const h = playbackHarness();
     h.setTab(tab);
@@ -317,7 +336,10 @@ describe('再生元と保存済み設定', () => {
     const apply = {
       score: () => h.body.api.setScore({ enabled: true, bars: [bar], events: [], tempoMap: [] }),
       advanced: () => h.body.api.setAdvanced({ layers: [layer] }),
-      practice: () => h.body.api.setPractice({ offbeat: { offset: h.R.make(1, 8), muteOnBeat: true } }),
+      practice: () => h.body.api.setPractice(runInContext(
+        '({ offbeat: { offset: PortalMetronomeLib.rational.make(1, 8), muteOnBeat: true } })',
+        h.vmContext,
+      )),
     };
     expect((await apply[kind]()).ok).toBe(true);
     const transport = await h.start();
