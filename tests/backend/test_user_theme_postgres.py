@@ -170,9 +170,16 @@ def test_upsert_shared_by_principal_across_connections_and_devices(connect, clie
         reset_current_tenant_id(token)
 
 
-def test_metronome_display_database_constraint(connect):
-    with pytest.raises(psycopg.errors.CheckViolation), connect() as conn:
-        conn.execute("UPDATE user_theme_preferences SET metronome_display = 'other' WHERE principal_key = 'member:99'")
+@pytest.mark.parametrize("value,error", [
+    ("other", psycopg.errors.CheckViolation), (None, psycopg.errors.NotNullViolation),
+])
+def test_metronome_display_database_constraint(connect, value, error):
+    with pytest.raises(error), connect() as conn:
+        conn.execute(
+            "UPDATE user_theme_preferences SET metronome_display = %s "
+            "WHERE organization_id = 'a' AND principal_key = 'member:99'",
+            (value,),
+        )
     assert repository.load_theme("a", "member:99") == ("eva", "radar")
 
 
@@ -181,7 +188,10 @@ def test_metronome_display_database_constraint(connect):
 ])
 def test_theme_database_constraints(connect, value, error):
     with pytest.raises(error), connect() as conn:
-        conn.execute("INSERT INTO user_theme_preferences VALUES ('a', 'member:1', %s)", (value,))
+        conn.execute(
+            "INSERT INTO user_theme_preferences (organization_id, principal_key, theme) VALUES ('a', 'member:1', %s)",
+            (value,),
+        )
 
 
 @pytest.mark.parametrize("change", [{"theme": "normal"}, {"metronome_display": "scope"}])

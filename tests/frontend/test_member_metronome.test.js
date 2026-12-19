@@ -49,7 +49,7 @@ it('keeps the startup script and stylesheet counts from the portal before this f
   expect(html.match(/<link\b[^>]*\brel="stylesheet"/gi)).toHaveLength(4);
   expect(html).not.toMatch(/(?:src|href)="[^"]*(?:\/metronome\/|\/metronome\.css)/i);
   const routes = source('static/js/modules/navigation/routes.js');
-  expect(routes).toContain('/static/js/modules/improvement_suggestions.js?v=20261220-r2');
+  expect(routes).toContain('/static/js/modules/improvement_suggestions.js?v=20261220-r3');
   const laboratory = source('static/js/modules/improvement_suggestions.js');
   expect(laboratory.match(/\/metronome\/launcher\.js\?/g)).toHaveLength(1);
 });

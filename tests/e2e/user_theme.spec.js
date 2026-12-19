@@ -1466,6 +1466,7 @@ for (const width of [1440, 1280, 390]) {
 
 for (const width of [1440, 390]) {
   test(`normal music tools match after EVA at width=${width}`, async ({ page }, testInfo) => {
+    test.setTimeout(60000);
     await page.setViewportSize({ width, height: 850 });
     await page.addInitScript(() => {
       if (navigator.mediaDevices) {
@@ -1481,6 +1482,7 @@ for (const width of [1440, 390]) {
       }
     });
     await expect(page.locator('#evaEquipment')).toHaveCount(0);
+    expect(state.assets).toEqual([]);
     await page.locator('#portalDrawerToggle').click();
     await expect(page.locator('#portalDrawerMenu').getByRole('heading', { name: 'ツール', exact: true })).toBeVisible();
     await expect(page.locator('#portalDrawerMenu').getByRole('heading', { name: '道具', exact: true })).toHaveCount(0);
@@ -1505,26 +1507,27 @@ for (const width of [1440, 390]) {
           : page.locator(`#portalHomeMenu [data-home-tab="member-${id}"]`);
         await launcher.click();
         const host = page.locator(`#member${capital}Host`);
-        await expect(host.locator(ready)).toBeVisible();
-        if (theme === 'eva') await expect(host.locator(`[data-eva-${id}]`)).toBeVisible();
+        const surface = id === 'tuner'
+          ? host.locator(theme === 'eva' ? '[data-tuner-root][data-eva-tuner]' : '[data-tuner-root]:not([data-eva-tuner])')
+          : host.locator(theme === 'eva' ? '[data-eva-metronome]' : '[data-metronome-root]');
+        await expect(surface).toBeVisible();
+        await expect((id === 'tuner' ? surface : host).locator(ready)).toBeVisible();
         await expect.poll(() => page.locator(`link[href*="/${id}.css?"]`).evaluate(link => Boolean(link.sheet))).toBe(true);
         if (id === 'tuner') {
-          await expect(host.locator('[data-tuner-root]')).not.toHaveAttribute('data-state', 'starting');
+          await expect(surface).toHaveAttribute('data-state', 'unavailable');
         }
         if (theme === 'normal') {
           await expect(host.locator(`[data-eva-${id}]`)).toHaveCount(0);
           await page.evaluate(() => document.fonts.ready.then(() => null));
           await page.mouse.move(width - 1, 1);
-          const capture = await host.screenshot({ animations: 'disabled', caret: 'hide' });
+          const capture = await host.screenshot({
+            animations: 'disabled', caret: 'hide',
+            path: testInfo.outputPath(`${id}-${step === 0 ? 'before' : 'after'}-eva.png`),
+          });
           if (!captures.has(id)) captures.set(id, capture);
           else {
             const before = captures.get(id);
-            const matches = await normalScreenshotsMatch(page, before, capture);
-            if (!matches) {
-              await writeFile(testInfo.outputPath(`${id}-before-eva.png`), before);
-              await writeFile(testInfo.outputPath(`${id}-after-eva.png`), capture);
-            }
-            expect(matches).toBe(true);
+            expect(await normalScreenshotsMatch(page, before, capture), id).toBe(true);
           }
         }
         await page.locator('.navbar-brand').click();
@@ -1580,6 +1583,8 @@ for (const theme of ['normal', null]) {
 test('EVA metronome preference follows authentication and retries a failed save', async ({ page, browser }) => {
   const state = await prepare(page, { theme: 'eva', revisit: true });
   await expect(memberPanel(page)).toBeVisible();
+  expect(state.auth).toEqual(['check']);
+  expect(state.bootstraps).toHaveLength(1);
   await page.locator('#evaEquipment').getByRole('button', { name: '速度基準' }).click();
   const radar = page.getByRole('radio', { name: '周回レーダー' });
   const scope = page.getByRole('radio', { name: '脈動スコープ' });
@@ -1598,9 +1603,12 @@ test('EVA metronome preference follows authentication and retries a failed save'
   const secondDevice = await browser.newPage();
   try {
     const second = await prepare(secondDevice, {
-      theme: 'eva', revisit: true, deviceId: 'theme-second-browser', metronomeDisplay: state.display,
+      theme: 'eva', metronomeDisplay: state.display,
     });
+    await login(secondDevice);
     await expect(memberPanel(secondDevice)).toBeVisible();
+    expect(second.auth).toEqual(['login']);
+    expect(second.bootstraps).toHaveLength(1);
     await secondDevice.locator('#evaEquipment').getByRole('button', { name: '速度基準' }).click();
     await expect(secondDevice.getByRole('radio', { name: '脈動スコープ' })).toBeChecked();
     expect(second.displaySaves).toEqual([]);
@@ -2083,16 +2091,25 @@ for (const width of [1440, 390]) {
     if (width === 390) await page.locator('#portalDrawerToggle').click();
     const menu = page.locator(width === 390 ? '#portalDrawerMenu' : '#evaSidebar');
     await expect(menu.locator('.portal-menu-group h3')).toHaveText(['訓練', '作戦', '人員', '組織', '記録', '道具', '設定']);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
     for (const [action, color] of [['manual', 'rgb(240, 135, 36)'], ['logout', 'rgb(255, 77, 67)'], ['reload', 'rgb(94, 227, 155)']]) {
       const button = menu.locator('[data-drawer-action="' + action + '"]');
+      await page.mouse.move(0, 0);
       await expect(button).toHaveCSS('color', color);
       await button.press('Tab');
       await button.focus();
+      await expect(button).toBeFocused();
       await expect(button).toHaveCSS('background-color', color);
       await button.evaluate(element => element.blur());
-      await button.hover();
-      await expect(button).toHaveCSS('background-color', color);
-      await expect(button).toHaveCSS('color', 'rgb(22, 16, 20)');
+      await expect(async () => {
+        // Sidebar reflow can move the button away from the pointer.
+        await button.hover({ timeout: 1000 });
+        const hoveredStyle = await button.evaluate(element => {
+          const style = getComputedStyle(element);
+          return [element.matches(':hover'), style.backgroundColor, style.color];
+        });
+        expect(hoveredStyle).toEqual([true, color, 'rgb(22, 16, 20)']);
+      }).toPass({ timeout: 10000 });
     }
     await expect(page.locator('#evaShortcuts button')).toHaveText(['練習予定', '録音部屋']);
     await expect(page.locator('.eva-home-heading p')).toContainText('次期作戦目標:');

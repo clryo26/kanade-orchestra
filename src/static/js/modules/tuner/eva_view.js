@@ -1,7 +1,7 @@
 (function (globalObj) {
     'use strict';
 
-    var TUNER_RELEASE_ID = 't-f406906ee3e8';
+    var TUNER_RELEASE_ID = 't-07aca8212def';
     var lib = globalObj.PortalTunerLib;
     var colors = { normal: '#82ff77', caution: '#ffc046', warning: '#ff505b', none: '#ffc046' };
     var reference = ['#5dc7ff', '#ff72bd', '#ff9c3e'];

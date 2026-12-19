@@ -132,7 +132,7 @@ function ensureImprovementSuggestionsLoaded() {
 
     improvementSuggestionsLoadPromise = new Promise(function (resolve, reject) {
         var script = document.createElement('script');
-        script.src = '/static/js/modules/improvement_suggestions.js?v=20261220-r2';
+        script.src = '/static/js/modules/improvement_suggestions.js?v=20261220-r3';
         script.async = true;
 
         script.addEventListener('load', function () {

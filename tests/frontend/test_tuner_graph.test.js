@@ -159,6 +159,32 @@ describe('spectrum display ranges', () => {
     expect(g.setSpectrum({ axisId: 7, display: new Float32Array(512) })).toBe(false); // waits for axis 8
     expect(g.getRange().id).toBe('harmonics');
   });
+
+  it('passes the active axis and decaying levels to the EVA painter', () => {
+    const paint = vi.fn();
+    const g = graph.createSpectrumGraph({ getContext: () => ({}) }, { paint });
+    g.setSession({ floorDb: -80, ceilingDb: 0, nyquist: 3500 });
+    g.setSilent(false);
+    g.setRange('harmonics', 1);
+    const frequencies = [500, 1000, 3501];
+    expect(g.setAxis({ axisId: 1, frequencies })).toBe(true);
+    expect(g.setSpectrum({ axisId: 1, display: [-20, -10, -15] })).toBe(true);
+    g.draw(100);
+    const next = [-40, NaN, -15];
+    expect(g.setSpectrum({ axisId: 1, display: next })).toBe(true);
+    g.draw(120);
+    const data = paint.mock.lastCall[0];
+    expect(data).toMatchObject({ frequencies, source: next, floor: -80, ceiling: 0, nyquist: 3500 });
+    expect(data.values[0]).toBeLessThan(-20);
+    expect(data.values[0]).toBeGreaterThan(-40);
+    expect(evaLib.evaView.spectrumPoints(data)).toEqual([
+      [500, (data.values[0] + 80) * 100 / 80], null, null,
+    ]);
+    g.setRange('full', 2);
+    expect(g.setSpectrum({ axisId: 1, display: next })).toBe(false);
+    g.draw(140);
+    expect(evaLib.evaView.spectrumPoints(paint.mock.lastCall[0])).toEqual([]);
+  });
 });
 
 describe('spectrogram pixels', () => {

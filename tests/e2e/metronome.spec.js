@@ -570,8 +570,13 @@ for (const width of [1440, 390]) {
     await meter.selectOption('6/8-2');
     await meter.selectOption({ label: '拍子なし（強弱なし）' });
     const bpm = host.locator('[data-metronome-bpm]');
+    const applyTap = host.locator('[data-metronome-tap-apply]');
+    await tapIntervals(host, 500);
+    await expect(applyTap).toBeEnabled();
+    await applyTap.click();
+    await expect(bpm).toHaveText('120');
     await host.locator('[data-metronome-bpm-step="10"]').click();
-    const quarter = Number(await bpm.textContent());
+    await expect(bpm).toHaveText('130');
     await page.evaluate(() => {
       const lib = window.PortalMetronomeLib;
       const createTransport = lib.transport.createTransport;
@@ -615,10 +620,14 @@ for (const width of [1440, 390]) {
     await memberEntry(page).click();
     await expect(meter).toHaveValue('6/8-2');
     await expect(meter.locator('option[value="unaccented"]')).toHaveCount(0);
-    await expect(bpm).toHaveText(String(Math.round(quarter * 2 / 3)));
+    await expect(bpm).toHaveText('87');
     await expect(host.locator('[data-eva-metronome]')).toHaveCount(0);
     await host.locator('[data-metronome-play]').click();
     await expect(chip).toHaveText('再生中');
+    const restoredPlan = await page.evaluate(() => window.testMetronomePlan());
+    expect(restoredPlan.events.map(event => event.soundLevel)).toEqual([
+      'group', 'subdivision', 'subdivision', 'pulse', 'subdivision', 'subdivision', 'group', 'subdivision',
+    ]);
     expect(requested).toHaveLength(1);
   });
 }
