@@ -119,7 +119,7 @@ describe('再生準備の中断', () => {
   });
 });
 
-function playbackHarness({ reducedMotion = false } = {}) {
+function playbackHarness({ reducedMotion = false, eva = false, basicOnly = eva } = {}) {
   const vmContext = createContext({});
   const lib = loadMetronome(vmContext);
   const { rational: R } = lib;
@@ -147,6 +147,7 @@ function playbackHarness({ reducedMotion = false } = {}) {
   const basicView = {
     setBpm: vi.fn(), setTap: vi.fn(), setMeterPreset: vi.fn(), beat,
     pendulum: { style: { setProperty: (_, value) => { swing = Number(value); } } },
+    eva: eva ? { update: vi.fn(), destroy: vi.fn() } : null,
   };
   const shell = {
     panels: { basic: {}, settings: {} },
@@ -193,6 +194,7 @@ function playbackHarness({ reducedMotion = false } = {}) {
     },
   };
   const body = lib.index.createMetronomeBody({
+    basicOnly,
     storage, audioLib: { outputManager: { createOutputManager: () => manager } },
     isAllowed: () => true, isDocumentVisible: () => true, hostVisible: () => true,
     now: () => time, utcNow: () => 0, setTimeout: () => 1, clearTimeout: () => {},
@@ -201,9 +203,18 @@ function playbackHarness({ reducedMotion = false } = {}) {
     uuid: () => '00000000-0000-4000-8000-000000000123',
     reducedMotion: () => reducedMotion,
   });
-  body.mount({}, 1);
+  body.mount({}, 1, eva);
   return {
-    body, R, shell, beat, presetStore, basicView, vmContext,
+    body, R, shell, beat, presetStore, basicView, vmContext, storage,
+    compile(transport, end) {
+      const { snapshot, map, revision, originScore, originFrame } = transport.getSegment();
+      return lib.eventCompiler.compile({
+        snapshot, tempoMap: map, revision, origin: { score: originScore, frame: originFrame },
+        sampleRate: 48000, from: originScore, to: end,
+      }).events.map(event => ({
+        offset: event.frame - originFrame, sound: event.soundLevel || event.accentLevel, velocity: event.velocity,
+      }));
+    },
     setTab: (tab) => { currentTab = tab; },
     swing: () => swing,
     drawAt(nextFrame, elapsedMs = 40) {
@@ -220,6 +231,68 @@ function playbackHarness({ reducedMotion = false } = {}) {
     },
   };
 }
+
+it.each(['4/4', '6/8-2'])('通常とEVAで%sの発音時刻・音色・強さが一致する', async (meter) => {
+  const normal = playbackHarness({ basicOnly: true });
+  const eva = playbackHarness({ eva: true });
+  normal.body.handlers.onMeterPreset(meter);
+  eva.body.handlers.onMeterPreset(meter);
+  const expected = normal.compile(await normal.start(), normal.R.make(2, 1));
+  expect(expected.length).toBeGreaterThan(1);
+  expect(eva.compile(await eva.start(), eva.R.make(2, 1))).toEqual(expected);
+});
+
+it.each([['3/4', 1310], ['6/8-2', 873]])('EVAの拍子なしから%sに復帰する', async (meter, bpmTenths) => {
+  const h = playbackHarness({ eva: true, reducedMotion: true });
+  h.body.handlers.onMeterPreset(meter);
+  h.body.handlers.onMeterPreset('unaccented');
+  await h.body.api.setDraft({ bpmTenths: 1310 }, 'tempo');
+  const transport = await h.start();
+  expect(transport.getSnapshot().unaccented).toBe(true);
+  const origin = transport.getSegment().originFrame;
+  const clicks = h.compile(transport, h.R.make(3, 4));
+  expect(clicks).toEqual([0, 1, 2].map(beat => ({
+    offset: Math.round(beat * 48000 * 60 / 131), sound: 'pulse', velocity: 0.7,
+  })));
+  expect(JSON.parse(h.storage.setItem.mock.lastCall[1]).settings.lastBasic)
+    .toMatchObject({ meterPreset: meter, bpmTenths });
+  h.drawAt(origin);
+  expect(h.basicView.eva.update).toHaveBeenLastCalledWith(expect.objectContaining({
+    offsets: [0], index: 0, unaccented: true, reduced: true,
+  }));
+  h.body.leave('navigate');
+  h.body.mount({}, 3, false);
+  expect(h.body.api.getDraft()).toMatchObject({ meterPreset: meter, bpmTenths });
+  const removeGuard = h.body.api.addEditGuard(() => ({ ok: false }));
+  await expect(h.body.api.setDraft({ bpmTenths: bpmTenths + 10 }, 'tempo'))
+    .resolves.toMatchObject({ ok: false, code: 'guard' });
+  expect(h.body.api.getDraft()).toMatchObject({ meterPreset: meter, bpmTenths });
+  removeGuard();
+  const restored = await h.start();
+  expect(restored.getSnapshot().unaccented).toBeUndefined();
+  expect(restored.getSnapshot().firstBeatTone).toBe(true);
+  const normal = playbackHarness({ basicOnly: true });
+  normal.body.handlers.onMeterPreset(meter);
+  await normal.body.api.setDraft({ bpmTenths }, 'tempo');
+  const expected = normal.compile(await normal.start(), normal.R.make(3, 2));
+  expect(expected[0]).toMatchObject({ sound: 'group' });
+  expect(h.compile(restored, h.R.make(3, 2))).toEqual(expected);
+});
+
+it('直前の通常拍子がない場合は4/4で通常画面を開く', async () => {
+  const h = playbackHarness({ eva: true });
+  const changed = await h.body.api.setDraft({
+    meterPreset: 'unaccented', meter: [1, 4], groups: [1],
+    accent: { group: [1], pulse: [1], subdivision: 0.35 }, bpmTenths: 1130,
+  });
+  expect(changed.ok).toBe(true);
+  h.body.leave('navigate');
+  h.body.mount({}, 3, false);
+  expect(h.body.api.getDraft()).toMatchObject({ meterPreset: '4/4', meter: [4, 4], bpmTenths: 1130 });
+  const transport = await h.start();
+  expect(transport.getSnapshot().firstBeatTone).toBe(true);
+  expect(transport.getSnapshot().unaccented).toBeUndefined();
+});
 
 it('TAPで丸めたテンポを内部値にも適用し、範囲外の推定値は適用しない', () => {
   const h = playbackHarness();

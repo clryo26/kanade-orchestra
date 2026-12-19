@@ -19,21 +19,29 @@ def principal_key(device: dict[str, Any]) -> str | None:
     return None
 
 
-def theme_for_device(device: dict[str, Any], *, db_mode: bool, fallback: bool = False) -> str | None:
+def theme_for_device(device: dict[str, Any], *, db_mode: bool, fallback: bool = False) -> dict[str, str | None]:
     if fallback:
-        return None
+        return {"theme": None}
     if not db_mode:
-        return "normal" if local_json_fallback_enabled() else None
+        return {"theme": "normal" if local_json_fallback_enabled() else None}
     key = principal_key(device)
     if key is None:
-        return None
+        return {"theme": None}
     try:
-        return repository.load_theme(get_current_tenant_id(), key)
+        theme, display = repository.load_theme(get_current_tenant_id(), key)
+        return {**theme_response(theme, display)}
     except Exception:
-        return None
+        return {"theme": None}
 
 
-def save_device_theme(device: dict[str, Any], generation_header: str, theme: str, *, db_mode: bool) -> str:
+def theme_response(theme: str, display: str) -> dict[str, str]:
+    return {"theme": theme, "metronome_display": display} if theme == "eva" else {"theme": theme}
+
+
+def save_device_theme(
+    device: dict[str, Any], generation_header: str, theme: str | None = None, *,
+    db_mode: bool, metronome_display: str | None = None,
+) -> dict[str, str]:
     key = principal_key(device)
     generation = instant_or_none(generation_header)
     current = instant_or_none(device.get("authenticated_at") or device.get("created_at"))
@@ -41,11 +49,17 @@ def save_device_theme(device: dict[str, Any], generation_header: str, theme: str
         raise HTTPException(status_code=409, detail="認証状態が変わりました。設定画面を開き直してください。")
     if not db_mode:
         raise HTTPException(status_code=503, detail="画面テーマの保存にはPostgreSQLが必要です。")
+    if metronome_display is not None and device.get("member_id") is None:
+        raise HTTPException(status_code=403, detail="団員本人の端末で設定してください。")
     try:
-        return repository.save_theme(get_current_tenant_id(), key, device, generation, theme)
+        return theme_response(*repository.save_theme(
+            get_current_tenant_id(), key, device, generation, theme=theme, metronome_display=metronome_display,
+        ))
     except repository.ThemeSessionChanged:
         raise HTTPException(status_code=409, detail="認証状態が変わりました。設定画面を開き直してください。") from None
     except repository.ThemeAccessExpired:
         raise HTTPException(status_code=403, detail="利用期限が切れています。") from None
+    except repository.ThemeNotEva:
+        raise HTTPException(status_code=409, detail="画面テーマをEVAに設定してください。") from None
     except Exception:
         raise HTTPException(status_code=503, detail="画面テーマを保存できませんでした。再試行してください。") from None

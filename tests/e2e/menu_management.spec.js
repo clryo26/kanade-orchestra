@@ -48,6 +48,36 @@ async function openManagement(page) {
   await expect(page.locator('#systemMenuManagementSaveBtn')).toBeEnabled();
 }
 
+for (const [width, tuner, metro] of [1440, 390].flatMap(width =>
+  [false, true].flatMap(tuner => [false, true].map(metro => [width, tuner, metro])))) {
+  test(`EVA equipment at ${width}px with tuner=${tuner}, metronome=${metro}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await prepare(page, { theme: 'eva', visibility: { 'member-tuner': tuner, 'member-metronome': metro } });
+    await expect(page.locator('#evaDashboard')).toBeVisible();
+    const equipment = page.locator('#evaEquipment');
+    const expected = [tuner && '音程測定', metro && '速度基準'].filter(Boolean);
+    await expect(equipment.locator('button')).toHaveCount(expected.length);
+    if (!expected.length) {
+      await expect(equipment).toBeHidden();
+      await expect(page.locator('#evaSidebar h3, #portalDrawerMenu h3').filter({ hasText: /^道具$/ })).toHaveCount(0);
+      return;
+    }
+    await expect(page.locator('.eva-operation-bar + #evaEquipment')).toBeVisible();
+    await expect(equipment.getByRole('heading')).toHaveText('装備機材');
+    await expect(equipment.getByRole('button')).toHaveText(expected);
+    await expect(page.locator('#portalHomeMenu h3').filter({ hasText: /^ツール$/ })).toHaveCount(1);
+    if (width === 390) await page.locator('#portalDrawerToggle').click();
+    const menu = page.locator(width === 390 ? '#portalDrawerMenu' : '#evaSidebar');
+    await expect(menu.getByRole('heading', { name: '道具', exact: true })).toBeVisible();
+    if (width === 390) await page.locator('#portalDrawerClose').click();
+    for (const name of expected) {
+      await equipment.getByRole('button', { name, exact: true }).click();
+      await expect(page.locator(name === '音程測定' ? '#memberTunerTab' : '#memberMetronomeTab')).toBeVisible();
+      await page.locator('.navbar-brand').click();
+    }
+  });
+}
+
 test('bulk save changes only shared main menus and persists for another user', async ({ page, browser }) => {
   const state = { visibility: Object.fromEntries(catalog.map((item) => [item.key, true])) };
   await prepare(page, state);

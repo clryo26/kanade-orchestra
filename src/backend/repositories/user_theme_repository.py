@@ -17,24 +17,29 @@ class ThemeAccessExpired(Exception):
     pass
 
 
+class ThemeNotEva(Exception):
+    pass
+
+
 def _connection():
     return psycopg.connect(db_connection_string(), autocommit=False, connect_timeout=5)
 
 
-def load_theme(organization_id: str, principal_key: str) -> str:
+def load_theme(organization_id: str, principal_key: str) -> tuple[str, str]:
     with _connection() as conn, conn.cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '5s'")
         cur.execute(
-            "SELECT theme FROM user_theme_preferences WHERE organization_id = %s AND principal_key = %s",
+            "SELECT theme, metronome_display FROM user_theme_preferences WHERE organization_id = %s AND principal_key = %s",
             (organization_id, principal_key),
         )
-        row = cast(tuple[str] | None, cur.fetchone())
-        return row[0] if row else "normal"
+        row = cast(tuple[str, str] | None, cur.fetchone())
+        return row if row else ("normal", "radar")
 
 
 def save_theme(
-    organization_id: str, principal_key: str, device: dict[str, Any], generation: datetime, theme: str,
-) -> str:
+    organization_id: str, principal_key: str, device: dict[str, Any], generation: datetime,
+    *, theme: str | None = None, metronome_display: str | None = None,
+) -> tuple[str, str]:
     with _connection() as conn, conn.cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '5s'")
         # Lock the same session row that login replaces. PostgreSQL rechecks
@@ -63,13 +68,24 @@ def save_theme(
                 raise ThemeSessionChanged
             if member_access_expired({"permission": member[0], "system_access_until": member[1]}):
                 raise ThemeAccessExpired
-        cur.execute(
-            """INSERT INTO user_theme_preferences (organization_id, principal_key, theme)
-               VALUES (%s, %s, %s)
-               ON CONFLICT (organization_id, principal_key) DO UPDATE SET theme = EXCLUDED.theme
-               RETURNING theme""",
-            (organization_id, principal_key, theme),
-        )
-        saved = cast(tuple[str], cur.fetchone())[0]
+        if theme is not None:
+            cur.execute(
+                """INSERT INTO user_theme_preferences (organization_id, principal_key, theme)
+                   VALUES (%s, %s, %s)
+                   ON CONFLICT (organization_id, principal_key) DO UPDATE SET theme = EXCLUDED.theme
+                   RETURNING theme, metronome_display""",
+                (organization_id, principal_key, theme),
+            )
+        else:
+            # Check the saved theme in the write to serialize with changes on other devices.
+            cur.execute(
+                """UPDATE user_theme_preferences SET metronome_display = %s
+                   WHERE organization_id = %s AND principal_key = %s AND theme = 'eva'
+                   RETURNING theme, metronome_display""",
+                (metronome_display, organization_id, principal_key),
+            )
+        saved = cast(tuple[str, str] | None, cur.fetchone())
+        if saved is None:
+            raise ThemeNotEva
         conn.commit()
         return saved

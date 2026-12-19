@@ -174,11 +174,6 @@ function applyPortalAuthDevice(device, themeRevision) {
     const previousIdentity = typeof portalCacheIdentity === 'function' ? portalCacheIdentity() : '';
     const generation = device.authenticated_at || device.created_at || '';
     const generationChanged = generation !== (appState.portalAuthGeneration || '');
-    if (generationChanged && !memberChanged && typeof resetPortalTheme === 'function') {
-        const published = appState.portalTheme?.published;
-        resetPortalTheme();
-        if (published) portalThemeState().published = true;
-    }
     appState.portalAuthGeneration = generation;
     appState.portalAuthVerified = true;
     appState.lastPortalSessionVerifiedAt = Date.now();
@@ -189,6 +184,13 @@ function applyPortalAuthDevice(device, themeRevision) {
     appState.currentUserHiddenUser = Boolean(device.hidden_user);
     appState.currentUserIsRecordingManager = Boolean(device.is_recording_manager);
     appState.currentUserIsSheetManager = Boolean(device.is_sheet_manager);
+    if (generationChanged && !memberChanged && typeof resetPortalTheme === 'function') {
+        const published = appState.portalTheme?.published;
+        // The same member stays on this page. Reopen any visible EVA tool
+        // under the new generation even when the response has no theme.
+        resetPortalTheme(true);
+        if (published) portalThemeState().published = true;
+    }
     localStorage.setItem(window.portalRuntimeContext.PORTAL_AUTH_KEY, 'true');
     if (typeof window.resetPortalRequestWaits === 'function' && typeof portalCacheIdentity === 'function'
         && previousIdentity !== portalCacheIdentity()) window.resetPortalRequestWaits();
@@ -199,7 +201,7 @@ function applyPortalAuthDevice(device, themeRevision) {
         window.location.reload();
         return;
     }
-    if (typeof receivePortalTheme === 'function') receivePortalTheme(device.theme, generationChanged ? undefined : themeRevision);
+    if (typeof receivePortalTheme === 'function') receivePortalTheme(device.theme, generationChanged ? undefined : themeRevision, device.metronome_display);
     if (typeof window.portalFileOperationsResume === 'function') void window.portalFileOperationsResume();
 }
 

@@ -19,13 +19,16 @@ def theme_db(backend_env, monkeypatch):
     monkeypatch.setattr(backend_env, "db_touch_auth_device", lambda *_: dict(DEVICE))
     monkeypatch.setattr(auth_api, "get_device_auth", lambda _: dict(DEVICE))
     themes = {}
-    monkeypatch.setattr(service.repository, "load_theme", lambda org, key: themes.get((org, key), "normal"))
+    monkeypatch.setattr(service.repository, "load_theme", lambda org, key: themes.get((org, key), ("normal", "radar")))
 
-    def save(org, key, device, generation, theme):
+    def save(org, key, device, generation, *, theme=None, metronome_display=None):
         assert device == DEVICE
         assert generation == service.instant_or_none(GENERATION)
-        themes[org, key] = theme
-        return theme
+        old_theme, old_display = themes.get((org, key), ("normal", "radar"))
+        if metronome_display is not None and old_theme != "eva":
+            raise service.repository.ThemeNotEva
+        themes[org, key] = (theme or old_theme, metronome_display or old_display)
+        return themes[org, key]
 
     monkeypatch.setattr(service.repository, "save_theme", save)
     return themes
@@ -37,7 +40,7 @@ def test_theme_is_private_and_revalidated(client, theme_db):
         assert "theme" not in client.get(path, headers=headers).json()["device"]
     assert client.get(path, headers=HEADERS).json()["device"]["theme"] == "normal"
     saved = client.put("/api/auth/theme", headers=HEADERS, json={"theme": "eva"})
-    assert saved.json() == {"theme": "eva"}
+    assert saved.json() == {"theme": "eva", "metronome_display": "radar"}
     assert saved.headers["cache-control"] == "no-store"
     rechecked = client.get(path, headers={**HEADERS, "If-None-Match": '"old"'})
     assert rechecked.status_code == 200
@@ -60,6 +63,27 @@ def test_rejects_unauthenticated_terminal(client):
     result = client.put("/api/auth/theme", json={"theme": "eva"})
     assert result.status_code == 401
     assert result.headers["cache-control"] == "no-store"
+
+
+def test_metronome_display_requires_current_eva_session(client, theme_db, monkeypatch):
+    path = "/api/auth/theme/metronome-display"
+    scope = {"metronome_display": "scope"}
+    assert client.put(path, json=scope).status_code == 401
+    assert client.put(path, headers=HEADERS, json=scope).status_code == 409
+    assert client.put(path, headers=HEADERS, json={"metronome_display": "other"}).status_code == 422
+    assert client.put(path, headers=HEADERS, json={**scope, "member_id": 8}).status_code == 422
+    assert client.put("/api/auth/theme", headers=HEADERS, json={"theme": "eva"}).status_code == 200
+    assert client.put(path, headers={**HEADERS, "X-Auth-Generation": "old"}, json=scope).status_code == 409
+    assert client.put(path, headers=HEADERS, json=scope).json() == {"theme": "eva", **scope}
+    assert client.get("/api/auth/devices/theme-browser", headers=HEADERS).json()["device"]["metronome_display"] == "scope"
+    assert "metronome_display" not in client.get("/api/auth/devices/theme-browser").json()["device"]
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("test write failure")
+
+    monkeypatch.setattr(service.repository, "save_theme", unavailable)
+    assert client.put(path, headers=HEADERS, json={"metronome_display": "radar"}).status_code == 503
+    assert theme_db["default", "member:7"] == ("eva", "scope")
 
 
 def test_theme_is_absent_from_password_setup_and_device_list(client, backend_env, seed_device_fn):
@@ -95,7 +119,7 @@ def test_expired_and_old_generations_are_rejected(client, theme_db, monkeypatch)
 
     monkeypatch.setattr(auth_api, "get_device_auth", expired)
     assert client.put("/api/auth/theme", headers=HEADERS, json={"theme": "normal"}).status_code == 403
-    assert list(theme_db.values()) == ["eva"]
+    assert list(theme_db.values()) == [("eva", "radar")]
 
 
 def test_successful_check_with_theme_database_unavailable(client, theme_db, monkeypatch):
@@ -107,6 +131,7 @@ def test_successful_check_with_theme_database_unavailable(client, theme_db, monk
     assert check.status_code == 200
     assert check.json()["authenticated"] is True
     assert check.json()["device"]["theme"] is None
+    assert "metronome_display" not in check.json()["device"]
 
 
 def test_login_returns_latest_theme_and_fallback_preserves_auth(client, backend_env, theme_db, monkeypatch):
@@ -114,7 +139,7 @@ def test_login_returns_latest_theme_and_fallback_preserves_auth(client, backend_
               "password": backend_env.hash_password("theme-test-password"), "permission": "一般"}
     monkeypatch.setattr(backend_env, "db_load_json_data", lambda _: [member])
     monkeypatch.setattr(backend_env, "db_record_login", lambda payload: {**payload, "authenticated_at": GENERATION})
-    theme_db["default", "member:7"] = "eva"
+    theme_db["default", "member:7"] = ("eva", "scope")
     credentials = {"name": member["name"], "part": member["part"], "password": "theme-test-password",
                    "device_id": DEVICE["device_id"]}
     login = client.post("/api/auth/portal-login", json=credentials)
@@ -122,6 +147,7 @@ def test_login_returns_latest_theme_and_fallback_preserves_auth(client, backend_
     assert login.headers["cache-control"] == "no-store"
     assert login.json()["authenticated_at"] == GENERATION
     assert login.json()["theme"] == "eva"
+    assert login.json()["metronome_display"] == "scope"
 
     def unavailable(*_):
         raise RuntimeError("test session failure")
@@ -131,6 +157,7 @@ def test_login_returns_latest_theme_and_fallback_preserves_auth(client, backend_
     login = client.post("/api/auth/portal-login", json=credentials)
     assert login.json()["authenticated"] is True
     assert login.json()["auth_device_fallback"] is True
+    assert "metronome_display" not in login.json()
     assert login.json()["theme"] is None
 
 
@@ -138,7 +165,7 @@ def test_fallback_and_changed_session_use_final_response(client, backend_env, th
     checks = iter([dict(DEVICE), {**DEVICE, "member_id": 8}])
     monkeypatch.setattr(backend_env, "db_load_auth_device", lambda _: next(checks))
     monkeypatch.setattr(backend_env, "db_touch_auth_device", lambda *_: None)
-    theme_db["default", "member:8"] = "eva"
+    theme_db["default", "member:8"] = ("eva", "scope")
     check = client.get("/api/auth/devices/theme-browser", headers=HEADERS).json()
     assert check["device"]["member_id"] == 8
     assert check["device"]["theme"] == "eva"
@@ -163,7 +190,7 @@ def test_session_read_failure_keeps_fallback_authentication(client, backend_env,
         auth_api, "fallback_auth_device",
         lambda device_id: dict(DEVICE) if device_id == DEVICE["device_id"] else None,
     )
-    theme_db["default", "member:7"] = "eva"
+    theme_db["default", "member:7"] = ("eva", "scope")
     path = f"/api/auth/devices/{DEVICE['device_id']}"
 
     owner = client.get(path, headers=HEADERS)
@@ -188,6 +215,10 @@ def test_new_login_extra_local_mode_and_hidden_principal(client, backend_env):
     payload = login.json()
     assert payload["permission"] == "エキストラ"
     assert payload["theme"] == "normal"
+    assert "metronome_display" not in payload
+    assert client.put("/api/auth/theme/metronome-display", headers={
+        "X-Device-Id": "extra-theme", "X-Auth-Generation": payload["authenticated_at"],
+    }, json={"metronome_display": "scope"}).status_code == 503
     result = client.put("/api/auth/theme", headers={
         "X-Device-Id": "extra-theme", "X-Auth-Generation": payload["authenticated_at"],
     }, json={"theme": "eva"})

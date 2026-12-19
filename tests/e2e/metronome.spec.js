@@ -533,6 +533,96 @@ const launcherScript = 'script[src*="/metronome/launcher.js?"]';
 const bodyScript = 'script[src*="/metronome/index.js?"]';
 const metronomeStyle = 'link[href*="/metronome.css?"]';
 
+for (const width of [1440, 390]) {
+  test(`member EVA displays the same transport and restores meter at ${width}px`, async ({ page }) => {
+    test.setTimeout(60000);
+    await page.setViewportSize({ width, height: 850 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const requested = [];
+    page.on('request', request => {
+      if (request.url().includes('/metronome/eva_view.js')) requested.push(request.url());
+    });
+    await installPortalApiMocks(page, { permission: '一般' });
+    await page.route('https://fonts.googleapis.com/**', route => route.abort());
+    const device = { member_id: 1, member_name: '団員テスト', member_part: 'Violin',
+      permission: '一般', authenticated_at: '2026-12-20T00:00:00+09:00', theme: 'normal' };
+    await page.route('**/api/auth/portal-login', route => route.fulfill({ json: { authenticated: true, ...device } }));
+    await page.route('**/api/auth/devices/*', route => route.fulfill({ json: { authenticated: true, device } }));
+    const writes = [];
+    await page.route('**/api/auth/theme/metronome-display', async route => {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      await route.fulfill({ json: { theme: 'eva', ...body } });
+    });
+    await login(page);
+    await memberEntry(page).click();
+    await expect(memberHost(page).locator('[data-metronome-root]')).toBeVisible();
+    expect(requested).toEqual([]);
+    await page.locator('.navbar-brand').click();
+    device.theme = 'eva';
+    await page.evaluate(() => receivePortalTheme('eva'));
+    expect(requested).toEqual([]);
+    await page.getByRole('button', { name: '速度基準', exact: true }).click();
+    const host = memberHost(page);
+    await expect(host.getByRole('radio', { name: '周回レーダー' })).toBeChecked();
+    expect(requested).toHaveLength(1);
+    const meter = host.getByRole('combobox', { name: '拍子' });
+    await meter.selectOption('6/8-2');
+    await meter.selectOption({ label: '拍子なし（強弱なし）' });
+    const bpm = host.locator('[data-metronome-bpm]');
+    await host.locator('[data-metronome-bpm-step="10"]').click();
+    const quarter = Number(await bpm.textContent());
+    await page.evaluate(() => {
+      const lib = window.PortalMetronomeLib;
+      const createTransport = lib.transport.createTransport;
+      lib.transport.createTransport = options => {
+        const transport = createTransport(options);
+        window.testMetronomePlan = () => {
+          const { snapshot, map, revision, originScore, originFrame } = transport.getSegment();
+          const events = lib.eventCompiler.compile({
+            snapshot, tempoMap: map, revision, origin: { score: originScore, frame: originFrame },
+            sampleRate: options.sampleRate, from: originScore,
+            to: lib.rational.add(originScore, lib.rational.make(1, 1)),
+          }).events.map(({ frame, soundId, soundLevel, velocity }) => ({ frame, soundId, soundLevel, velocity }));
+          return { generation: transport.getGeneration(), originFrame, events };
+        };
+        return transport;
+      };
+    });
+    await host.locator('[data-metronome-play]').click();
+    const chip = host.locator('[data-metronome-chip-state]');
+    await expect(chip).toHaveText('再生中');
+    const currentBeat = host.locator('.eva-metronome-light.eva-current');
+    await expect(currentBeat).toHaveText('1');
+    await expect(host.locator('.eva-metronome-light.eva-lit')).toHaveCount(1);
+    await expect(host.locator('.eva-metronome-light.eva-downbeat')).toHaveCount(0);
+    await expect(host.locator('.eva-metronome-sweep')).toBeHidden();
+    const radarPlan = await page.evaluate(() => window.testMetronomePlan());
+    expect(radarPlan.events).toHaveLength(4);
+    await host.getByRole('radio', { name: '脈動スコープ' }).check();
+    await expect(host.locator('[data-eva-metronome]')).toHaveAttribute('data-display', 'scope');
+    await expect(chip).toHaveText('再生中');
+    await expect(currentBeat).toHaveText('1');
+    await expect(host.locator('.eva-metronome-light.eva-lit')).toHaveCount(1);
+    await expect(host.locator('.eva-metronome-light.eva-downbeat')).toHaveCount(0);
+    await expect(host.locator('.eva-metronome-sweep')).toBeHidden();
+    await expect.poll(() => writes.length).toBe(1);
+    await expect(host.getByRole('radio', { name: '脈動スコープ' })).toBeEnabled();
+    expect(await page.evaluate(() => window.testMetronomePlan())).toEqual(radarPlan);
+    await page.locator('.navbar-brand').click();
+    device.theme = 'normal';
+    await page.evaluate(() => receivePortalTheme('normal'));
+    await memberEntry(page).click();
+    await expect(meter).toHaveValue('6/8-2');
+    await expect(meter.locator('option[value="unaccented"]')).toHaveCount(0);
+    await expect(bpm).toHaveText(String(Math.round(quarter * 2 / 3)));
+    await expect(host.locator('[data-eva-metronome]')).toHaveCount(0);
+    await host.locator('[data-metronome-play]').click();
+    await expect(chip).toHaveText('再生中');
+    expect(requested).toHaveLength(1);
+  });
+}
+
 async function tapIntervals(scope, interval) {
   await scope.locator('[data-metronome-tap]').evaluate((button, ms) => {
     for (let i = 0; i < 5; i += 1) {

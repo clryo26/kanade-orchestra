@@ -193,7 +193,9 @@ async def portal_login(login: PortalLoginRequest, request: Request) -> dict[str,
         "hidden_user": payload["hidden_user"],
         "auth_device_fallback": used_fallback_session,
         "authenticated_at": payload.get("authenticated_at"),
-        "theme": None if used_fallback_session else theme_for_device(payload, db_mode=persistence_api().db_data_enabled()),
+        **({"theme": None} if used_fallback_session else theme_for_device(
+            payload, db_mode=persistence_api().db_data_enabled(),
+        )),
     }
 
 
@@ -236,7 +238,36 @@ def update_theme(
         raise
     except Exception:
         raise HTTPException(status_code=503, detail="画面テーマを保存できませんでした。再試行してください。") from None
-    return {"theme": save_device_theme(device, generation, payload.theme, db_mode=db_mode)}
+    return save_device_theme(device, generation, payload.theme, db_mode=db_mode)
+
+
+class MetronomeDisplayUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    metronome_display: Literal["radar", "scope"]
+
+
+@router.put("/theme/metronome-display")
+def update_metronome_display(
+    payload: MetronomeDisplayUpdate,
+    x_device_id: str = Header(default="", alias="X-Device-Id"),
+    generation: str = Header(default="", alias="X-Auth-Generation"),
+) -> dict[str, str]:
+    if not x_device_id:
+        raise HTTPException(status_code=401, detail="X-Device-Id is required")
+    try:
+        api = persistence_api()
+        if not api.db_data_enabled():
+            raise HTTPException(status_code=503, detail="表示方式の保存にはPostgreSQLが必要です。")
+        # A fallback session can render the portal, while a preference write
+        # requires a current DB session and is revalidated under the row lock.
+        device = api.db_load_auth_device(x_device_id)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="表示方式を保存できませんでした。再試行してください。") from None
+    if not device:
+        raise HTTPException(status_code=401, detail="Device is not authenticated")
+    return save_device_theme(device, generation, db_mode=True, metronome_display=payload.metronome_display)
 
 
 @router.get("/devices/{device_id}")
@@ -245,7 +276,7 @@ async def get_auth_device(
 ) -> dict[str, Any]:
     def authenticated(device: dict[str, Any], *, fallback: bool = False) -> dict[str, Any]:
         if device_id == x_device_id:
-            device = {**device, "theme": theme_for_device(device, db_mode=db_mode, fallback=fallback)}
+            device = {**device, **theme_for_device(device, db_mode=db_mode, fallback=fallback)}
         return {"authenticated": True, "device": device}
 
     db_mode = False

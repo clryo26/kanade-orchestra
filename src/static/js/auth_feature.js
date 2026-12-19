@@ -10,19 +10,19 @@ function portalThemeState() {
     return appState.portalTheme ??= {
         saved: null, available: false, applied: 'normal', draft: '', saving: false,
         temporaryNormal: false, published: false, assets: null, revision: 0, application: 0,
-        controller: new AbortController(),
+        controller: new AbortController(), metronomeDisplay: 'radar', displaySaving: false,
     };
 }
 
-function resetPortalTheme() {
+function resetPortalTheme(refreshTools = false) {
     appState.portalTheme?.controller.abort();
     appState.portalTheme = null;
-    setPortalThemeAppearance('normal', [], true);
+    setPortalThemeAppearance('normal', [], true, refreshTools);
     window.portalStartup?.clearThemeRetry?.();
     renderPortalThemeSettings();
 }
 
-function setPortalThemeAppearance(theme, fonts = [], authReset = false) {
+function setPortalThemeAppearance(theme, fonts = [], authReset = false, refreshTools = !authReset) {
     const root = typeof document === 'undefined' ? null : document.documentElement;
     if (!root?.setAttribute || !root?.removeAttribute) return;
     const wasEva = root.dataset?.portalTheme === 'eva';
@@ -37,6 +37,9 @@ function setPortalThemeAppearance(theme, fonts = [], authReset = false) {
         syncEvaThemeAppearance(theme === 'eva', authReset);
     } else if (authReset && typeof syncEvaRecordingAppearance === 'function') {
         syncEvaRecordingAppearance(false, true);
+    }
+    if (refreshTools && wasEva !== (theme === 'eva') && typeof syncPortalToolTheme === 'function') {
+        syncPortalToolTheme();
     }
 }
 
@@ -107,7 +110,7 @@ function prepareEvaTheme(state) {
     state.assetAttempt = attempt;
     state.assets = (async () => {
         const fonts = prepareEvaFonts(attempt.signal);
-        if (!await loadThemeStylesheet('/static/css/eva_theme.css?v=20261218-eva-v7-r4', 5000, attempt.signal)) {
+        if (!await loadThemeStylesheet('/static/css/eva_theme.css?v=20261220-r1', 5000, attempt.signal)) {
             cancel();
             if (state.assetAttempt === attempt) state.assets = null;
             return null;
@@ -133,7 +136,7 @@ function applyPortalTheme(state, theme, fonts) {
     renderPortalThemeSettings();
 }
 
-function receivePortalTheme(theme, revision) {
+function receivePortalTheme(theme, revision, metronomeDisplay) {
     if (appState.portalThemeSuspended) return;
     const state = portalThemeState();
     if (revision !== undefined && (revision !== state.revision || state.saving)) return;
@@ -142,6 +145,10 @@ function receivePortalTheme(theme, revision) {
     const previous = state.saved;
     state.available = theme === 'normal' || theme === 'eva';
     if (state.available) state.saved = theme;
+    if (theme === 'eva' && !state.displaySaving) {
+        state.metronomeDisplay = metronomeDisplay === 'scope' ? 'scope' : 'radar';
+        document.dispatchEvent?.(new Event('portal-metronome-display'));
+    }
     if (!state.available || !previouslyAvailable || previous !== state.saved) state.draft = state.saved || '';
     renderPortalThemeSettings();
     if (!state.published || !state.available || state.temporaryNormal) return;
@@ -157,6 +164,40 @@ function receivePortalTheme(theme, revision) {
     }
 }
 
+async function savePortalMetronomeDisplay(display) {
+    const state = appState.portalTheme;
+    const generation = appState.portalAuthGeneration;
+    if (!generation || state?.saved !== 'eva' || state.applied !== 'eva' || state.displaySaving
+        || state.saving || !['radar', 'scope'].includes(display) || state.metronomeDisplay === display) return;
+    state.displaySaving = true;
+    state.pendingDisplay = display;
+    state.revision++;
+    const current = () => appState.portalTheme === state && appState.portalAuthGeneration === generation;
+    renderPortalThemeSettings();
+    document.dispatchEvent(new Event('portal-metronome-display'));
+    try {
+        const response = await fetchWithTimeout('/api/auth/theme/metronome-display', {
+            method: 'PUT', cache: 'no-store', signal: state.controller.signal,
+            headers: { 'Content-Type': 'application/json', 'X-Device-Id': portalDeviceId(), 'X-Auth-Generation': generation },
+            body: JSON.stringify({ metronome_display: display }),
+        }, PORTAL_TIMEOUT_MUTATION);
+        const result = await response.json();
+        if (!current()) return;
+        if (!response.ok || result.metronome_display !== display) throw new Error('save failed');
+        state.metronomeDisplay = display;
+    } catch (_) {
+        if (current()) showAlert('表示方式を保存できませんでした。再試行してください。', 'danger');
+    } finally {
+        state.displaySaving = false;
+        state.pendingDisplay = undefined;
+        state.revision++;
+        if (current()) {
+            renderPortalThemeSettings();
+            document.dispatchEvent(new Event('portal-metronome-display'));
+        }
+    }
+}
+
 function renderPortalThemeSettings(opening = false) {
     const byId = window.portalRuntimeContext.getById;
     const form = byId?.('portalThemeForm');
@@ -166,7 +207,7 @@ function renderPortalThemeSettings(opening = false) {
     const state = appState.portalTheme;
     const generation = appState.portalAuthGeneration || '';
     if (opening && state && !state.saving) state.draft = state.saved || '';
-    const enabled = Boolean(state?.available && !state.saving);
+    const enabled = Boolean(state?.available && !state.saving && !state.displaySaving);
     for (const radio of form.querySelectorAll('input[name="portal-theme"]')) {
         radio.checked = state?.draft === radio.value;
         radio.disabled = !enabled;
@@ -188,7 +229,7 @@ function renderPortalThemeSettings(opening = false) {
 }
 
 async function savePortalTheme(state, generation) {
-    if (!state?.available || state.saving || !state.draft || appState.portalTheme !== state
+    if (!state?.available || state.saving || state.displaySaving || !state.draft || appState.portalTheme !== state
         || (appState.portalAuthGeneration || '') !== generation) return;
     const theme = state.draft;
     const deviceId = portalDeviceId();
@@ -211,6 +252,7 @@ async function savePortalTheme(state, generation) {
             throw new Error(typeof result.detail === 'string' ? result.detail : '画面テーマを保存できませんでした。再試行してください。');
         }
         state.saved = theme;
+        if (theme === 'eva') state.metronomeDisplay = result.metronome_display === 'scope' ? 'scope' : 'radar';
         state.temporaryNormal = false;
         applyPortalTheme(state, theme, fonts);
         showAlert('画面テーマを保存しました', 'success');
@@ -441,7 +483,7 @@ async function handlePortalLogin() {
     appState.portalAuthVerified = true;
     appState.lastPortalSessionVerifiedAt = Date.now();
     localStorage.setItem(PORTAL_AUTH_CHANGE_KEY, window.crypto?.randomUUID?.() || String(Math.random()));
-    receivePortalTheme(result.theme);
+    receivePortalTheme(result.theme, undefined, result.metronome_display);
     try {
         await enterPortal();
     } catch (e) {

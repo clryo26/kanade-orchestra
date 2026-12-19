@@ -1,11 +1,103 @@
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const root = process.cwd();
 const graph = require(path.join(root, 'src/static/js/modules/tuner/graph.js'));
 const spectrogram = require(path.join(root, 'src/static/js/modules/tuner/spectrogram.js'));
+const evaLib = { releases: {} };
+runInNewContext(readFileSync(path.join(root, 'src/static/js/modules/tuner/eva_view.js'), 'utf8'), { PortalTunerLib: evaLib });
+
+describe('EVA measurement', () => {
+  it.each([
+    [0, 'normal', 100], [5, 'normal', 95], [7.7, 'caution', 92.3],
+    [20, 'caution', 80], [20.1, 'warning', 79.9], [50, 'warning', 50], [100, 'warning', 0], [110, 'warning', 0],
+  ])('maps ±%s cent using the original error', (abs, judgment, rate) => {
+    for (const cents of [-abs, abs]) {
+      const reading = evaLib.evaView.readingModel({
+        state: 'locked', cents, frequency: 444, targetNote: { label: 'A4' }, note: { label: 'A♯4' },
+      });
+      expect(reading).toMatchObject({ judgment, cents, note: 'A4', hz: 444 });
+      expect(reading.rate.toFixed(1)).toBe(rate.toFixed(1));
+      expect(reading.angle).toBeCloseTo(cents * 0.06);
+      expect(Math.abs(reading.marker)).toBe(Math.min(abs, 50));
+      if (!abs) expect(evaLib.evaView.waveY(30, 120, reading.angle, 1, 100))
+        .toBe(evaLib.evaView.waveY(30, 120, 0, 1, 100));
+    }
+    expect(evaLib.evaView.readingModel({ state: 'none' })).toBeNull();
+  });
+
+  it('uses measured frequency pairs and preserves gaps', () => {
+    const points = evaLib.evaView.spectrumPoints({
+      frequencies: [-1, 500, 1000, 2500, 3501, 4001],
+      values: [-20, -40, -100, 0, -40, -40],
+      source: [-20, -40, NaN, 0, -40, -40],
+      floor: -80, ceiling: 0, nyquist: 3500,
+    });
+    expect(points).toEqual([null, [500, 50], null, [2500, 100], null, null]);
+    expect(evaLib.evaView.spectrumPoints({
+      frequencies: [25, 4000, 4001], values: [-100, -20, -20], source: [-100, -20, -20],
+      floor: -80, ceiling: 0, nyquist: 24000,
+    })).toEqual([[25, 0], [4000, 75], null]);
+  });
+
+  it.each([false, true])('draws measured waves with reduced motion=%s', (reduced) => {
+    const lib = { releases: {} };
+    runInNewContext(readFileSync(path.join(root, 'src/static/js/modules/tuner/eva_view.js'), 'utf8'), {
+      PortalTunerLib: lib, matchMedia: () => ({ matches: reduced }),
+    });
+    const paths = [];
+    const markers = [];
+    let points;
+    const context = new Proxy({
+      beginPath() { points = []; },
+      moveTo(x, y) { points.push([x, y]); },
+      lineTo(x, y) { points.push([x, y]); },
+      stroke() { if (points.length) paths.push(points); },
+      fill() { markers.push({ color: this.fillStyle, tip: points.at(-1) }); },
+    }, { get: (target, key) => target[key] ?? (() => {}) });
+    const nodes = Object.fromEntries(['alert', 'sync', 'note', 'hz', 'cents'].map(key => [`[data-eva-${key}]`, {}]));
+    const card = { dataset: {}, querySelector: selector => nodes[selector] };
+    const view = lib.evaView.attach({ querySelector: selector => ({
+      '.eva-tuner-reading': card,
+      '.eva-tuner-wave': { clientWidth: 120, getContext: () => context },
+      '[data-tuner-canvas]': { getContext: () => null },
+    })[selector] });
+    const reading = { state: 'locked', frequency: 440, targetNote: { label: 'A4' } };
+    const draw = now => {
+      paths.length = 0;
+      markers.length = 0;
+      view.spectrum({ now });
+      return paths.slice();
+    };
+    view.reading({ ...reading, cents: 0 });
+    const zero = draw(900);
+    for (let band = 0; band < 3; band++) expect(zero[4 * band + 2]).toEqual(zero[4 * band + 3]);
+    expect(markers).toEqual([{ color: '#82ff77', tip: [60, 145] }]);
+    view.reading({ ...reading, cents: -7.7 });
+    expect(card.dataset.judgment).toBe('caution');
+    expect(nodes['[data-eva-sync]'].textContent).toBe('92.3%');
+    expect(nodes['[data-eva-cents]'].textContent).toBe('-7.7 cent');
+    const first = draw(900);
+    expect(first[2]).not.toEqual(first[3]);
+    expect(markers[0].color).toBe('#ffc046');
+    if (reduced) expect(draw(1800)).toEqual(first);
+    else expect(draw(1800)).not.toEqual(first);
+    for (const [cents, x] of [[-110, 22], [110, 98]]) {
+      view.reading({ ...reading, cents });
+      draw(900);
+      expect(markers).toEqual([{ color: '#ff505b', tip: [x, 145] }]);
+      expect(nodes['[data-eva-sync]'].textContent).toBe('0.0%');
+    }
+    view.reading(null);
+    expect(nodes['[data-eva-alert]'].textContent).toBe('未測定');
+    draw(900);
+    expect(markers).toEqual([]);
+  });
+});
 
 function linearLogAxis(range, width) {
   const span = Math.log(range.max / range.min);
