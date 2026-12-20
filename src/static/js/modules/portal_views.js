@@ -501,7 +501,7 @@ function renderEvaHomeStatus(groups) {
             if (evaThemeActive() && portalMenuGroups().some(group => group.items.some(item => item.tab === tab))) {
                 openPortalMenuTab(tab);
             }
-        }, tab));
+        }, tab, true));
     const section = $('evaEquipment');
     if (section) {
         $('evaEquipmentButtons').replaceChildren(...equipment);
@@ -509,11 +509,16 @@ function renderEvaHomeStatus(groups) {
     }
 }
 
-function evaShortcut(label, action, tab) {
+function evaShortcut(label, action, tab, equipment) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'btn btn-outline-primary';
-    button.textContent = label;
+    if (equipment) {
+        button.classList.add('tool');
+        const text = document.createElement('b');
+        text.textContent = label;
+        button.append(text);
+    } else button.textContent = label;
     if (tab) button.dataset.evaShortcut = tab;
     button.addEventListener('click', action);
     return button;

@@ -77,7 +77,7 @@ async function prepare(page, opts = {}) {
   const state = {
     theme: Object.hasOwn(opts, 'theme') ? opts.theme : 'normal',
     assets: [], auth: [], bootstraps: [],
-    display: opts.metronomeDisplay || 'radar', displaySaves: [], generation,
+    display: Object.hasOwn(opts, 'metronomeDisplay') ? opts.metronomeDisplay : 'radar', displaySaves: [], generation,
   };
   const permission = opts.permission || 'エキストラ';
   const deviceId = 'theme-test-browser';
@@ -86,7 +86,7 @@ async function prepare(page, opts = {}) {
     member_part: 'Violin', permission, theme: state.theme,
     is_recording_manager: permission === 'システム管理者',
     is_sheet_manager: permission === 'システム管理者',
-    ...(state.theme === 'eva' ? { metronome_display: state.display } : {}),
+    ...(state.theme === 'eva' && state.display !== undefined ? { metronome_display: state.display } : {}),
   });
   await installPortalApiMocks(page, { permission });
   await page.route('**/api/auth/portal-login', (route) => {
@@ -312,6 +312,22 @@ for (const [width, tuner, metro] of [1440, 390].flatMap(width =>
     await expect(page.locator('.eva-operation-bar + #evaEquipment')).toBeVisible();
     await expect(equipment.getByRole('heading')).toHaveText('装備機材');
     await expect(equipment.getByRole('button')).toHaveText(expected);
+    const labels = equipment.locator('button.tool > b');
+    await expect(labels).toHaveText(expected);
+    const adjacent = await page.locator('.eva-operation-bar').boundingBox();
+    const equipmentBox = await equipment.boundingBox();
+    expect(equipmentBox.x).toBeCloseTo(adjacent.x);
+    expect(equipmentBox.width).toBeCloseTo(adjacent.width);
+    for (const label of await labels.all()) {
+      await expect(label).toHaveCSS('font-weight', '800');
+      await expect(label).toHaveCSS('font-size', '16px');
+      await expect(label).toHaveCSS('font-family', /Shippori Mincho B1.*Yu Mincho.*Hiragino Mincho ProN.*Noto Serif CJK JP/);
+      expect((await label.locator('..').boundingBox()).height).toBeGreaterThanOrEqual(44);
+    }
+    if (width === 390 && expected.length === 2) {
+      const [first, second] = await equipment.getByRole('button').all();
+      expect((await first.boundingBox()).y).toBe((await second.boundingBox()).y);
+    }
     await expect(page.locator('#portalHomeMenu h3').filter({ hasText: /^ツール$/ })).toHaveCount(1);
     if (width === 390) await page.locator('#portalDrawerToggle').click();
     const menu = page.locator(width === 390 ? '#portalDrawerMenu' : '#evaSidebar');
@@ -377,6 +393,36 @@ for (const width of [1440, 390]) {
     await page.getByRole('button', { name: '音程測定', exact: true }).click();
     const evaTuner = tuner.locator('[data-tuner-root][data-eva-tuner]');
     await expect(evaTuner).toBeVisible();
+    await expect(evaTuner.locator('.pnl > header > span')).toHaveText(['判定する音', '入力の大きさ', 'スペクトラム', '基準周波数']);
+    await expect(evaTuner.locator('.eva-tuner-reading > div')).toHaveClass(['syncrow', 'al', 'rd', 'twave']);
+    const svg = evaTuner.locator('svg[data-tuner-canvas]');
+    const harmonics = tuner.getByRole('radio', { name: '倍音重視' });
+    const fullRange = tuner.getByRole('radio', { name: '全音域' });
+    await expect(harmonics).toBeChecked();
+    await expect(svg.locator('[data-frequency="500"]')).toHaveText('500 Hz');
+    await expect(svg.locator('[data-frequency="16000"]')).toHaveText('16 kHz');
+    await expect(svg.locator('.spectrum-trace')).toHaveAttribute('d', '');
+    await expect(evaTuner.locator('.lvl i')).toHaveCount(24);
+    const levels = await page.evaluate(() => {
+      const host = document.createElement('div');
+      host.id = 'memberTunerHost';
+      const view = window.PortalTunerLib.view.createTunerView(host, {}, { measureOnly: true });
+      return [
+        { rmsDbfs: -30, ambiguous: true },
+        { rmsDbfs: -45, lowConfidence: true },
+      ].map(level => {
+        view.setLevel(level);
+        return {
+          notes: host.querySelectorAll('[data-tuner-confidence-note], .tuner-level-note').length,
+          lit: host.querySelectorAll('.lvl i.on').length,
+          value: host.querySelector('[data-tuner-level-bar]').getAttribute('aria-valuenow'),
+        };
+      });
+    });
+    expect(levels).toEqual([
+      { notes: 0, lit: 16, value: '-30' },
+      { notes: 0, lit: 12, value: '-45' },
+    ]);
     await expect(tuner.getByText('マイクの使用が許可されていません', { exact: true })).toBeVisible();
     expect((await probe(page)).gum - normalMicRequests).toBe(1);
     await tuner.getByRole('button', { name: 'もう一度試す', exact: true }).click();
@@ -386,8 +432,13 @@ for (const width of [1440, 390]) {
     await expect(reference).toHaveText(normalA4);
     expect((await probe(page)).gum - normalMicRequests).toBe(2);
     await expect(tuner.getByRole('button', { name: '画面いっぱいに表示' })).toHaveCount(0);
-    await tuner.getByRole('radio', { name: '全音域' }).check();
+    await expect.poll(() => evaTuner.locator('.lvl i.on').count()).toBeGreaterThan(0);
+    await fullRange.check();
+    await expect(fullRange).toBeChecked();
+    await expect(svg.locator('[data-frequency="25"]')).toHaveText('25 Hz');
+    await expect(svg.locator('[data-frequency="16000"]')).toHaveText('16 kHz');
     await expect.poll(async () => (await probe(page)).axes.at(-1)).toEqual([25, 16000]);
+    await expect(svg.locator('.spectrum-trace')).toHaveAttribute('d', /^M.+L/);
     const target = tuner.getByLabel('判定する音', { exact: true });
     await target.selectOption('60');
     await expect(tuner.locator('[data-eva-note]')).toHaveText('C4');
@@ -401,12 +452,30 @@ for (const width of [1440, 390]) {
     await expect(tuner.locator('[data-tuner-chip-mic]')).toHaveText('一時停止中');
     await expect(tuner.locator('[data-eva-alert]')).toHaveText('未測定');
     await expectReleased(page);
+    await harmonics.check();
+    await expect(harmonics).toBeChecked();
+    await expect(svg.locator('[data-frequency="25"]')).toHaveCount(0);
+    await expect(svg.locator('[data-frequency="500"]')).toHaveText('500 Hz');
+    await expect(svg.locator('.spectrum-trace')).toHaveAttribute('d', '');
     await tuner.getByRole('button', { name: '測定を再開', exact: true }).click();
     await expect(note).toHaveText('A4');
     await expect(tuner.locator('[data-tuner-chip-mic]')).toHaveText('測定中');
     expect((await probe(page)).gum - normalMicRequests).toBe(3);
+    // Count drawing calls on the live canvas across navigation, even if it is detached.
+    await evaTuner.locator('.eva-tuner-wave').evaluate(canvas => {
+      const ctx = canvas.getContext('2d');
+      const fillRect = ctx.fillRect.bind(ctx);
+      window.evaWaveDraws = 0;
+      ctx.fillRect = (...args) => { window.evaWaveDraws++; fillRect(...args); };
+    });
+    await expect.poll(() => page.evaluate(() => window.evaWaveDraws)).toBeGreaterThan(0);
     await page.locator('.navbar-brand').click();
     await expectReleased(page);
+    expect(await page.evaluate(async () => {
+      const count = window.evaWaveDraws;
+      for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+      return window.evaWaveDraws - count;
+    })).toBe(0);
     await page.evaluate(() => receivePortalTheme('normal'));
     await openMemberTuner(page);
     await expectMemberTone(page);
@@ -426,7 +495,7 @@ for (const width of [1440, 390]) {
     page.on('request', request => {
       if (request.url().includes('/metronome/eva_view.js')) requested.push(request.url());
     });
-    const state = await prepare(page, { permission: '一般' });
+    const state = await prepare(page, { permission: '一般', metronomeDisplay: undefined });
     await login(page);
     await memberEntry(page).click();
     await expect(memberHost(page).locator('[data-metronome-root]')).toBeVisible();
@@ -439,9 +508,25 @@ for (const width of [1440, 390]) {
     const host = memberHost(page);
     await expect(host.getByRole('radio', { name: '周回レーダー' })).toBeChecked();
     expect(requested).toHaveLength(1);
+    const panels = host.locator('.mx > .pnl');
+    await expect(panels.locator(':scope > header')).toHaveText(['リズム', 'テンポ', '設定']);
+    if (width === 390) {
+      const [rhythm, tempo, settings] = await Promise.all([0, 1, 2].map(i => panels.nth(i).boundingBox()));
+      expect(tempo.y).toBeGreaterThanOrEqual(rhythm.y + rhythm.height);
+      expect(settings.y).toBeGreaterThanOrEqual(tempo.y + tempo.height);
+    }
     const meter = host.getByRole('combobox', { name: '拍子' });
+    const visual = host.locator('.eva-metronome-visual');
+    await expect(visual).toHaveAttribute('data-beats', '4');
+    await expect(host.locator('.eva-metronome-light')).toHaveCount(4);
+    await expect(host.locator('.tmp .tempo')).toBeHidden();
+    await expect(host.locator('.eva-metronome-center')).toBeVisible();
+    await meter.selectOption('6/8-6');
+    await expect(host.locator('.eva-metronome-light')).toHaveCount(6);
     await meter.selectOption('6/8-2');
+    await expect(host.locator('.eva-metronome-light')).toHaveCount(2);
     await meter.selectOption({ label: '拍子なし（強弱なし）' });
+    await expect(visual).toHaveAttribute('data-beats', '1');
     const bpm = host.locator('[data-metronome-bpm]');
     const applyTap = host.locator('[data-metronome-tap-apply]');
     await tapIntervals(host, 500);
@@ -450,6 +535,14 @@ for (const width of [1440, 390]) {
     await expect(bpm).toHaveText('120');
     await host.locator('[data-metronome-bpm-step="10"]').click();
     await expect(bpm).toHaveText('130');
+    await expect(host.locator('.eva-metronome-center')).toHaveText('130');
+    for (const [step, tempo] of [[-10, 120], [-1, 119], [1, 120], [10, 130]]) {
+      await host.locator(`[data-metronome-bpm-step="${step}"]`).click();
+      await expect(host.locator('.eva-metronome-center')).toHaveText(String(tempo));
+    }
+    await host.locator('[data-metronome-tap-reset]').click();
+    await expect(applyTap).toBeDisabled();
+    await expect(host.locator('.tapn')).toHaveText('---');
     const volume = host.locator('[data-metronome-volume]');
     await volume.press('Home');
     await volume.press('ArrowRight');
@@ -480,10 +573,18 @@ for (const width of [1440, 390]) {
     await host.locator('[data-metronome-play]').click();
     const chip = host.locator('[data-metronome-chip-state]');
     await expect(chip).toHaveText('再生中');
+    const primary = host.locator('.tmp [data-metronome-pause]');
+    const secondary = host.locator('.tmp [data-metronome-play]');
+    await expect(primary).toHaveText('一時停止');
+    await expect(secondary).toHaveText('停止');
+    const [mainBox, subBox] = await Promise.all([primary.boundingBox(), secondary.boundingBox()]);
+    expect(subBox.x).toBeCloseTo(mainBox.x);
+    expect(subBox.y).toBeGreaterThanOrEqual(mainBox.y + mainBox.height);
+    await expect(secondary).toHaveCSS('background-color', 'rgb(11, 6, 7)');
+    await expect(secondary).toHaveCSS('border-radius', '0px');
     const currentBeat = host.locator('.eva-metronome-light.eva-current');
     await expect(currentBeat).toHaveText('1');
-    await expect(currentBeat).toHaveCSS('color', 'rgb(255, 192, 70)');
-    await expect(host.locator('.eva-metronome-light.eva-lit')).toHaveCount(1);
+    await expect(currentBeat.locator('circle')).toHaveAttribute('fill', '#f08724');
     await expect(host.locator('.eva-metronome-light.eva-downbeat')).toHaveCount(0);
     await expect(host.locator('.eva-metronome-sweep')).toBeHidden();
     const radarPlan = await page.evaluate(() => window.testMetronomePlan());
@@ -496,10 +597,13 @@ for (const width of [1440, 390]) {
     await host.getByRole('radio', { name: '脈動スコープ' }).check();
     await expect(host.locator('[data-eva-metronome]')).toHaveAttribute('data-display', 'scope');
     await expect(chip).toHaveText('再生中');
-    await expect(currentBeat).toHaveText('1');
-    await expect(host.locator('.eva-metronome-light.eva-lit')).toHaveCount(1);
-    await expect(host.locator('.eva-metronome-light.eva-downbeat')).toHaveCount(0);
-    await expect(host.locator('.eva-metronome-sweep')).toBeHidden();
+    await expect(visual.locator('canvas')).toBeVisible();
+    await expect(visual).toHaveAttribute('data-current-beat', '0');
+    await expect(visual).toHaveAttribute('data-unaccented', 'true');
+    await expect(visual).toHaveAttribute('data-moving', 'false');
+    await expect(host.locator('.eva-metronome-center')).toBeHidden();
+    await expect(host.locator('.tmp .tempo')).toHaveText('♩＝130');
+    await expect(bpm).toBeVisible();
     await expect.poll(() => state.displaySaves.length).toBe(1);
     await expect(host.getByRole('radio', { name: '脈動スコープ' })).toBeEnabled();
     expect(await page.evaluate(() => window.testMetronomePlan())).toEqual(radarPlan);
@@ -534,33 +638,101 @@ metronomeTest('EVA radar and scope show the active beat within the same bar', as
   const state = await prepare(page, { theme: 'eva', revisit: true });
   await page.locator('#evaEquipment').getByRole('button', { name: '速度基準' }).click();
   const host = memberHost(page);
+  const visual = host.locator('.eva-metronome-visual');
+  const canvas = visual.locator('canvas');
+  await canvas.evaluate(element => {
+    const ctx = element.getContext('2d');
+    const original = {};
+    for (const method of ['setTransform', 'fillRect', 'fillText', 'clip']) original[method] = ctx[method].bind(ctx);
+    ctx.setTransform = (...args) => {
+      element.testFrame = { beats: [], current: null, scans: 0 };
+      original.setTransform(...args);
+    };
+    let highlightedX;
+    ctx.fillRect = (x, y, width, height) => {
+      if (width === 26 && height === 22) highlightedX = x + width / 2;
+      original.fillRect(x, y, width, height);
+    };
+    ctx.fillText = (text, x, ...args) => {
+      element.testFrame.beats.push(Number(text));
+      if (Math.abs(highlightedX - x) < 0.01) element.testFrame.current = Number(text);
+      highlightedX = undefined;
+      original.fillText(text, x, ...args);
+    };
+    ctx.clip = (...args) => {
+      element.testFrame.scans++;
+      original.clip(...args);
+    };
+  });
+  const scopeFrame = () => canvas.evaluate(element => element.testFrame);
+  await page.evaluate(() => {
+    const lib = window.PortalMetronomeLib;
+    const createTransport = lib.transport.createTransport;
+    lib.transport.createTransport = options => {
+      const transport = createTransport(options);
+      window.testEvaTransport = () => ({
+        position: lib.rational.toNumber(transport.getPosition()),
+        origin: transport.getSegment() ? lib.rational.toNumber(transport.getSegment().originScore) : null,
+      });
+      return transport;
+    };
+  });
+  const transportPosition = () => page.evaluate(() => window.testEvaTransport());
   await host.getByRole('combobox', { name: '拍子' }).selectOption('3/4');
   await host.locator('[data-metronome-play]').click();
-  const visual = host.locator('.eva-metronome-visual');
-  const sampleSecondBeat = async (mode, travel) => {
-    await expect.poll(() => visual.evaluate((element, { mode, travel }) => {
-      const label = element.querySelector('.eva-current text');
-      const sweep = element.querySelector('.eva-metronome-sweep');
-      const transform = sweep?.getAttribute('transform') ?? '';
-      const distance = Number(transform.match(/^(?:rotate|translate)\(([-\d.e+]+) /)?.[1]);
-      const phase = distance / travel;
-      return label?.textContent === '2'
-        && transform.startsWith(mode + '(')
-        && phase >= 1 / 3 && phase < 2 / 3
-        && element.querySelectorAll('.eva-lit').length === 2;
-    }, { mode, travel }), { intervals: [30, 60, 100] }).toBe(true);
-  };
-  await sampleSecondBeat('rotate', 360);
+  await expect.poll(() => visual.evaluate(el => {
+    const rotation = el.querySelector('.eva-metronome-sweep').getAttribute('transform');
+    const degrees = Number(rotation?.slice(7, -1));
+    return el.querySelector('.eva-current text')?.textContent === '2' && degrees >= 120 && degrees < 240;
+  }), { intervals: [30, 60, 100] }).toBe(true);
   await host.getByRole('radio', { name: '脈動スコープ' }).check();
-  await sampleSecondBeat('translate', 672);
+  await expect(canvas).toBeVisible();
+  await expect.poll(async () => {
+    const frame = await scopeFrame();
+    return frame?.current === 2 && frame.scans > 0;
+  }, { intervals: [30, 60, 100] }).toBe(true);
   await expect.poll(() => state.displaySaves).toEqual([{ metronome_display: 'scope' }]);
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await expect(visual.locator('.eva-metronome-sweep')).toBeHidden();
-  await expect(visual.locator('.eva-lit')).toHaveCount(1);
-  await expect(visual.locator('.eva-lit.eva-current')).toHaveCount(1);
+  await expect(visual).toHaveAttribute('data-moving', 'false');
+  await expect.poll(async () => {
+    const frame = await scopeFrame();
+    return frame?.scans === 0 && frame.beats.includes(frame.current);
+  }).toBe(true);
+
+  const primary = host.locator('.tmp [data-metronome-pause]');
+  const secondary = host.locator('.tmp [data-metronome-play]');
+  await expect(secondary).toHaveText('停止');
+  await primary.click();
+  await expect(primary).toHaveText('続きから再生');
+  await expect(secondary).toHaveText('最初から再生');
+  const pausedAt = (await transportPosition()).position;
+  expect(pausedAt).toBeGreaterThan(0);
+  await primary.click();
+  await expect(primary).toHaveText('一時停止');
+  expect((await transportPosition()).origin).toBe(pausedAt);
+  await primary.click();
+  await expect(secondary).toHaveText('最初から再生');
+  await secondary.click();
+  await expect(primary).toHaveText('一時停止');
+  expect((await transportPosition()).origin).toBe(0);
+  await secondary.click();
+  await expect(secondary).toHaveText('再生');
+  await expect(visual).toHaveAttribute('data-current-beat', '');
+  await expect(visual).toHaveAttribute('data-beats', '3');
+  await expect.poll(scopeFrame).toEqual({ beats: [1, 2, 3], current: null, scans: 0 });
+  await host.getByRole('combobox', { name: '拍子' }).selectOption('6/8-6');
+  await expect(visual).toHaveAttribute('data-beats', '6');
+  await expect.poll(scopeFrame).toEqual({ beats: [1, 2, 3, 4, 5, 6], current: null, scans: 0 });
+  await host.getByRole('combobox', { name: '拍子' }).selectOption('6/8-2');
+  await expect(visual).toHaveAttribute('data-beats', '2');
+  await expect.poll(scopeFrame).toEqual({ beats: [1, 2], current: null, scans: 0 });
+  await host.getByRole('combobox', { name: '拍子' }).selectOption('unaccented');
+  await expect.poll(scopeFrame).toEqual({ beats: [1], current: null, scans: 0 });
+  await secondary.click();
+  await expect(visual).toHaveAttribute('data-unaccented', 'true');
+  await expect.poll(scopeFrame).toEqual({ beats: [1], current: 1, scans: 0 });
   await page.locator('.navbar-brand').click();
   await expect(host).toBeHidden();
-  await expect(host.locator('.eva-lit')).toHaveCount(0);
 });
 
 
