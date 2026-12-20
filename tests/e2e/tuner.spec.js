@@ -2161,14 +2161,25 @@ test('member and system views use distinct IDs and keep their respective measure
     return hosts.map((host, index) => {
       const view = window.PortalTunerLib.view.createTunerView(host, {}, { measureOnly: index === 1 });
       view.setStatus({ state: 'paused' });
-      view.setLevel({ ambiguous: true });
+      const levels = [
+        { rmsDbfs: -30, ambiguous: true },
+        { rmsDbfs: -45, lowConfidence: true },
+      ].map(level => {
+        view.setLevel({ thresholdDbfs: -60, ...level });
+        return {
+          notes: host.querySelectorAll('[data-tuner-confidence-note], .tuner-level-note').length,
+          value: host.querySelector('[data-tuner-level-bar]').getAttribute('aria-valuenow'),
+          fill: parseFloat(host.querySelector('[data-tuner-level-fill]').style.width),
+          threshold: parseFloat(host.querySelector('[data-tuner-level-threshold]').style.left),
+        };
+      });
       const refs = [...host.querySelectorAll('[aria-labelledby], label[for]')].flatMap((el) =>
         (el.getAttribute('aria-labelledby') || el.htmlFor).split(/\s+/));
       return {
         ids: [...host.querySelectorAll('[id]')].map((el) => el.id),
         missing: refs.filter((id) => !host.contains(document.getElementById(id))),
         pause: host.querySelector('[data-tuner-status-detail]').textContent,
-        ambiguous: host.querySelector('[data-tuner-confidence-note]').textContent,
+        levels,
         statusBeforeActions: Boolean(host.querySelector('[data-tuner-status]').compareDocumentPosition(
           host.querySelector('.tuner-measure-actions')) & Node.DOCUMENT_POSITION_FOLLOWING),
       };
@@ -2184,8 +2195,12 @@ test('member and system views use distinct IDs and keep their respective measure
   expect(system.statusBeforeActions).toBe(true);
   expect(system.pause).toBe('ボタンを押すと測定を再開します。再開すると新しい区間として記録します。');
   expect(member.pause).toBe('ボタンを押すと測定を再開します。');
-  expect(system.ambiguous).toBe('基音を特定できない音です（オクターブが曖昧）。表示は参考値で、統計には使いません。');
-  expect(member.ambiguous).toBe('基音を特定できない音です（オクターブが曖昧）。表示は参考値です。');
+  for (const view of views) {
+    expect(view.levels).toEqual([
+      { notes: 0, value: '-30', fill: 66.7, threshold: 33.3 },
+      { notes: 0, value: '-45', fill: 50, threshold: 33.3 },
+    ]);
+  }
 });
 
 test('overlapping browser loads execute the shared scripts once and register both bodies', async ({ page, context }) => {

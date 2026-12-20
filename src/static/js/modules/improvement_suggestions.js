@@ -424,7 +424,7 @@
     // not grow. It must be present before the tuner button is tapped because
     // the tap creates the AudioContext synchronously (iOS Safari). The rev
     // value is maintained by scripts/generate_tuner_release.mjs.
-    var TUNER_LAUNCHER_URL = '/static/js/modules/tuner/launcher.js?rev=t-76d39eb1fe3d';
+    var TUNER_LAUNCHER_URL = '/static/js/modules/tuner/launcher.js?rev=t-bd2c55f842f6';
     var tunerLauncherPromise = null;
 
     function ensureTunerLauncherLoaded() {
@@ -455,7 +455,7 @@
     // tuner launcher. Unlike the tuner, entering the metronome screen needs
     // no audio: its AudioContext is created by its own play button. The rev
     // value is maintained by scripts/generate_metronome_release.mjs.
-    var METRONOME_LAUNCHER_URL = '/static/js/modules/metronome/launcher.js?rev=m-baf1fac08fa9';
+    var METRONOME_LAUNCHER_URL = '/static/js/modules/metronome/launcher.js?rev=m-951898afabf3';
     var metronomeLauncherPromise = null;
 
     function ensureMetronomeLauncherLoaded() {

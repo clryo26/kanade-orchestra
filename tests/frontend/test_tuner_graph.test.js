@@ -13,8 +13,8 @@ runInNewContext(readFileSync(path.join(root, 'src/static/js/modules/tuner/eva_vi
 
 describe('EVA measurement', () => {
   it.each([
-    [0, 'normal', 100], [5, 'normal', 95], [7.7, 'caution', 92.3],
-    [20, 'caution', 80], [20.1, 'warning', 79.9], [50, 'warning', 50], [100, 'warning', 0], [110, 'warning', 0],
+    [0, 'normal', 100], [5, 'normal', 95], [5.01, 'caution', 94.99], [7.7, 'caution', 92.3],
+    [20, 'caution', 80], [20.01, 'warning', 79.99], [50, 'warning', 50], [100, 'warning', 0], [110, 'warning', 0],
   ])('maps ±%s cent using the original error', (abs, judgment, rate) => {
     for (const cents of [-abs, abs]) {
       const reading = evaLib.evaView.readingModel({
@@ -24,8 +24,6 @@ describe('EVA measurement', () => {
       expect(reading.rate.toFixed(1)).toBe(rate.toFixed(1));
       expect(reading.angle).toBeCloseTo(cents * 0.06);
       expect(reading.marker).toBe(Math.max(-50, Math.min(50, cents)));
-      if (!abs) expect(evaLib.evaView.waveY(30, 120, reading.angle, 1, 100))
-        .toBe(evaLib.evaView.waveY(30, 120, 0, 1, 100));
     }
     expect(evaLib.evaView.readingModel({ state: 'none' })).toBeNull();
   });
@@ -35,17 +33,18 @@ describe('EVA measurement', () => {
       frequencies: [-1, 500, 1000, 2500, 3500, 3501, 4001],
       values: [-20, -40, -100, 0, -20, -40, -40],
       source: [-20, -40, NaN, 0, -20, -40, -40],
-      floor: -80, ceiling: 0, nyquist: 3500,
+      floor: -80, ceiling: 0, nyquist: 3500, range: graph.DISPLAY_RANGES.harmonics,
     });
     expect(points).toEqual([null, [500, 50], null, [2500, 100], [3500, 75], null, null]);
     expect(evaLib.evaView.spectrumPoints({
-      frequencies: [25, 4000, 4001], values: [-100, -20, -20], source: [-100, -20, -20],
-      floor: -80, ceiling: 0, nyquist: 24000,
-    })).toEqual([[25, 0], [4000, 75], null]);
+      frequencies: [24, 25, 4000, 4001, 16000, 16001],
+      values: [-100, -100, -20, -20, -40, -40], source: [-100, -100, -20, -20, -40, -40],
+      floor: -80, ceiling: 0, nyquist: 24000, range: graph.DISPLAY_RANGES.full,
+    })).toEqual([null, [25, 0], [4000, 75], [4001, 75], [16000, 50], null]);
   });
 
-  it.each([false, true])('draws measured waves with reduced motion=%s', (reduced) => {
-    const lib = { releases: {} };
+  it.each([false, true])('draws layered waves and the active SVG axis with reduced motion=%s', (reduced) => {
+    const lib = { releases: {}, graph };
     runInNewContext(readFileSync(path.join(root, 'src/static/js/modules/tuner/eva_view.js'), 'utf8'), {
       PortalTunerLib: lib, matchMedia: () => ({ matches: reduced }),
     });
@@ -56,45 +55,90 @@ describe('EVA measurement', () => {
       beginPath() { points = []; },
       moveTo(x, y) { points.push([x, y]); },
       lineTo(x, y) { points.push([x, y]); },
-      stroke() { if (points.length) paths.push(points); },
-      fill() { markers.push({ color: this.fillStyle, tip: points.at(-1) }); },
+      stroke() { if (points.length === 97) paths.push(points); },
+      fill() { markers.push({ color: this.fillStyle, tip: points[0] }); },
     }, { get: (target, key) => target[key] ?? (() => {}) });
-    const nodes = Object.fromEntries(['alert', 'sync', 'note', 'hz', 'cents'].map(key => [`[data-eva-${key}]`, {}]));
-    const card = { dataset: {}, querySelector: selector => nodes[selector] };
+    function element() {
+      return {
+        children: [], attrs: {}, nextElementSibling: {},
+        setAttribute(key, value) { this.attrs[key] = value; },
+        replaceChildren() { this.children = []; },
+        append(node) { this.children.push(node); },
+      };
+    }
+    const svg = Object.assign(element(), { clientWidth: 320, ownerDocument: { createElementNS: element } });
+    const card = { dataset: {} };
+    const nodes = Object.fromEntries(['alert', 'alert-en', 'sync', 'note', 'hz', 'cents'].map(key => [`[data-eva-${key}]`, element()]));
     const view = lib.evaView.attach({ querySelector: selector => ({
-      '.eva-tuner-reading': card,
-      '.eva-tuner-wave': { clientWidth: 120, getContext: () => context },
-      '[data-tuner-canvas]': { getContext: () => null },
+      ...nodes, '.eva-tuner-reading': card, '.lvl': { querySelectorAll: () => [] },
+      '.eva-tuner-wave': { clientWidth: 120, clientHeight: 190, getContext: () => context },
+      '[data-tuner-canvas]': svg,
     })[selector] });
     const reading = { state: 'locked', frequency: 440, targetNote: { label: 'A4' } };
-    const draw = now => {
+    const draw = (now, id = 'harmonics', data = {}) => {
       paths.length = 0;
       markers.length = 0;
-      view.spectrum({ now });
+      view.spectrum({ now, range: graph.DISPLAY_RANGES[id], ...data });
       return paths.slice();
     };
+    const labels = () => svg.children.filter(node => node.attrs['data-frequency']);
+    const trace = () => svg.children.find(node => node.attrs.class === 'spectrum-trace').attrs.d;
+    const sync = nodes['[data-eva-sync]'];
+    for (const [cents, alert, english, rate] of [
+      [0, '正常', 'PITCH SYNCHRONIZED', '100.0'],
+      [7.7, '注意', 'PITCH DEVIATION - CAUTION', '92.3'],
+      [100, '警告', 'PITCH DEVIATION - WARNING', '0.0'],
+    ]) {
+      view.reading({ ...reading, cents });
+      expect(nodes['[data-eva-alert]'].textContent).toBe(alert);
+      expect(nodes['[data-eva-alert-en]'].textContent).toBe(english);
+      expect(sync.textContent).toBe(rate);
+      expect(sync.nextElementSibling.hidden).toBe(false);
+    }
     view.reading({ ...reading, cents: 0 });
     const zero = draw(900);
-    for (let band = 0; band < 3; band++) expect(zero[4 * band + 2]).toEqual(zero[4 * band + 3]);
-    expect(markers).toEqual([{ color: '#82ff77', tip: [60, 145] }]);
+    expect(zero.slice(3, 6)).toEqual(zero.slice(6, 9));
+    expect(markers).toEqual([{ color: '#5ee39b', tip: [60, 157] }]);
+    expect(labels().map(node => node.textContent).at(0)).toBe('500 Hz');
+    expect(labels().map(node => node.textContent).at(-1)).toBe('16 kHz');
     view.reading({ ...reading, cents: -7.7 });
     expect(card.dataset.judgment).toBe('caution');
-    expect(nodes['[data-eva-sync]'].textContent).toBe('92.3%');
-    expect(nodes['[data-eva-cents]'].textContent).toBe('-7.7 cent');
+    expect(nodes['[data-eva-sync]'].textContent).toBe('92.3');
+    expect(nodes['[data-eva-cents]'].textContent).toBe('-7.7');
     const first = draw(900);
-    expect(first[2]).not.toEqual(first[3]);
-    expect(markers[0].color).toBe('#ffc046');
+    expect(first.slice(6, 9)).not.toEqual(first.slice(9, 12));
+    expect(markers[0].color).toBe('#f08724');
     if (reduced) expect(draw(1800)).toEqual(first);
     else expect(draw(1800)).not.toEqual(first);
-    for (const [cents, x] of [[-110, 22], [110, 98]]) {
+    for (const [cents, x] of [[-110, 7.2], [110, 112.8]]) {
       view.reading({ ...reading, cents });
       draw(900);
-      expect(markers).toEqual([{ color: '#ff505b', tip: [x, 145] }]);
-      expect(nodes['[data-eva-sync]'].textContent).toBe('0.0%');
+      expect(markers[0].color).toBe('#e31c18');
+      expect(markers[0].tip[0]).toBeCloseTo(x);
+      expect(nodes['[data-eva-sync]'].textContent).toBe('0.0');
     }
     view.reading(null);
     expect(nodes['[data-eva-alert]'].textContent).toBe('未測定');
-    draw(900);
+    expect(sync.nextElementSibling.hidden).toBe(true);
+    const data = {
+      frequencies: [500, 1000, 5000, 10000], source: [-20, NaN, -30, -10],
+      values: [-20, -100, -30, -10], floor: -100, ceiling: 0, nyquist: 9000,
+    };
+    draw(900, 'harmonics', data);
+    expect(trace()).toBe('M46.0 41.2M287.8 56.8');
+    const harmonicTrace = trace();
+    draw(900, 'full');
+    expect(labels()[0].textContent).toBe('25 Hz');
+    expect(trace()).toBe('');
+    draw(900, 'full', data);
+    const fullX = hz => (46 + 364 * Math.log(hz / 25) / Math.log(16000 / 25)).toFixed(1);
+    expect(trace()).toBe(`M${fullX(500)} 41.2M${fullX(5000)} 56.8`);
+    const grid = svg.children.filter(node => node.attrs.class === 'spectrum-grid');
+    for (const label of labels()) {
+      expect(grid.some(line => line.attrs.x1 === label.attrs.x && line.attrs.x2 === label.attrs.x)).toBe(true);
+    }
+    draw(900, 'harmonics', data);
+    expect(trace()).toBe(harmonicTrace);
     expect(markers).toEqual([]);
   });
 });
@@ -162,7 +206,7 @@ describe('spectrum display ranges', () => {
 
   it('passes the active axis and decaying levels to the EVA painter', () => {
     const paint = vi.fn();
-    const g = graph.createSpectrumGraph({ getContext: () => ({}) }, { paint });
+    const g = graph.createSpectrumGraph({}, { paint }); // The EVA surface is SVG.
     g.setSession({ floorDb: -80, ceilingDb: 0, nyquist: 3500 });
     g.setSilent(false);
     g.setRange('harmonics', 1);
@@ -181,9 +225,18 @@ describe('spectrum display ranges', () => {
       [500, (data.values[0] + 80) * 100 / 80], null, null,
     ]);
     g.setRange('full', 2);
+    expect(g.setAxis({ axisId: 1, frequencies })).toBe(false);
     expect(g.setSpectrum({ axisId: 1, display: next })).toBe(false);
-    g.draw(140);
+    expect(paint.mock.lastCall[0]).toMatchObject({ range: graph.DISPLAY_RANGES.full, cleared: true });
     expect(evaLib.evaView.spectrumPoints(paint.mock.lastCall[0])).toEqual([]);
+    expect(g.setAxis({ axisId: 2, frequencies: [25, 500], nyquist: 24000 })).toBe(true);
+    expect(g.setSpectrum({ axisId: 1, display: [-20, -40] })).toBe(false);
+    expect(g.setSpectrum({ axisId: 2, display: [-40, -20] })).toBe(true);
+    g.draw(140);
+    expect(evaLib.evaView.spectrumPoints(paint.mock.lastCall[0])).toEqual([[25, 50], [500, 75]]);
+    g.clear();
+    expect(paint.mock.lastCall[0]).toMatchObject({ range: graph.DISPLAY_RANGES.full, cleared: true });
+    expect(evaLib.evaView.spectrumPoints(paint.mock.lastCall[0])).toEqual([null, null]);
   });
 });
 

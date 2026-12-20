@@ -4,12 +4,20 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { checkTunerRelease, tunerFiles } from '../../scripts/generate_tuner_release.mjs';
 
+import { checkReleases } from '../../scripts/generate_metronome_release.mjs';
+
 const require = createRequire(import.meta.url);
 const root = process.cwd();
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 const tunerDir = 'src/static/js/modules/tuner';
 const tunerScripts = fs.readdirSync(path.join(root, tunerDir)).filter((name) => name.endsWith('.js'));
 const stripComments = (code) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"])\/\/.*$/gm, '$1');
+
+it('keeps metronome releases and the laboratory launcher URL current', () => {
+  const { metronome, problems } = checkReleases();
+  expect(problems).toEqual([]);
+  expect(metronome).toMatch(/^m-[0-9a-f]{12}$/);
+});
 
 describe('tuner release id', () => {
   it('is current in every tuner file and in the laboratory launcher URL', () => {
