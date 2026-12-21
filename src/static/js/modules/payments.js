@@ -25,7 +25,7 @@ function memberPaymentStatusHtml() {
         .map((perf) => {
             const paid = Boolean(feeMap[String(perf.id)]);
             const overdue = alertInfo.overduePerformanceIds.has(String(perf.id));
-            return `<div class="small"><span class="${overdue ? 'payment-overdue' : ''}">${escapeHtml(perf.title)}</span>: <span class="badge ${paid ? 'text-bg-success' : 'text-bg-secondary'}">${paid ? '\u652f\u6255\u6e08\u307f' : '\u672a\u6255\u3044'}</span>${overdue ? '<span class="payment-overdue ms-2">\u6ede\u7d0d</span>' : ''}</div>`;
+            return `<div class="small"><span class="${overdue ? 'payment-overdue' : ''}">${escapeHtml(perf.title)}</span> ${escapeHtml(yenAmountLabel(perf.performance_fee_amount, '金額未設定'))}: <span class="badge ${paid ? 'text-bg-success' : 'text-bg-secondary'}">${paid ? '\u652f\u6255\u6e08\u307f' : '\u672a\u6255\u3044'}</span>${overdue ? '<span class="payment-overdue ms-2">\u6ede\u7d0d</span>' : ''}</div>`;
         }).join('');
 
     return `

@@ -52,19 +52,17 @@ function createSandbox(appStateOverrides = {}) {
             portalRuntimeContext: {
                 appState,
                 getById,
+                today: () => '2026-07-15',
             },
         },
         globalThis: null,
         console,
-        escapeHtml: (value) => String(value ?? ''),
-        formatDateWithWeekday: (value) => String(value ?? ''),
+        confirm: vi.fn(() => true),
         showAlert: vi.fn(),
-        confirmDelete: vi.fn(() => true),
         withButtonStatus: (_button, _label, callback) => callback(),
         request: vi.fn(async () => ({})),
         saveExtra: vi.fn(async () => ({})),
         loadExtraData: vi.fn(async () => {}),
-        jsonOptions: vi.fn((method, body) => ({ method, ...body })),
         saveSnsSetting: vi.fn(),
     };
 
@@ -74,6 +72,9 @@ function createSandbox(appStateOverrides = {}) {
 
     vm.createContext(sandbox);
     vm.runInContext(readSource('src/static/js/modules/portal_views.js'), sandbox);
+    vm.runInContext(readSource('src/static/js/modules/common_helpers/pure.js'), sandbox);
+    sandbox.escapeHtml = vi.fn((value) => String(value ?? ''));
+    sandbox.formatDateWithWeekday = vi.fn((value) => String(value ?? ''));
     vm.runInContext(readSource('src/static/js/modules/concert_record.js'), sandbox);
 
     return { sandbox, rendered, getById };
@@ -165,18 +166,17 @@ describe('concert record frontend regression', () => {
         sandbox.request.mockResolvedValueOnce({});
         await sandbox.saveConcertRecordVideo();
 
-        expect(sandbox.request).toHaveBeenCalledWith(
-            '/api/extra/concert_record_videos/21',
-            {
-                method: 'PUT',
-                payload: {
-                    performance_id: 1,
-                    sort_order: 1,
-                    youtube_url: 'https://www.youtube.com/watch?v=ccccccccccc',
-                },
-                expected_updated_at: '2026-08-08T00:00:00',
-            }
-        );
+        const [updatePath, { body: updateBody, ...updateOptions }] = sandbox.request.mock.lastCall;
+        expect(updatePath).toBe('/api/extra/concert_record_videos/21');
+        expect(updateOptions).toEqual({ method: 'PUT', headers: { 'Content-Type': 'application/json' } });
+        expect(JSON.parse(updateBody)).toEqual({
+            payload: {
+                performance_id: 1,
+                sort_order: 1,
+                youtube_url: 'https://www.youtube.com/watch?v=ccccccccccc',
+            },
+            expected_updated_at: '2026-08-08T00:00:00',
+        });
         expect(sandbox.loadExtraData).toHaveBeenCalledWith(['concertRecordVideos']);
 
         sandbox.saveExtra.mockClear();
@@ -193,22 +193,45 @@ describe('concert record frontend regression', () => {
         });
         expect(sandbox.loadExtraData).toHaveBeenCalledWith(['concertRecordVideos']);
 
-        sandbox.confirmDelete.mockReturnValueOnce(true);
+        sandbox.request.mockClear();
+        sandbox.confirm.mockReturnValueOnce(false);
         await sandbox.deleteConcertRecordVideo('21');
+        expect(sandbox.request).not.toHaveBeenCalled();
+
+        await sandbox.deleteConcertRecordVideo('21');
+        expect(sandbox.confirm).toHaveBeenCalledTimes(2);
         expect(sandbox.request).toHaveBeenCalledWith('/api/extra/concert_record_videos/21', { method: 'DELETE' });
 
         await sandbox.moveConcertRecordVideo('22', -1);
-        expect(sandbox.request).toHaveBeenCalledWith(
-            '/api/extra/concert_record_videos/22',
-            {
-                method: 'PUT',
-                payload: {
-                    performance_id: 1,
-                    sort_order: 1,
-                    youtube_url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb',
-                },
-                expected_updated_at: '2026-08-08T00:00:00',
-            }
-        );
+        const [movePath, { body: moveBody, ...moveOptions }] = sandbox.request.mock.lastCall;
+        expect(movePath).toBe('/api/extra/concert_record_videos/22');
+        expect(moveOptions).toEqual({ method: 'PUT', headers: { 'Content-Type': 'application/json' } });
+        expect(JSON.parse(moveBody)).toEqual({
+            payload: {
+                performance_id: 1,
+                sort_order: 1,
+                youtube_url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb',
+            },
+            expected_updated_at: '2026-08-08T00:00:00',
+        });
     });
+});
+
+test('concert record uses the active default and restores the new-entry selection after clearing an edit', () => {
+    const { sandbox, getById } = createSandbox({
+        currentPortalTab: { tabName: 'concert-record-admin' }, essentialDataLoaded: true,
+        performanceSelections: { fields: {}, openings: {} },
+        concertRecordVideos: [{ id: 21, performance_id: 2, title: 'Video B', youtube_url: 'https://youtu.be/aaaaaaaaaaa' }],
+    });
+    const select = getById('concertRecordPerformance');
+    sandbox.renderConcertRecordAdminView();
+    expect(select.value).toBe('2');
+    sandbox.clearConcertRecordVideoForm();
+    expect(select.value).toBe('2');
+    select.value = '1';
+    select.onchange({ currentTarget: select });
+    sandbox.startConcertRecordVideoEdit(21);
+    expect(select.value).toBe('2');
+    sandbox.clearConcertRecordVideoForm();
+    expect(select.value).toBe('1');
 });

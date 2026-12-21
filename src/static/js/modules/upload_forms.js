@@ -11,7 +11,10 @@ function bindUpload() {
     fileInput.addEventListener('change', (event) => handleFiles(event.target.files));
     if ($('memberIntroTopBtn')) $('memberIntroTopBtn').addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
     $('uploadDate').addEventListener('input', updateSavePath);
-    if ($('uploadPerformance')) $('uploadPerformance').addEventListener('change', () => renderUploadPieceOptions());
+    if ($('uploadPerformance')) $('uploadPerformance').addEventListener('change', (event) => {
+        storePerformanceSelection('upload', 'uploadPerformance', 'user', event.currentTarget.value);
+        renderUploadPieceOptions();
+    });
     $('uploadPiece').addEventListener('change', updateSavePath);
     $('uploadBtn').addEventListener('click', (event) => withButtonStatus(event.currentTarget, '保存中...', () => uploadToLocalStore()));
     $('clearBtn').addEventListener('click', clearUploadForm);
@@ -32,6 +35,7 @@ function bindForms() {
     if ($('addPerformanceDayAssignmentRowBtn')) $('addPerformanceDayAssignmentRowBtn').addEventListener('click', () => addPerformanceDayAssignmentRow());
     if ($('performanceDayInfoPerformance')) $('performanceDayInfoPerformance').addEventListener('change', () => {
         $('performanceDayInfoId').value = '';
+        storePerformanceSelection('performance-day-admin', 'performanceDayInfoPerformance', 'user', $('performanceDayInfoPerformance').value);
         if (typeof renderPerformanceDayPartRehearsalRows === 'function') renderPerformanceDayPartRehearsalRows();
     });
     if ($('performanceDayAssignmentRows') && typeof renderPerformanceDayAssignmentRows === 'function') renderPerformanceDayAssignmentRows([]);
@@ -43,7 +47,10 @@ function bindForms() {
     $('addSchedBtn').addEventListener('click', (event) => withButtonStatus(event.currentTarget, '保存中...', () => saveSchedule()));
     $('editSchedBtn').addEventListener('click', clearScheduleForm);
     $('deleteSchedBtn').addEventListener('click', (event) => withButtonStatus(event.currentTarget, '削除中...', () => deleteSchedule()));
-    $('schedPerformance').addEventListener('change', () => updateSchedulePieceOptions());
+    $('schedPerformance').addEventListener('change', (event) => {
+        if (!$('schedId')?.value) storePerformanceSelection('schedule', 'schedPerformance', 'user', event.currentTarget.value);
+        updateSchedulePieceOptions();
+    });
 
     $('addAnnBtn').addEventListener('click', (event) => withButtonStatus(event.currentTarget, '保存中...', () => saveAnnouncement()));
     $('editAnnBtn').addEventListener('click', clearAnnouncementForm);
@@ -82,7 +89,10 @@ function bindForms() {
     if ($('clearConnectionSettingBtn')) $('clearConnectionSettingBtn').addEventListener('click', clearConnectionSettingForm);
     if ($('accessLogReloadBtn')) $('accessLogReloadBtn').addEventListener('click', (event) => withButtonStatus(event.currentTarget, '読込中...', () => renderAccessLogView()));
 
-    if ($('sheetPerformanceSelect')) $('sheetPerformanceSelect').addEventListener('change', () => updateSheetPieceOptions());
+    if ($('sheetPerformanceSelect')) $('sheetPerformanceSelect').addEventListener('change', (event) => {
+        storePerformanceSelection('sheet-admin', 'sheetPerformanceSelect', 'user', event.currentTarget.value);
+        updateSheetPieceOptions();
+    });
     if ($('uploadSheetBtn')) $('uploadSheetBtn').addEventListener('click', (event) => withButtonStatus(event.currentTarget, '登録中...', () => uploadSheets()));
 
     if (typeof bindCastingAdminEvents === 'function') bindCastingAdminEvents();
@@ -117,25 +127,29 @@ async function uploadToLocalStore() {
         showAlert('先にファイルを選択してください', 'warning');
         return;
     }
-    if (!$('uploadPerformance')?.value || !$('uploadPiece')?.value) {
+    const piece = $('uploadPiece')?.value.trim();
+    if (!$('uploadPerformance')?.value || !piece) {
         showAlert('演奏会と曲名を選択してください', 'warning');
         return;
     }
 
-    setOperationStatus('uploadProgress', `録音ファイルを保存しています。0 / ${appState.selectedFiles.length} 件`);
+    // Every file in this batch uses the destination selected before sending.
+    const date = $('uploadDate').value;
+    const files = [...appState.selectedFiles];
+    setOperationStatus('uploadProgress', `録音ファイルを保存しています。0 / ${files.length} 件`);
     let completed = 0;
     try {
-        for (const file of appState.selectedFiles) {
-            setOperationStatus('uploadProgress', `保存中: ${file.name}（${completed + 1} / ${appState.selectedFiles.length} 件）`);
-            await uploadRecordingFile(file);
+        for (const file of files) {
+            setOperationStatus('uploadProgress', `保存中: ${file.name}（${completed + 1} / ${files.length} 件）`);
+            await uploadRecordingFile(file, date, piece);
             completed += 1;
-            setOperationStatus('uploadProgress', `保存完了: ${completed} / ${appState.selectedFiles.length} 件`);
+            setOperationStatus('uploadProgress', `保存完了: ${completed} / ${files.length} 件`);
         }
         showAlert(`${completed} 件の録音ファイルを保存しました`, 'info');
         await loadRecordings();
         setOperationStatus('uploadProgress', `保存が完了しました。${completed} 件の録音ファイルを一覧に反映しました。`);
     } catch (error) {
-        setOperationStatus('uploadProgress', `保存に失敗しました。${completed} / ${appState.selectedFiles.length} 件まで完了しています。`, 'danger');
+        setOperationStatus('uploadProgress', `保存に失敗しました。${completed} / ${files.length} 件まで完了しています。`, 'danger');
         throw error;
     }
 }
@@ -143,20 +157,20 @@ async function uploadToLocalStore() {
 const RECORDING_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
 const RECORDING_UPLOAD_RETRIES = 3;
 
-async function uploadRecordingFile(file) {
+async function uploadRecordingFile(file, date, piece) {
     const session = await request('/api/drive/upload/session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
             filename: file.name,
-            date: document.getElementById('uploadDate').value,
-            piece: document.getElementById('uploadPiece').value.trim(),
+            date,
+            piece,
             size: file.size,
             content_type: file.type || 'application/octet-stream',
         }),
     });
     if (session.mode === 'local') {
-        return request('/api/drive/upload', { method: 'POST', body: audioFormData(file) });
+        return request('/api/drive/upload', { method: 'POST', body: audioFormData(file, date, piece) });
     }
 
     await uploadResumableChunks(session.upload_url, file);
@@ -225,11 +239,11 @@ async function queryResumableOffset(uploadUrl, size) {
 
 // 録音アップロード API 用 FormData を組み立てる。
 
-function audioFormData(file) {
+function audioFormData(file, date, piece) {
     const formData = new FormData();
     formData.append('file', file);
-    formData.append('date', document.getElementById('uploadDate').value);
-    formData.append('piece', document.getElementById('uploadPiece').value.trim());
+    formData.append('date', date);
+    formData.append('piece', piece);
     return formData;
 }
 
@@ -247,9 +261,8 @@ function clearUploadForm() {
     $('fileInput').value = '';
     $('selectedFileName').textContent = '未選択';
     $('uploadDate').value = window.portalRuntimeContext.today();
-    if ($('uploadPerformance')) $('uploadPerformance').value = '';
     $('uploadPiece').value = '';
-    renderUploadPieceOptions();
+    renderUploadPerformanceOptions();
     const progress = $('uploadProgress');
     if (progress) progress.hidden = true;
     updateSavePath();

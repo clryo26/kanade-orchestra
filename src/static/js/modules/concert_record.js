@@ -32,14 +32,12 @@ function concertRecordAdminRows(performanceId) {
 function renderConcertRecordAdminForm() {
     const currentId = String($('concertRecordVideoId')?.value || '');
     const current = currentId ? concertRecordVideoById(currentId) : null;
-    const selectedPerformanceId = current
-        ? String(current.performance_id || '')
-        : concertRecordSelectedPerformanceId();
-
-    if ($('concertRecordPerformance')) {
-        const currentValue = String($('concertRecordPerformance').value || '');
-        $('concertRecordPerformance').innerHTML = concertRecordPerformanceOptionsHtml(selectedPerformanceId || currentValue);
-        $('concertRecordPerformance').value = selectedPerformanceId || currentValue || '';
+    const select = $('concertRecordPerformance');
+    if (select) {
+        const value = current ? select.value || String(current.performance_id || '')
+            : resolvePerformanceSelection('concert-record-admin', 'concertRecordPerformance', select.value, appState.performances);
+        select.innerHTML = concertRecordPerformanceOptionsHtml(value);
+        select.value = value;
     }
     if ($('concertRecordYoutubeUrl') && current && !$('concertRecordYoutubeUrl').value) {
         $('concertRecordYoutubeUrl').value = current.youtube_url || '';
@@ -120,7 +118,12 @@ function renderConcertRecordAdminView() {
     renderConcertRecordAdminForm();
     renderConcertRecordAdminList();
     if ($('concertRecordPerformance')) {
-        $('concertRecordPerformance').onchange = () => renderConcertRecordAdminList();
+        $('concertRecordPerformance').onchange = (event) => {
+            if (!$('concertRecordVideoId')?.value) {
+                storePerformanceSelection('concert-record-admin', 'concertRecordPerformance', 'user', event.currentTarget.value);
+            }
+            renderConcertRecordAdminList();
+        };
     }
     if ($('concertRecordSaveBtn')) $('concertRecordSaveBtn').onclick = () => void saveConcertRecordVideo();
     if ($('concertRecordCancelBtn')) $('concertRecordCancelBtn').onclick = () => {
@@ -132,7 +135,10 @@ function renderConcertRecordAdminView() {
 function clearConcertRecordVideoForm() {
     if ($('concertRecordVideoId')) $('concertRecordVideoId').value = '';
     if ($('concertRecordYoutubeUrl')) $('concertRecordYoutubeUrl').value = '';
-    if ($('concertRecordPerformance')) $('concertRecordPerformance').value = '';
+    if ($('concertRecordPerformance')) {
+        $('concertRecordPerformance').value = '';
+        renderConcertRecordAdminForm();
+    }
     if ($('concertRecordSaveBtn')) $('concertRecordSaveBtn').textContent = '登録';
     if ($('concertRecordCancelBtn')) $('concertRecordCancelBtn').hidden = true;
 }

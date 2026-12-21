@@ -8,9 +8,29 @@
 var appState = window.portalRuntimeContext.appState;
 var $ = window.portalRuntimeContext.getById;
 
+function updateSheetLibraryPerformanceFilter() {
+    const selections = appState.performanceSelections;
+    if (appState.currentPortalTab?.tabName !== 'member-sheet' || !selections) return false;
+    const field = 'memberSheetPerformanceFilter';
+    const filters = appState.sheetFilters;
+    const previous = filters.performanceId;
+    const ids = [...new Set(appState.sheetLibrary.map((sheet) => String(sheet.performance_id || '')).filter(Boolean))];
+    const byId = new Map(appState.performances.map((perf) => [String(perf.id), perf]));
+    const candidates = sortedSheetPerformanceIds(ids).map((id) => byId.get(id) || { id });
+    const opening = selections.openings['member-sheet'] || 0;
+    filters.performanceId = resolvePerformanceSelection('member-sheet', field, previous, candidates, {
+        ready: selections.sheetLibraryReadyOpening === opening,
+    });
+    if (previous === filters.performanceId) return false;
+    filters.piece = '';
+    filters.part = '';
+    return true;
+}
+
 function renderSheetLibraryView() {
     const c = $('memberSheetInfo');
     if (!c) return;
+    updateSheetLibraryPerformanceFilter();
     if (!appState.sheetLibrary.length) {
         c.innerHTML = '<p class="text-muted mb-0">登録された楽譜はありません</p>';
         return;
@@ -54,9 +74,10 @@ function renderSheetAdmin() {
     const performanceSelect = $('sheetPerformanceSelect');
     const list = $('sheetAdminList');
     if (!performanceSelect || !list) return;
-    const selectedPerformance = performanceSelect.value;
-    performanceSelect.innerHTML = ['<option value="">選択してください</option>'].concat(sortedSheetPerformanceIds(appState.performances.map((perf) => String(perf.id))).map((id) => appState.performances.find((perf) => String(perf.id) === id)).map((perf) => `<option value="${escapeHtml(String(perf.id))}" ${String(perf.id) === selectedPerformance ? 'selected' : ''}>${escapeHtml(perf.title || '')}</option>`)).join('');
-    if (selectedPerformance && !performanceSelect.value) performanceSelect.value = selectedPerformance;
+    const candidates = sortedSheetPerformanceIds(appState.performances.map((perf) => String(perf.id))).map((id) => appState.performances.find((perf) => String(perf.id) === id));
+    const selectedPerformance = resolvePerformanceSelection('sheet-admin', 'sheetPerformanceSelect', performanceSelect.value, candidates);
+    performanceSelect.innerHTML = ['<option value="">選択してください</option>'].concat(candidates.map((perf) => `<option value="${escapeHtml(String(perf.id))}" ${String(perf.id) === selectedPerformance ? 'selected' : ''}>${escapeHtml(perf.title || '')}</option>`)).join('');
+    performanceSelect.value = selectedPerformance;
     updateSheetPieceOptions();
     renderSheetAdminList();
 }

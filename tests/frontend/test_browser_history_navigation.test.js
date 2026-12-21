@@ -106,6 +106,7 @@ function makeSandbox() {
         updateSchedulePieceOptions: vi.fn(),
         renderSchedules: vi.fn(),
         renderEvents: vi.fn(),
+        renderMemberEventView: vi.fn(),
         renderMembers: vi.fn(),
         showMemberIntroView: vi.fn(async () => {}),
         renderSheetAdmin: vi.fn(),
@@ -250,4 +251,51 @@ describe('portal browser history navigation', () => {
         expect(sandbox.localStorage.setItem).toHaveBeenLastCalledWith('userRole', 'member');
         expect(sandbox.updateManagerNavigationVisibility).toHaveBeenCalled();
     });
+});
+
+test('restores the event list only between adjacent member-event entries', async () => {
+    const { sandbox, popstateListeners, history } = makeSandbox();
+    const event = { portalNavigation: true, panelId: 'memberPanel', tabName: 'member-event' };
+    await sandbox.switchTab('memberPanel', 'member-home', false);
+    await popstateListeners[0]({ state: event });
+    expect(sandbox.renderMemberEventView).not.toHaveBeenCalled();
+    await popstateListeners[0]({ state: event });
+    expect(sandbox.renderMemberEventView).toHaveBeenCalledOnce();
+    expect(history.pushState).not.toHaveBeenCalled();
+});
+
+test.each([false, true])('showMemberTab waits for deferred rendering only when requested (%s)', async (waitForTab) => {
+    const { sandbox } = makeSandbox();
+    sandbox.isPortalAuthenticated = vi.fn(async () => ({ status: 'authenticated' }));
+    sandbox.renderMemberViews = vi.fn();
+    let finish;
+    const pending = new Promise((resolve) => { finish = resolve; });
+    sandbox.ensureDeferredTabDataLoaded.mockReturnValue(pending);
+    const completed = vi.fn();
+    const navigation = (waitForTab
+        ? sandbox.showMemberTab('member-event', true, { waitForTab })
+        : sandbox.showMemberTab('member-event')).then(completed);
+    await vi.waitFor(() => expect(sandbox.ensureDeferredTabDataLoaded).toHaveBeenCalledWith('member-event'));
+    if (waitForTab) expect(completed).not.toHaveBeenCalled();
+    else await navigation;
+    finish();
+    await navigation;
+    if (waitForTab) {
+        const ticket = completed.mock.calls[0][0];
+        expect(typeof ticket).toBe('number');
+        expect(sandbox.isLatestPortalNavigation(ticket)).toBe(true);
+    } else expect(completed).toHaveBeenCalledExactlyOnceWith(undefined);
+});
+
+test('a waiting event tab does not take over after another navigation during authentication', async () => {
+    const { sandbox, appState } = makeSandbox();
+    let finishAuth;
+    sandbox.isPortalAuthenticated = vi.fn(() => new Promise((resolve) => { finishAuth = resolve; }));
+    sandbox.renderMemberViews = vi.fn();
+    const opening = sandbox.showMemberTab('member-event', true, { waitForTab: true });
+    await sandbox.switchTab('memberPanel', 'member-home', false);
+    finishAuth({ status: 'authenticated' });
+    await expect(opening).resolves.toBeNull();
+    expect(appState.currentPortalTab.tabName).toBe('member-home');
+    expect(sandbox.renderMemberViews).not.toHaveBeenCalled();
 });

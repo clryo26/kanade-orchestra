@@ -147,7 +147,7 @@ test('registers, replaces and deletes via the UI with the current revision and c
   const host = await openBowings(page);
   await host.getByRole('button', { name: 'ボウイングを登録' }).click();
   const form = host.locator('form');
-  await form.getByRole('combobox', { name: '演奏会', exact: true }).selectOption(String(concert.id));
+  await expect(form.getByRole('combobox', { name: '演奏会', exact: true })).toHaveValue(String(concert.id));
   await form.getByRole('combobox', { name: '曲', exact: true }).selectOption(piece);
   const part = form.getByRole('combobox', { name: 'パート', exact: true });
   await expect(part.locator('option')).toHaveText(['選択してください', '1st Violin']);

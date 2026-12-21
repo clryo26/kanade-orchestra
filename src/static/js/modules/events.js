@@ -90,6 +90,34 @@ function eventDateTimeLabel(event) {
 }
 
 
+function eventRegistrationId(value) {
+    const text = String(value ?? '');
+    const id = Number(text);
+    return /^[1-9]\d*$/.test(text) && Number.isSafeInteger(id) && String(id) === text ? id : null;
+}
+
+function eventRegistrationUrl(id) {
+    const parsed = eventRegistrationId(id);
+    return parsed === null ? '' : window.location.origin + '/#/event/' + parsed;
+}
+
+async function copyEventRegistrationLink(id, field) {
+    const url = eventRegistrationUrl(id);
+    if (!url) return;
+    try {
+        await navigator.clipboard.writeText(url);
+    } catch {
+        field.value = url;
+        field.hidden = false;
+        field.focus();
+        field.select();
+        field.setSelectionRange(0, url.length);
+        showAlert('URLを長押ししてコピーしてください', 'warning');
+        return;
+    }
+    showAlert('コピーしました', 'success');
+}
+
 function renderEvents() {
     const list = $('eventListItems');
     if (!list) return;
@@ -104,12 +132,20 @@ function renderEvents() {
                     <div class="small text-muted">開催日: ${escapeHtml(eventDateTimeLabel(event))} / 回答期限: ${escapeHtml(formatDateWithWeekday(event.deadline))}${event.fee ? ` / 会費: ${escapeHtml(event.fee)}` : ''}</div>
                     <div class="small text-muted">削除時の合言葉: ${escapeHtml(event.delete_phrase || '未設定')}</div>
                 </span>
-                <span>${canDeleteEventForCurrentUser(event) ? '<button class="btn btn-sm btn-outline-danger admin-event-delete-btn" type="button">削除</button>' : ''}</span>
+                <span class="d-flex flex-wrap gap-2 align-items-start"><button class="btn btn-sm btn-outline-secondary admin-event-copy-btn" type="button">リンクをコピー</button>${canDeleteEventForCurrentUser(event) ? '<button class="btn btn-sm btn-outline-danger admin-event-delete-btn" type="button">削除</button>' : ''}</span>
             </div>
+            <input class="form-control form-control-sm admin-event-link mt-2" type="text" readonly hidden aria-label="参加登録リンク">
             ${event.notes ? `<div class="small multiline-text mt-1">${escapeHtml(event.notes)}</div>` : ''}
             ${event.url ? `<div class="small text-truncate">${escapeHtml(event.url)}</div>` : ''}
         `;
         item.addEventListener('click', () => selectEvent(event.id));
+        const link = item.querySelector('.admin-event-link');
+        link.addEventListener('click', (clickEvent) => clickEvent.stopPropagation());
+        item.querySelector('.admin-event-copy-btn').addEventListener('click', (clickEvent) => {
+            clickEvent.preventDefault();
+            clickEvent.stopPropagation();
+            void copyEventRegistrationLink(event.id, link);
+        });
         const deleteBtn = item.querySelector('.admin-event-delete-btn');
         if (deleteBtn) {
             deleteBtn.addEventListener('click', (clickEvent) => {

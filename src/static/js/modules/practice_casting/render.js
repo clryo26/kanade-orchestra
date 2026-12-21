@@ -61,18 +61,50 @@ function clearPracticeInstructionForm() {
     updatePracticeInstructionPieceOptions();
 }
 
+function castingPerformanceSelection(current) {
+    return resolvePerformanceSelection('casting-admin', 'castingPerformanceSelect', current, appState.performances, {
+        firstIfUndated: true,
+        keepProvisional: true,
+    }) || String(appState.performances[0]?.id ?? '');
+}
+
+function castingPerformanceOptionsHtml() {
+    return appState.performances.map((perf) => `<option value="${escapeHtml(String(perf.id || ''))}">${escapeHtml(perf.title || '未設定')}</option>`).join('');
+}
+
+function settleCastingPerformanceSelection() {
+    const select = $('castingPerformanceSelect');
+    if (!select) return;
+    const selection = performanceSelectionState('casting-admin', 'castingPerformanceSelect');
+    // Bootstrap clears the loaded flag but retains the castings used for a provisional selection.
+    if (selection?.status !== 'provisional' && !isDeferredPortalDataLoaded('castings')) return;
+    const value = castingPerformanceSelection(select.value);
+    if (select.value === value) return;
+    select.innerHTML = castingPerformanceOptionsHtml();
+    select.value = value;
+    loadCastingById(Number(value) || 0);
+}
+
 function renderCastingAdmin() {
     const performanceSelect = $('castingPerformanceSelect');
     if (!performanceSelect) return;
     const previousValue = performanceSelect.value;
-    performanceSelect.innerHTML = appState.performances.map((perf) => `<option value="${escapeHtml(String(perf.id || ''))}">${escapeHtml(perf.title || '未設定')}</option>`).join('');
+    performanceSelect.innerHTML = castingPerformanceOptionsHtml();
     const hasPrevious = appState.performances.some((perf) => String(perf.id || '') === String(previousValue));
     if (hasPrevious) performanceSelect.value = previousValue;
-    performanceSelect.onchange = () => loadCastingById(Number(performanceSelect.value) || 0);
+    performanceSelect.onchange = () => {
+        storePerformanceSelection('casting-admin', 'castingPerformanceSelect', 'user', performanceSelect.value);
+        loadCastingById(Number(performanceSelect.value) || 0);
+    };
     if (!performanceSelect.value && appState.performances.length) {
         performanceSelect.value = String(appState.performances[0].id || '');
     }
-    const editingCasting = appState.castings.find((c) => String(c.id || '') === String(appState.castingEditingId || ''));
+    const canSetDefault = appState.currentPortalTab?.tabName === 'casting-admin'
+        && isDeferredPortalDataLoaded('castings');
+    const previous = performanceSelectionState('casting-admin', 'castingPerformanceSelect');
+    if (canSetDefault) performanceSelect.value = castingPerformanceSelection(performanceSelect.value);
+    const useSelected = canSetDefault && (!previous || performanceSelect.value !== (previous.value || previousValue));
+    const editingCasting = !useSelected && appState.castings.find((c) => String(c.id || '') === String(appState.castingEditingId || ''));
     if (editingCasting) {
         loadCastingRecord(editingCasting);
         performanceSelect.value = String(editingCasting.performance_id || '');
@@ -217,6 +249,7 @@ function renderCastingAdminList() {
                 return;
             }
             if ($('castingPerformanceSelect')) $('castingPerformanceSelect').value = String(casting.performance_id || '');
+            storePerformanceSelection('casting-admin', 'castingPerformanceSelect', 'user', String(casting.performance_id || ''));
             loadCastingRecord(casting);
             $('castingPieceInput')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         });

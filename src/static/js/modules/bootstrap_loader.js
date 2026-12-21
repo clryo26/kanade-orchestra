@@ -478,6 +478,8 @@ function resetPortalDataForAccountChange() {
     resetEvaHomeDataView();
     appState.evaHomeReadyAuth = null;
     window.PortalBowings?.reset?.();
+    appState.performanceSelections = { fields: {}, openings: {}, pdfReturnTab: null };
+    appState.sheetFilters = { performanceId: '', piece: '', part: '' };
     // Replace account-specific arrays without mutating cached/shared data.
     // Keep common collections and login-screen part/organization settings.
     allPaymentsHeldAuthContext = null;
@@ -511,7 +513,8 @@ async function ensureDeferredTabDataLoaded(tabName, options = {}) {
         extraLoads.push(hasOptions ? loadEvents(picked) : loadEvents());
     }
     if (tabName === 'member-event') {
-        if (!isDeferredPortalDataLoaded('events')) {
+        // A direct link has already attempted its own verified list fetch.
+        if (!options.eventListChecked && !isDeferredPortalDataLoaded('events')) {
             extraLoads.push(hasOptions ? loadEvents(picked) : loadEvents());
         }
         queueExtraLoad(['eventResponses']);
@@ -878,12 +881,25 @@ async function loadEvents(options = {}) {
     const seq = ++loadEventsSequence;
     const generation = deferredPortalDataGeneration;
     const picked = pickDeferredRequestOptions(options);
+    if (options._allowCacheFallback === false) {
+        picked._allowCacheFallback = false;
+        // A shared forced GET may have been started with cache fallback enabled.
+        const flights = window.portalRuntimeContext.inFlightGetRequests;
+        const key = `${typeof portalCacheIdentity === 'function' ? portalCacheIdentity() : ''}:${window.portalResponseEpoch || 0}:/api/events:true`;
+        let pending;
+        while ((pending = flights?.get(key))) {
+            try { await pending; } catch { /* Start an independent request either way. */ }
+            if (seq !== loadEventsSequence || generation !== deferredPortalDataGeneration) return false;
+        }
+    }
     const events = await (Object.keys(picked).length
         ? request('/api/events', picked) : request('/api/events'));
-    if (seq !== loadEventsSequence) return;
+    if (seq !== loadEventsSequence
+        || (options._allowCacheFallback === false && generation !== deferredPortalDataGeneration)) return false;
     appState.events = events;
     if (generation === deferredPortalDataGeneration) markDeferredPortalDataLoaded('events');
     renderEvents();
+    return true;
 }
 
 async function loadMembers() {

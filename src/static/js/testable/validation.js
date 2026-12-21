@@ -56,7 +56,7 @@
         const fallbackName = item.name && !item.last_name && !item.first_name ? item.name : '';
         return { memberId: item.id, memberLastName: item.last_name || fallbackName, memberFirstName: item.first_name || '', memberMaidenName: item.maiden_name || '', memberPassword: '', memberPart: item.part || '', memberPermission: item.permission || '一般' };
     }
-    function paymentStatusContract() { return { membershipRangeField: 'paid_until_month', performanceStatusField: 'performance_fees', visibleStatusLabels: ['支払済み', '未払い'], hiddenAmountFields: ['membership_fee_amount', 'performance_fee_amount'], hiddenAmountHelpers: ['performanceFeeAmountLabel', 'orgMembershipFeeAmountLabel'] }; }
+    function paymentStatusContract() { return { membershipRangeField: 'paid_until_month', performanceStatusField: 'performance_fees', visibleStatusLabels: ['支払済み', '未払い'], hiddenAmountFields: ['membership_fee_amount'], hiddenAmountHelpers: ['orgMembershipFeeAmountLabel'], visibleAmountFields: ['performance_fee_amount'], visibleAmountHelpers: ['yenAmountLabel'] }; }
     function castingEditorState(casting, fallbackPerformanceId = null) {
         if (casting) return { castingEditingId: casting.id || null, castingEditingPerformanceId: casting.performance_id || fallbackPerformanceId || null, castingEditingPiece: casting.piece || '', castingEditingMembers: Array.isArray(casting.members) ? casting.members.map((member) => ({ ...member })) : [], castingEditingExtras: Array.isArray(casting.extras) ? casting.extras.map((extra) => ({ ...extra })) : [] };
         return { castingEditingId: null, castingEditingPerformanceId: fallbackPerformanceId || null, castingEditingPiece: '', castingEditingMembers: [], castingEditingExtras: [] };

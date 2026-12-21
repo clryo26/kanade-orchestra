@@ -48,3 +48,5 @@ CI のユーザーテーマテストで認証応答、保存、団体と本人�
 backend `test_menu_settings.py`、frontend `test_menu_management.test.js`、E2E `menu_management.spec.js` で対象範囲、初期値、保存、権限維持、配信とキャッシュ、失敗時を確認する。既存通知テストも実行する。
 
 `test_menu_settings_postgres.py` は `MENU_SETTINGS_TEST_DSN` に明示した使い捨てローカルDBだけを使用し、DDL、永続化、団体分離、NOT NULL違反時の一括ロールバックを確認する。本番／テスト環境のDB接続設定は利用しない。
+
+イベント調整のメニューを非表示にしていても、利用できる団員は参加登録リンクからイベント詳細を開けます。エキストラは参加登録リンクからもイベント調整を利用できません。

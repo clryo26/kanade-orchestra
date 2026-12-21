@@ -143,6 +143,7 @@ async function enterPortal(options = {}) {
                 return;
             }
             appState.essentialDataLoaded = true;
+            settleVisiblePerformanceSelections();
         } catch (error) {
             if ((appState.portalAuthTransition || 0) !== startedTransition) {
                 window.portalStartup?.ready();
@@ -179,9 +180,141 @@ async function enterPortal(options = {}) {
         catch { showAlert('通知の対象画面を開けませんでした。メニューから開いてください。', 'warning'); }
     }
 
+    if ((appState.portalAuthTransition || 0) === startedTransition) await openEventDirectLink();
+}
+
+function settleVisiblePerformanceSelections() {
+    if (typeof performanceSelectionState !== 'function') return;
+    const tab = appState.currentPortalTab?.tabName;
+    const needsDefault = (field) => {
+        const status = performanceSelectionState(tab, field)?.status;
+        return !status || status === 'provisional';
+    };
+    if (tab === 'upload' && needsDefault('uploadPerformance') && typeof renderUploadPerformanceOptions === 'function') {
+        renderUploadPerformanceOptions();
+    }
+    if (tab === 'schedule' && needsDefault('schedPerformance') && !$('schedId')?.value
+        && typeof renderSchedulePerformanceOptions === 'function') {
+        renderSchedulePerformanceOptions();
+        updateSchedulePieceOptions();
+    }
+    if (tab === 'concert-record-admin' && needsDefault('concertRecordPerformance') && !$('concertRecordVideoId')?.value
+        && typeof renderConcertRecordAdminView === 'function') renderConcertRecordAdminView();
+    if (tab === 'performance-day-admin' && needsDefault('performanceDayInfoPerformance') && !$('performanceDayInfoId')?.value
+        && typeof renderPerformanceDayInfoAdmin === 'function') renderPerformanceDayInfoAdmin();
+    if (tab === 'sheet-admin' && needsDefault('sheetPerformanceSelect')
+        && typeof renderSheetAdmin === 'function') renderSheetAdmin();
+    if (tab === 'member-sheet' && needsDefault('memberSheetPerformanceFilter')
+        && typeof updateSheetLibraryPerformanceFilter === 'function'
+        && updateSheetLibraryPerformanceFilter()) renderSheetLibraryView();
+    if (tab === 'casting-admin' && needsDefault('castingPerformanceSelect')
+        && typeof settleCastingPerformanceSelection === 'function') settleCastingPerformanceSelection();
+    if (tab === 'member-bowing') window.PortalBowings?.settlePerformanceSelections?.();
+}
+
+var eventDirectLinkSequence = 0;
+var pendingEventDirectLink = null;
+
+function clearEventDirectLinkHash(fallbackState) {
+    const history = window.history;
+    // Preserve the home entry on startup. Hash navigation creates its own entry.
+    history.replaceState(history.state?.portalNavigation ? history.state : fallbackState,
+        '', window.location.pathname + window.location.search);
+}
+
+async function openEventDirectLink() {
+    const prefix = '#/event/';
+    const hash = window.location.hash || '';
+    const fromUrl = hash.startsWith(prefix);
+    if (!fromUrl && !pendingEventDirectLink?.retryAfterLogin) return;
+    const id = fromUrl ? eventRegistrationId(hash.slice(prefix.length)) : pendingEventDirectLink.id;
+    const sequence = ++eventDirectLinkSequence;
+    const pending = { id, retryAfterLogin: false };
+    pendingEventDirectLink = pending;
+    const auth = appState.portalAuthTransition;
+    // Claim a ticket now so an older link waiting for tab authentication cannot switch later.
+    const navigation = nextPortalNavigation();
+    const sameRequest = () => sequence === eventDirectLinkSequence && auth === appState.portalAuthTransition
+        && !window.location.hash.startsWith(prefix);
+    const stillHere = () => sameRequest() && isLatestPortalNavigation(navigation);
+    try {
+        const restricted = isExtraRestrictedMemberTab('member-event');
+        if (fromUrl) clearEventDirectLinkHash(makePortalHistoryState('memberPanel', restricted ? 'member-home' : 'member-event'));
+        if (restricted) {
+            showAlert('イベント調整は利用できません', 'warning');
+            await showMemberPanel();
+            return;
+        }
+
+        let eventExists = false;
+        let failed = false;
+        if (id !== null) {
+            try {
+                const options = { _forceRevalidate: true, _allowCacheFallback: false };
+                let applied = await loadEvents(options);
+                if (!stillHere()) return;
+                if (applied === false) applied = await loadEvents(options);
+                failed = applied !== true;
+                eventExists = !failed && appState.events.some((event) => String(event.id) === String(id));
+            } catch {
+                failed = true;
+            }
+            if (!stillHere()) return;
+            if (!isDeferredPortalDataLoaded('eventResponses')) {
+                try { await loadExtraData(['eventResponses']); } catch { if (eventExists) failed = true; }
+            }
+        }
+        if (!stillHere()) return;
+
+        // The tab switch claims a new navigation ticket. Check it after rendering.
+        try {
+            const opened = await showMemberTab('member-event', true, { waitForTab: true, eventListChecked: id !== null });
+            if (opened == null || !sameRequest() || !isLatestPortalNavigation(opened)) return;
+        } catch {
+            if (!sameRequest() || appState.currentPortalTab?.panelId !== 'memberPanel'
+                || appState.currentPortalTab?.tabName !== 'member-event') return;
+            if (eventExists) failed = true;
+        }
+        if (!failed && eventExists && !isDeferredPortalDataLoaded('eventResponses')) failed = true;
+        if (!failed && eventExists) {
+            renderMemberEventDetail(id);
+        } else {
+            renderMemberEventView();
+            showAlert(failed ? 'イベントを読み込めませんでした。もう一度リンクを開いてください'
+                : 'このイベントは見つかりません', 'warning');
+        }
+    } catch (error) {
+        console.warn('イベントの直リンクを処理できませんでした', error);
+    } finally {
+        if (pendingEventDirectLink === pending) {
+            // Explicit logout invalidates this request in the capture listener.
+            if (auth !== appState.portalAuthTransition && appState.portalAuthVerified === false) {
+                pending.retryAfterLogin = true;
+            } else {
+                pendingEventDirectLink = null;
+            }
+        }
+    }
 }
 
 function bindNavigation() {
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('hashchange', () => {
+            if (window.location.hash.startsWith('#/event/')
+                && appState.portalAuthVerified === true && appState.essentialDataLoaded === true) {
+                void openEventDirectLink();
+            }
+        });
+    }
+    document.addEventListener?.('click', (event) => {
+        if (!event.target.closest?.('#portalLogoutBtn, [data-drawer-action="logout"]')) return;
+        // Auth replaces the legacy logout function after navigation is loaded.
+        eventDirectLinkSequence += 1;
+        pendingEventDirectLink = null;
+        if (window.location.hash.startsWith('#/event/')) {
+            clearEventDirectLinkHash(makePortalHistoryState('memberPanel', 'member-home'));
+        }
+    }, true);
     const brand = document.querySelector('.navbar-brand');
     if (brand) brand.addEventListener('click', (event) => {
         event.preventDefault();
