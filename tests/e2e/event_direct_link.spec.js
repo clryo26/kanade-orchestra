@@ -146,6 +146,16 @@ for (const theme of ['normal', 'eva']) {
     await confirmed;
     await expect(page.locator('#eventTitle')).toHaveValue(otherTitle);
     expect(fixture.deletes).toEqual([]);
+
+    const deleted = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/events/2' && response.request().method() === 'DELETE');
+    page.once('dialog', (dialog) => dialog.accept());
+    await row.locator('.admin-event-delete-btn').click();
+    expect((await deleted).ok()).toBe(true);
+    await expect(row).toHaveCount(0);
+    await expect(other).toBeVisible();
+    await expect(page.locator('#eventTitle')).toHaveValue('');
+    expect(fixture.deletes).toEqual(['DELETE']);
     expect(await page.evaluate(() => window.copiedEventLinks)).toEqual([url, url]);
   });
 }

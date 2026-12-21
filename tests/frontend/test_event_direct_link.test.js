@@ -85,6 +85,29 @@ test.each(['', '#intro-part-1'])('starts normally with hash %j without loading e
     expect(sandbox.showAlert).not.toHaveBeenCalled();
 });
 
+test.each(['#intro-part-1', '#/event/2'])('finishes notification restoration before considering %s', async (hash) => {
+    const { sandbox, location } = setup(hash);
+    location.search = '?notification=1';
+    const notification = deferred();
+    sandbox.ensureNotificationsLoaded = vi.fn(async () => {});
+    sandbox.window.PortalNotifications = { restoreTarget: vi.fn(() => notification.promise) };
+
+    const startup = sandbox.enterPortal();
+    await vi.waitFor(() => expect(sandbox.window.PortalNotifications.restoreTarget).toHaveBeenCalledOnce());
+    expect(location.hash).toBe(hash);
+    expect(sandbox.loadEvents).not.toHaveBeenCalled();
+    notification.resolve();
+    await startup;
+
+    if (hash === '#/event/2') {
+        expect(sandbox.loadEvents).toHaveBeenCalledExactlyOnceWith(options);
+        expect(sandbox.renderMemberEventDetail).toHaveBeenCalledExactlyOnceWith(2);
+    } else {
+        expect(location.hash).toBe(hash);
+        expect(sandbox.loadEvents).not.toHaveBeenCalled();
+    }
+});
+
 test.each(['before login', 'during startup'])('defers a hash received %s to enterPortal', async (phase) => {
     const { sandbox, appState, location, listeners } = setup();
     if (phase === 'before login') appState.portalAuthVerified = false;
@@ -211,6 +234,33 @@ test('loadEvents preserves legacy request arguments and rejects a superseded ver
     older.resolve([{ id: 2 }]);
     await expect(verifying).resolves.toBe(false);
     expect(appState.events).toEqual([{ id: 3 }]);
+    expect(sandbox.renderEvents).toHaveBeenCalledOnce();
+});
+
+test('a verified load does not reuse a forced request that can return cached events', async () => {
+    const { sandbox, appState } = setup();
+    load(sandbox, 'bootstrap_loader.js');
+    const cachedRequest = deferred();
+    const flights = new Map();
+    const key = ':0:/api/events:true';
+    sandbox.window.portalRuntimeContext.inFlightGetRequests = flights;
+    sandbox.renderEvents = vi.fn();
+    sandbox.request = vi.fn().mockImplementationOnce(() => {
+        const pending = cachedRequest.promise.finally(() => flights.delete(key));
+        flights.set(key, pending);
+        return pending;
+    }).mockResolvedValueOnce([]);
+
+    const regular = sandbox.loadEvents({ _requestOrigin: 'manual', _forceRevalidate: true });
+    const verified = sandbox.loadEvents(options);
+    expect(sandbox.request).toHaveBeenCalledExactlyOnceWith('/api/events', {
+        _requestOrigin: 'manual', _forceRevalidate: true,
+    });
+    cachedRequest.resolve([{ id: 2 }]);
+    await expect(regular).resolves.toBe(false);
+    await expect(verified).resolves.toBe(true);
+    expect(sandbox.request).toHaveBeenNthCalledWith(2, '/api/events', options);
+    expect(appState.events).toEqual([]);
     expect(sandbox.renderEvents).toHaveBeenCalledOnce();
 });
 

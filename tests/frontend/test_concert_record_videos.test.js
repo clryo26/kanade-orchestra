@@ -57,10 +57,8 @@ function createSandbox(appStateOverrides = {}) {
         },
         globalThis: null,
         console,
-        escapeHtml: (value) => String(value ?? ''),
-        formatDateWithWeekday: (value) => String(value ?? ''),
+        confirm: vi.fn(() => true),
         showAlert: vi.fn(),
-        confirmDelete: vi.fn(() => true),
         withButtonStatus: (_button, _label, callback) => callback(),
         request: vi.fn(async () => ({})),
         saveExtra: vi.fn(async () => ({})),
@@ -75,6 +73,8 @@ function createSandbox(appStateOverrides = {}) {
     vm.createContext(sandbox);
     vm.runInContext(readSource('src/static/js/modules/portal_views.js'), sandbox);
     vm.runInContext(readSource('src/static/js/modules/common_helpers/pure.js'), sandbox);
+    sandbox.escapeHtml = vi.fn((value) => String(value ?? ''));
+    sandbox.formatDateWithWeekday = vi.fn((value) => String(value ?? ''));
     vm.runInContext(readSource('src/static/js/modules/concert_record.js'), sandbox);
 
     return { sandbox, rendered, getById };
@@ -193,8 +193,13 @@ describe('concert record frontend regression', () => {
         });
         expect(sandbox.loadExtraData).toHaveBeenCalledWith(['concertRecordVideos']);
 
-        sandbox.confirmDelete.mockReturnValueOnce(true);
+        sandbox.request.mockClear();
+        sandbox.confirm.mockReturnValueOnce(false);
         await sandbox.deleteConcertRecordVideo('21');
+        expect(sandbox.request).not.toHaveBeenCalled();
+
+        await sandbox.deleteConcertRecordVideo('21');
+        expect(sandbox.confirm).toHaveBeenCalledTimes(2);
         expect(sandbox.request).toHaveBeenCalledWith('/api/extra/concert_record_videos/21', { method: 'DELETE' });
 
         await sandbox.moveConcertRecordVideo('22', -1);

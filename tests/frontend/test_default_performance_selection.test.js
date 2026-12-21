@@ -327,6 +327,27 @@ test('reopening the sheet library clears piece and part only when the default pe
     expect(state.sheetFilters).toEqual({ performanceId: '3', piece: '', part: '' });
 });
 
+test('returning from a sheet PDF keeps the selected performance, piece and part', () => {
+    const { sandbox, state, field, open } = setup('scores/helpers.js', 'scores/render.js', 'scores/events.js');
+    state.sheetLibrary = [{ id: 11, performance_id: 1 }, { id: 33, performance_id: 3 }];
+    const performance = field('memberSheetPerformanceFilter');
+    const piece = field('memberSheetPieceFilter');
+    const part = field('memberSheetPartFilter');
+    open('member-sheet');
+    sandbox.updateSheetLibraryPerformanceFilter();
+    expect(state.sheetFilters.performanceId).toBe('3');
+    sandbox.bindSheetLibraryFilters();
+    for (const [select, value] of [[performance, '1'], [piece, '交響曲'], [part, 'Violin']]) {
+        select.value = value;
+        select.addEventListener.mock.calls[0][1]();
+    }
+
+    open('member-sheet-viewer');
+    open('member-sheet');
+    sandbox.updateSheetLibraryPerformanceFilter();
+    expect(state.sheetFilters).toEqual({ performanceId: '1', piece: '交響曲', part: 'Violin' });
+});
+
 test.each(['success', 'failure'])('sheet filter settles after list confirmation (%s) and survives clear and PDF return', async (outcome) => {
     const { sandbox, state, field, open } = setup('scores/render.js', 'scores/events.js', 'bootstrap_loader.js');
     sandbox.sortedSheetPerformanceIds = (ids) => ids;
