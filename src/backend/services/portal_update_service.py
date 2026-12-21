@@ -17,7 +17,7 @@ def _visible(screen: str, device: dict[str, Any]) -> bool:
 
 
 def list_new_screens(device: dict[str, Any]) -> dict[str, Any]:
-    empty = {"server_time": None, "screens": []}
+    empty: dict[str, Any] = {"server_time": None, "screens": []}
     try:
         principal = repository.principal_key()
         if not principal or not db_data_enabled():

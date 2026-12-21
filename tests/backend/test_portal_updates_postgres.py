@@ -51,7 +51,8 @@ def connect(monkeypatch):
                 db_runtime.ensure_db_schema_compatibility(conn)
                 for _ in range(2):
                     conn.execute(MIGRATION.read_text(encoding="utf8"))
-                conn.execute("INSERT INTO performances (id, organization_id, date) VALUES (1,'a','2099-01-01'),"
+                conn.execute("INSERT INTO performances (id, organization_id, date) VALUES "
+                             "(1,'a',(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date),"
                              "(2,'a','2000-01-01'),(3,'a',NULL)")
                 # Minimal operation ledgers for the real finish methods.
                 for table in ("sheet_operations", "bowing_operations"):
@@ -84,20 +85,37 @@ def test_six_row_saves_and_exclusions(connect):
     actor(1)
     store = db_item_repository.PostgresRowStore()
     payloads = {
-        "schedules": {"date": None, "title": "T"},
+        "schedules": {"date": None, "notes": "T", "is_conductor_training": False, "is_main_performance": False},
         "practice_instructions": {"performance_id": 1, "piece": "P"},
         "performance_day_infos": {"performance_id": 1, "timeline_rows": [{"content": "A"}, {"content": "B"}]},
-        "members": {"name": "Member", "permission": "一般", "photo_url": "photo"},
+        "members": {
+            "name": "Member", "permission": "一般", "photo_url": "photo",
+            "is_founder": False, "is_recording_manager": False, "is_sheet_manager": False,
+        },
         "events": {"title": "E"},
         "date_adjustments": {"title": "D", "candidates": [
             {"candidate_key": "a", "date": "2099-01-01"}, {"candidate_key": "b", "date": "2099-01-02"},
         ]},
     }
-    saved = {name: store.insert(name, lambda _, value=value: value) for name, value in payloads.items()}
+    saved = {}
+    for name, payload in payloads.items():
+        actor(1)
+        saved[name] = store.insert(name, lambda _: payload)
+        actor(2)
+        assert keys() == {repo.ROW_SCREENS[collection] for collection in saved}
+    actor(1)
     stamps = latest(connect)
     assert set(stamps) == set(repo.ROW_SCREENS.values())
+    for name, field in (("schedules", "notes"), ("practice_instructions", "practice_notes"), ("events", "title")):
+        store.update(name, saved[name]["id"], lambda row: {**row, field: "Changed"})
+        revised = latest(connect)
+        screen = repo.ROW_SCREENS[name]
+        assert {key for key in revised if revised[key] != stamps[key]} == {screen}
+        assert revised[screen] > stamps[screen]
+        stamps = revised
     for name, row in saved.items():
         store.update(name, row["id"], dict)
+    store.insert("schedules", lambda _: {**payloads["schedules"], "date": "2000-01-01"})
     store.update("members", saved["members"]["id"], lambda row: {**row, "photo_url": ""})
     store.update("date_adjustments", saved["date_adjustments"]["id"], lambda row: {**row, "candidates": row["candidates"][1:]})
     store.update("performance_day_infos", saved["performance_day_infos"]["id"], lambda row: {
@@ -108,9 +126,17 @@ def test_six_row_saves_and_exclusions(connect):
             store.insert(name, lambda _, p=performance_id: {"performance_id": p})
     store.update("performances", 3, lambda row: {**row, "date": "2099-01-03"})
     store.delete("events", saved["events"]["id"], lambda _: None)
-    for name in ("absences", "event_responses", "date_adjustment_responses", "piece_infos"):
-        row = store.insert(name, lambda _: {})
-        store.update(name, row["id"], dict)
+    for name, (payload, field) in {
+        "absences": ({"schedule_id": saved["schedules"]["id"], "member_id": 1, "status": "present"}, "note"),
+        "event_responses": ({"event_id": saved["events"]["id"], "member_id": 1, "status": "present"}, "note"),
+        "date_adjustment_responses": ({
+            "adjustment_id": saved["date_adjustments"]["id"], "candidate_key": "b", "member_id": 1, "status": "yes",
+        }, "note"),
+        "piece_infos": ({"performance_id": 1, "piece": "P"}, "description"),
+    }.items():
+        row = store.insert(name, lambda _: payload)
+        updated = store.update(name, row["id"], lambda current: {**current, field: "Updated"})
+        assert updated[field] == "Updated"
     assert latest(connect) == stamps
 
     actor(2)
@@ -239,10 +265,18 @@ def test_duplicate_device_lookup_uses_selected_member_creation(connect):
                      "(1,'a','一般','2026-01-01T00:00:00Z'),(2,'a','一般','2026-02-01T00:00:00Z')")
         conn.execute("INSERT INTO auth_devices (id,organization_id,device_id,member_id) VALUES "
                      "(2,'a','same',2),(1,'a','same',1),(3,'a','another',1)")
+    store = db_item_repository.PostgresRowStore()
     for device in ("same", "another"):
         selected = auth_service._device_auth_record(device)
         assert selected["member_id"] == 1
         assert repo.principal_key() == "member:1:2026-01-01T00:00:00.000000+00:00"
+    store.insert("events", lambda _: {"title": "Saved by the original member"})
+    auth_service._device_auth_record("same")
+    assert keys() == set()
+    with connect() as conn:
+        conn.execute("UPDATE members SET created_at='2026-03-01T00:00:00Z' WHERE id=1")
+    auth_service._device_auth_record("same")
+    assert keys() == {"member-event"}
 
 
 def test_savepoints_restore_limits_and_business_rollback(connect):
@@ -286,7 +320,7 @@ def test_savepoints_restore_limits_and_business_rollback(connect):
     assert service.list_new_screens({}) == {"server_time": None, "screens": []}
 
 
-def test_read_receipt_shared_by_authenticated_devices_only(connect):
+def test_retried_receipt_is_shared_by_authenticated_devices_only(connect, monkeypatch):
     with connect() as conn:
         conn.execute(
             """INSERT INTO members (id,organization_id,created_at) VALUES
@@ -310,10 +344,17 @@ def test_read_receipt_shared_by_authenticated_devices_only(connect):
         assert phone.status_code == 200
         assert [item["key"] for item in phone.json()["screens"]] == ["member-event"]
         assert client.get(endpoint, headers=headers("desktop")).json()["screens"] == phone.json()["screens"]
-        response = client.post(
-            endpoint + "/member-event/open", headers=headers("phone"),
-            json={"opened_at": phone.json()["server_time"]},
-        )
+        body = {"opened_at": phone.json()["server_time"]}
+        open_url = endpoint + "/member-event/open"
+
+        def unavailable(*_):
+            raise RuntimeError("temporary database failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(repo, "save_opened", unavailable)
+            assert client.post(open_url, headers=headers("phone"), json=body).json() == {"recorded": False}
+        assert client.get(endpoint, headers=headers("desktop")).json()["screens"] == phone.json()["screens"]
+        response = client.post(open_url, headers=headers("phone"), json=body)
         assert response.status_code == 200
         assert response.json() == {"recorded": True}
         assert client.get(endpoint, headers=headers("desktop")).json()["screens"] == []

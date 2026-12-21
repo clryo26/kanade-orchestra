@@ -8,7 +8,8 @@ for (const theme of ['normal', 'eva']) {
       await page.setViewportSize({ width, height: 900 });
       const now = new Date('2026-12-21T03:00:00Z');
       await page.clock.setFixedTime(now);
-      const schedule = { ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-26' };
+      // This schedule is beyond the attendance reminder's seven-day window.
+      const schedule = { ...BOOTSTRAP_DATA.schedules[0], date: '2026-12-30' };
       await installPortalApiMocks(page, { bootstrapOverrides: {
         schedules: [{ ...schedule, notes: 'Previously loaded' }],
         performances: [{ ...BOOTSTRAP_DATA.performances[0], date: '2026-04-10' }],
@@ -69,6 +70,7 @@ for (const theme of ['normal', 'eva']) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
       await expect.poll(() => page.evaluate(() => isDeferredPortalDataLoaded('schedules'))).toBe(true);
+      await expect(page.locator('#attendanceReminderDialog')).toHaveCount(0);
       const beforeOpen = reads;
       updateSchedule = true;
       await actionable.click();
@@ -114,8 +116,12 @@ test('normal menu keeps its HTML when badge GET fails and navigation continues w
 
 
 test('opening a NEW recording room replaces its already loaded list', async ({ page }) => {
-  await installPortalApiMocks(page);
+  const initialTime = Date.parse('2026-12-21T03:00:00Z');
   const file = BOOTSTRAP_DATA.recordings.files[0];
+  await installPortalApiMocks(page, { bootstrapOverrides: {
+    recordings: { files: [{ ...file, name: 'Original take.mp3' }] },
+    schedules: [],
+  } });
   let updated = false;
   const reads = [];
   await page.route('**/api/recordings', route => {
@@ -123,7 +129,7 @@ test('opening a NEW recording room replaces its already loaded list', async ({ p
     return route.fulfill({ json: { files: [{ ...file, name: updated ? 'Fresh take.mp3' : 'Original take.mp3' }] } });
   });
   await page.route('**/api/portal-updates', route => {
-    const now = new Date();
+    const now = new Date(initialTime + (updated ? 60000 : 0));
     return route.fulfill({ json: {
       server_time: now.toISOString(),
       screens: updated ? [{
@@ -141,11 +147,13 @@ test('opening a NEW recording room replaces its already loaded list', async ({ p
   await page.fill('#portalPasswordInput', 'dummy-pass');
   await page.click('#portalLoginBtn');
   await initialBadges;
+  await expect.poll(() => page.evaluate(() => portalNewState.loading === null)).toBe(true);
   const room = page.locator('#portalHomeMenu [data-home-tab="member-recording"]');
   const recordings = page.locator('#songTreeMember');
   await room.click();
   await expect(recordings).toContainText('Original take');
   await expect.poll(() => page.evaluate(() => window.portalRuntimeContext.appState.recordingsLoaded)).toBe(true);
+  expect(reads).toEqual([]);
   await page.goBack();
   await expect(room).toBeVisible();
 
@@ -156,5 +164,5 @@ test('opening a NEW recording room replaces its already loaded list', async ({ p
   await expect(recordings).toContainText('Fresh take');
   await expect(recordings).not.toContainText('Original take');
   await expect(room.locator('.portal-new-badge')).toHaveCount(0);
-  expect(reads).toEqual([false, true]);
+  expect(reads).toEqual([true]);
 });

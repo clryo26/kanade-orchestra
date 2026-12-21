@@ -262,8 +262,9 @@ function portalNewRequest(path, device, options = {}) {
     }, 5000);
 }
 
-function portalNewTime(state, at = performance.now()) {
-    return state.clock ? state.clock.time + (at - state.clock.received) : null;
+function portalNewTime(state, at) {
+    if (!state.clock) return null;
+    return state.clock.time + ((at ?? performance.now()) - state.clock.received);
 }
 
 function portalBadgeVisible(state, key, now) {

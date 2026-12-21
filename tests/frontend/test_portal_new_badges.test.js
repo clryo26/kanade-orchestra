@@ -54,6 +54,15 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+test('menu can render before receiving a server clock in a standalone context', () => {
+    const { sandbox: s, button } = harness('navigation/menu');
+    const node = button('member-event');
+    delete s.performance;
+    s.renderPortalNewBadges();
+    expect(node.badge).toBeUndefined();
+    expect(s.fetchWithTimeout).not.toHaveBeenCalled();
+});
+
 test('renders each menu surface, removes only the opened badge, and expires without a GET', async () => {
     const { sandbox: s, button } = harness('navigation/menu');
     const schedules = ['homeTab', 'homeTab', 'homeTab', 'evaShortcut'].map(attr => button('member-schedule', attr));
@@ -100,6 +109,12 @@ test('uses monotonic open time before a slow GET and retries the same timestamp 
     expect(sent()).toEqual([when(40)]);
     await vi.advanceTimersByTimeAsync(5000);
     expect(sent()).toEqual([when(40), when(40)]);
+    s.fetchWithTimeout.mockResolvedValueOnce(reply({
+        server_time: when(5100), screens: [screen('member-event', 41)],
+    }));
+    elapsed = 5100;
+    await s.loadPortalNewBadges();
+    expect(node.badge.textContent).toBe('NEW');
 });
 
 test('manual refresh resends remaining opens and a later update appears', async () => {
@@ -165,6 +180,7 @@ test('recordings reload from network and retry after cached offline display', as
 test.each([
     [new Error('offline'), 1],
     [Object.assign(new Error('server'), { status: 503 }), 0],
+    [Object.assign(new Error('expired session'), { status: 401 }), 0],
     [Object.assign(new Error('account'), { portalContextChanged: true }), 0],
 ])('keeps displayed recordings if forced reload fails with %s', async (error, cacheReads) => {
     const { sandbox: s, state } = harness('recordings');
@@ -206,13 +222,17 @@ test.each([
     ['member-date-adjustment', 'dateAdjustments', 'loadExtraData'],
 ])('forces only the updated collection for %s', async (tab, name, load) => {
     const { s } = deferredDataHarness();
-    s.markDeferredPortalDataLoaded(name);
+    for (const collection of [name, 'absences', 'pieceInfos', 'eventResponses', 'dateAdjustmentResponses']) {
+        s.markDeferredPortalDataLoaded(collection);
+    }
     await s.ensureDeferredTabDataLoaded(tab, s.preparePortalNewTabData(tab));
     const call = load === 'loadExtraData' ? [[name], { _forceRevalidate: true }] : [{ _forceRevalidate: true }];
-    expect(s[load]).toHaveBeenCalledWith(...call);
-    s[load].mockClear();
+    expect(s[load].mock.calls).toEqual([call]);
+    for (const loader of [s.loadExtraData, s.loadSchedules, s.loadEvents]) loader.mockClear();
     await s.ensureDeferredTabDataLoaded(tab);
-    expect(s[load].mock.calls).not.toContainEqual(call);
+    for (const loader of [s.loadExtraData, s.loadSchedules, s.loadEvents]) {
+        expect(loader).not.toHaveBeenCalled();
+    }
 });
 
 test('direct link does not re-fetch a checked events list', async () => {

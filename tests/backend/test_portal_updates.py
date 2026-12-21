@@ -64,6 +64,23 @@ def test_recording_replacement_uses_storage_time():
     assert not repo.recording_changed(old, [])
 
 
+def test_new_expires_at_168_hours_and_requires_a_newer_update(monkeypatch):
+    now = datetime(2026, 8, 8, tzinfo=timezone.utc)
+    just_inside = now - timedelta(hours=168) + timedelta(microseconds=1)
+    boundary = now - timedelta(hours=168)
+    monkeypatch.setattr(service, "db_data_enabled", lambda: True)
+    monkeypatch.setattr(repo, "principal_key", lambda: "viewer")
+    monkeypatch.setattr(repo, "load_updates", lambda _: (now, [
+        ("member-event", just_inside, None),
+        ("member-schedule", boundary, None),
+        ("member-recording", now, now),
+        ("member-sheet", now, now - timedelta(microseconds=1)),
+    ]))
+    badges = service.list_new_screens({})["screens"]
+    assert [badge["key"] for badge in badges] == ["member-event", "member-sheet"]
+    assert datetime.fromisoformat(badges[0]["expires_at"]) == now + timedelta(microseconds=1)
+
+
 def test_worker_context_and_auth_result(principal, monkeypatch):
     monkeypatch.setattr(auth_service, "db_data_enabled", lambda: True)
     device_lookup = Mock(return_value={"member_id": 1})
