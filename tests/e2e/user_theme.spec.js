@@ -150,6 +150,9 @@ async function prepare(page, opts = {}) {
     member_part: 'Violin', permission: opts.permission || 'エキストラ', theme: state.theme,
   });
   await installPortalApiMocks(page);
+  if (opts.mockPortalUpdates) {
+    await page.route('**/api/portal-updates', route => route.fulfill({ json: { server_time: null, screens: [] } }));
+  }
   if (opts.businessData) {
     await page.route('**/api/bootstrap-core', async (route) => {
       await opts.coreGate?.promise;
@@ -494,7 +497,8 @@ for (const revisit of [false, true]) {
         const attendance = page.waitForResponse((response) =>
           new URL(response.url()).pathname === '/api/extra/absences');
         const state = await prepare(page, {
-          theme, revisit, notices: [], bootstrapGate, businessData: { ...BOOTSTRAP_DATA, extras },
+          theme, revisit, notices: [], bootstrapGate, mockPortalUpdates: true,
+          businessData: { ...BOOTSTRAP_DATA, extras },
           castings: async route => {
             expect(await page.locator('#portalStartupPanel').isHidden()).toBe(true);
             expect(await page.locator('#evaDashboard').isVisible()).toBe(true);
@@ -517,6 +521,7 @@ for (const revisit of [false, true]) {
             message: label + ' must issue the notice GET while bootstrap-lite is held',
           }).toEqual(['GET /api/notices']);
           expect(timeline.filter(entry => entry.response === '/api/bootstrap-lite')).toEqual([]);
+          expect(state.apiRequests.filter(entry => entry === 'GET /api/portal-updates')).toEqual([]);
           startupRequests[label] = state.apiRequests.slice();
           startupFeatures[label] = state.featureRequests.slice();
           expect(state.apiRequests.filter(request => request === 'GET /api/extra/castings')).toEqual([]);
@@ -549,11 +554,17 @@ for (const revisit of [false, true]) {
         expect(state.apiRequests.filter((request) => request.endsWith(' /api/auth/theme'))).toEqual([]);
         expect(state.featureRequests.filter(entry => new URL(JSON.parse(entry)[1]).pathname === '/api/notices'))
           .toEqual([JSON.stringify(['GET', new URL('/api/notices', page.url()).href, null])]);
-        requests[label] = state.apiRequests.filter(entry => entry !== 'GET /api/extra/castings');
+        await expect.poll(() => state.apiRequests.filter(entry => entry === 'GET /api/portal-updates'))
+          .toHaveLength(label === 'baseline' ? 0 : 1);
+        requests[label] = state.apiRequests.filter(entry =>
+          entry !== 'GET /api/extra/castings' && entry !== 'GET /api/portal-updates');
         expect(state.apiRequests.filter(entry => entry === 'GET /api/extra/castings'))
           .toEqual(theme === 'eva' ? ['GET /api/extra/castings'] : []);
-        featureRequests[label] = state.featureRequests.filter(entry =>
-          new URL(JSON.parse(entry)[1]).pathname !== '/api/extra/castings');
+        featureRequests[label] = state.featureRequests.filter(entry => {
+          const [method, url] = JSON.parse(entry);
+          const { pathname } = new URL(url);
+          return pathname !== '/api/extra/castings' && !(method === 'GET' && pathname === '/api/portal-updates');
+        });
       } finally {
         bootstrapGate.release();
         await context.close();

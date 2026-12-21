@@ -44,6 +44,7 @@ def register_routes(app: FastAPI) -> FastAPI:
     system_router = _import_router("..routers.system", "routers.system")
     tuner_router = _import_router("..routers.tuner", "routers.tuner")
     metronome_router = _import_router("..routers.metronome", "routers.metronome")
+    portal_updates_router = _import_router("..routers.portal_updates", "routers.portal_updates")
     auth_router = _import_router("..auth_api", "auth_api")
 
     for router in (
@@ -66,6 +67,7 @@ def register_routes(app: FastAPI) -> FastAPI:
         bootstrap_router,
         meta_router,
         auth_router,
+        portal_updates_router,
     ):
         app.include_router(router)
 

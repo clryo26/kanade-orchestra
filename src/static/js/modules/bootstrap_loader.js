@@ -473,7 +473,28 @@ function syncEvaHomeDataLoads() {
     renderEvaHomeData();
 }
 
+const portalNewDeferredData = new Map([
+    ['member-schedule', 'schedules'],
+    ['member-practice-instruction', 'practiceInstructions'],
+    ['member-performance-day', 'performanceDayInfos'],
+    ['member-event', 'events'],
+    ['member-date-adjustment', 'dateAdjustments'],
+]);
+
+const portalNewBackgroundRefetches = new Set();
+
+function preparePortalNewTabData(tab, options = {}) {
+    const name = portalNewDeferredData.get(tab);
+    if (tab === 'member-recording' && appState.fullDataLoading) portalNewBackgroundRefetches.add(tab);
+    if (!name || (name === 'events' && options.eventListChecked)) return options;
+    unmarkDeferredPortalDataLoaded(name);
+    if (appState.fullDataLoading) portalNewBackgroundRefetches.add(tab);
+    return { ...options, portalNewCollection: name };
+}
+
 function resetPortalDataForAccountChange() {
+    portalNewBackgroundRefetches.clear();
+    if (typeof resetPortalNewBadges === 'function') resetPortalNewBadges();
     evaCollectionReceipts.clear();
     resetEvaHomeDataView();
     appState.evaHomeReadyAuth = null;
@@ -502,10 +523,14 @@ async function ensureDeferredTabDataLoaded(tabName, options = {}) {
     const picked = pickDeferredRequestOptions(options);
     const hasOptions = Object.keys(picked).length > 0;
     const extraLoads = [];
+    const newCollection = options.portalNewCollection;
+    const force = { ...picked, _forceRevalidate: true };
     const queueExtraLoad = (names) => {
         const requested = names.filter((name) => !isDeferredPortalDataLoaded(name));
         if (requested.length) {
-            extraLoads.push(hasOptions ? loadExtraData(requested, picked) : loadExtraData(requested));
+            const normal = requested.filter(name => name !== newCollection);
+            if (normal.length) extraLoads.push(hasOptions ? loadExtraData(normal, picked) : loadExtraData(normal));
+            if (requested.includes(newCollection)) extraLoads.push(loadExtraData([newCollection], force));
         }
     };
 
@@ -515,15 +540,16 @@ async function ensureDeferredTabDataLoaded(tabName, options = {}) {
     if (tabName === 'member-event') {
         // A direct link has already attempted its own verified list fetch.
         if (!options.eventListChecked && !isDeferredPortalDataLoaded('events')) {
-            extraLoads.push(hasOptions ? loadEvents(picked) : loadEvents());
+            extraLoads.push(newCollection === 'events' ? loadEvents(force) : (hasOptions ? loadEvents(picked) : loadEvents()));
         }
         queueExtraLoad(['eventResponses']);
     }
     if (tabName === 'member-schedule' || tabName === 'member-absence') queueExtraLoad(['absences']);
     if (['member-schedule', 'member-absence', 'schedule'].includes(tabName)
         && !isDeferredPortalDataLoaded('schedules')) {
+        const scheduleOptions = newCollection === 'schedules' ? force : picked;
         extraLoads.push(typeof evaThemeActive === 'function' && evaThemeActive()
-            ? loadSharedEvaSchedules(picked) : loadSchedules(picked));
+            ? loadSharedEvaSchedules(scheduleOptions) : loadSchedules(scheduleOptions));
     }
     if (tabName === 'member-sns' || tabName === 'system-sns') queueExtraLoad(['snsSettings']);
     if (tabName === 'member-date-adjustment') queueExtraLoad(['dateAdjustments', 'dateAdjustmentResponses']);
@@ -625,6 +651,7 @@ async function refreshPortalData(options = {}) {
         try {
             await loadEssentialData({ forceRevalidate: true });
             appState.essentialDataLoaded = true;
+            if (typeof loadPortalNewBadges === 'function') void loadPortalNewBadges({ flushPending: true });
             if (includeBackground) {
                 // Explicit refreshes should revalidate the broader bootstrap payload too.
                 appState.dataLoaded = false;
@@ -678,6 +705,7 @@ function loadFullDataInBackground() {
     if (appState.dataLoaded || appState.fullDataLoading || appState.backgroundLoadScheduled) return;
     appState.backgroundLoadScheduled = true;
     appState.fullDataLoading = true;
+    const auth = portalExtraAuthContext();
     const start = async () => {
         appState.backgroundLoadScheduled = false;
         setLoadingBar('全データを取得中...');
@@ -690,6 +718,22 @@ function loadFullDataInBackground() {
         } finally {
             appState.fullDataLoading = false;
             clearLoadingBar();
+            if (auth === portalExtraAuthContext()) {
+                const tabs = [...portalNewBackgroundRefetches];
+                portalNewBackgroundRefetches.clear();
+                for (const tab of tabs) {
+                    const active = appState.currentMemberTab === tab && $('memberPanel')?.hidden === false;
+                    if (tab === 'member-recording') {
+                        appState.recordingsLoaded = false;
+                        if (active && typeof ensureRecordingsLoaded === 'function') {
+                            void ensureRecordingsLoaded({ reload: true }).catch(() => {});
+                        }
+                    } else {
+                        const options = preparePortalNewTabData(tab);
+                        if (active) void ensureDeferredTabDataLoaded(tab, options).catch(() => {});
+                    }
+                }
+            }
         }
     };
     const scheduleStart = () => {

@@ -1055,6 +1055,11 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
     if (panelId === 'memberPanel' && tabName === 'member-metronome') enterPortalMemberMetronomeTab();
     if (panelId === 'systemPanel' && tabName === 'system-laboratory') void preloadPortalTuner();
     recordAccessLog(panelId, tabName);
+    const reloadForNew = panelId === 'memberPanel' && typeof markPortalScreenOpened === 'function'
+        && markPortalScreenOpened(tabName);
+    if (reloadForNew && renderOnShow && typeof preparePortalNewTabData === 'function') {
+        deferredOptions = preparePortalNewTabData(tabName, deferredOptions);
+    }
     if (renderOnShow) {
         await ensureFeatureForMemberTab(tabName);
         if (deferredOptions) await ensureDeferredTabDataLoaded(tabName, deferredOptions);
@@ -1072,7 +1077,10 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
         await openMemberBowingView(bowingNavigation, bowingAuthTransition);
         if (!isLatestPortalNavigation(bowingNavigation) || appState.portalAuthTransition !== bowingAuthTransition) return;
     }
-    if (renderOnShow && tabName === 'member-recording') ensureRecordingsLoaded();
+    if (renderOnShow && tabName === 'member-recording') {
+        if (reloadForNew) ensureRecordingsLoaded({ reload: true });
+        else ensureRecordingsLoaded();
+    }
     if (renderOnShow && tabName === 'member-sheet') ensureSheetsLoaded();
     if (renderOnShow && tabName === 'member-date-adjustment') renderDateAdjustmentView();
     if (renderOnShow && tabName === 'member-piece-info') renderPieceInfoView();

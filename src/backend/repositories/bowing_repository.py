@@ -17,6 +17,7 @@ from ..core.db_runtime import local_json_fallback_enabled
 from ..core.tenant_context import get_current_tenant_id as tenant
 from .sheet_repository import db_now, as_datetime, utc_now
 from .promotion_repository import LocalCursor
+from .portal_update_repository import record_screen_update
 
 OPERATION_LEASE = timedelta(minutes=10)
 
@@ -141,6 +142,8 @@ def finish(cur, op: dict[str, Any], status: int, body: dict[str, Any]) -> None:
                  tenant(), op["actor_key"], str(op["operation_id"]), str(op["attempt_id"])))
     if not cur.fetchone():
         raise LostAttempt()
+    if status < 400 and op["kind"] != "delete" and not isinstance(cur, LocalCursor):
+        record_screen_update(cur.connection, "bowings")
 
 
 def retire(cur, op, source, name):
