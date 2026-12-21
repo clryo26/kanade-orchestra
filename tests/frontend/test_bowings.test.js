@@ -73,7 +73,7 @@ function descendants(root) {
 function harness() {
     const appState = { portalAuthVerified: true, currentUserPart: 'Violin', performances: [{ id: 1, title: '定期演奏会' }] };
     const host = node('div');
-    const app = { appState, getById: (id) => id === 'memberBowingInfo' ? host : null };
+    const app = { appState, today: () => '2026-12-21', getById: (id) => id === 'memberBowingInfo' ? host : null };
     let key = 0;
     const sheet = {
         accountKey: vi.fn(() => 'member-A'),
@@ -87,6 +87,7 @@ function harness() {
         sheetPieceOptions: () => ['交響曲'],
         window: { portalRuntimeContext: app, portalSheetApi: sheet, confirm: vi.fn(() => true) },
     });
+    load(sandbox, 'common_helpers/pure.js');
     load(sandbox, 'bowings/api.js');
     load(sandbox, 'bowings/view.js');
     return {
@@ -709,4 +710,46 @@ test.each([true, false])('consumes notification filters once and expands matchin
     h.appState.bowingNotificationFilters = { memberId: '1', filters: { performance: '1' } };
     h.view.reset();
     expect(h.appState.bowingNotificationFilters).toBeUndefined();
+});
+
+test('bowing defaults wait for the listing and keep registration separate from notification and list filters', async () => {
+    const h = harness();
+    const { appState } = h;
+    Object.assign(appState, {
+        currentUserMemberId: 1,
+        currentPortalTab: { tabName: 'member-bowing' },
+        essentialDataLoaded: true,
+        performanceSelections: { fields: {}, openings: { 'member-bowing': 1 } },
+        performances: [
+            { id: 1, title: '過去', date: '2026-12-20' },
+            { id: 2, title: '登録あり', date: '2026-12-23' },
+            { id: 3, title: '次回', date: '2026-12-21' },
+        ],
+    });
+    const selects = () => descendants(h.host).filter((item) => item.tag === 'select');
+    const files = [row, { ...row, id: 8, performance_id: 2 },
+        { ...row, id: 9, performance_id: null, performance_title: '削除済み' }];
+    const request = deferred();
+    h.sheet.call.mockReturnValueOnce(request.promise);
+    const opening = h.view.open();
+    expect(selects()[0].value).toBe('');
+    request.resolve(listing(['1st Violin'], files));
+    await opening;
+    expect(selects().slice(0, 3).map(({ value }) => value)).toEqual(['2', '', '']);
+
+    appState.bowingNotificationFilters = { memberId: '1', filters: { performance: '1', piece: row.piece, part: row.part } };
+    h.sheet.call.mockResolvedValueOnce(listing(['1st Violin'], files));
+    await h.view.open();
+    expect(selects().slice(0, 3).map(({ value }) => value)).toEqual(['1', row.piece, row.part]);
+
+    h.find('button', 'ボウイングを登録').dispatch('click');
+    const [filter, , , registration, piece, part] = selects();
+    expect([registration.value, piece.value, part.value]).toEqual(['3', '', row.part]);
+    registration.value = '2';
+    registration.dispatch('change');
+    h.find('button', '解除').dispatch('click');
+    h.sheet.call.mockResolvedValueOnce(listing(['1st Violin'], files));
+    await h.view.open();
+    expect(filter.value).toBe('');
+    expect(selects()[3].value).toBe('2');
 });

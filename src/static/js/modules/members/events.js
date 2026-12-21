@@ -136,6 +136,10 @@ function renderMemberEventDetail(id) {
             <h5>${escapeHtml(event.title)}</h5>
             <div>開催: ${escapeHtml(eventDateTimeLabel(event))}</div>
             <div>回答期限: ${escapeHtml(formatDateWithWeekday(event.deadline))}${event.fee ? ` / 会費: ${escapeHtml(event.fee)}` : ''}</div>
+            <div class="d-flex flex-wrap gap-2 my-2">
+                <input id="memberEventRegistrationUrl" class="form-control flex-grow-1" style="width: min(100%, 22rem); min-width: 0;" type="text" readonly aria-label="参加登録リンク" value="${escapeHtml(eventRegistrationUrl(id))}">
+                <button id="memberEventCopyLinkBtn" class="btn btn-outline-secondary" type="button">参加登録リンクをコピー</button>
+            </div>
             ${event.notes ? `<div class="multiline-text mt-2">${escapeHtml(event.notes)}</div>` : ''}
         </section>
         <div class="row g-2 align-items-end mb-3">
@@ -146,6 +150,9 @@ function renderMemberEventDetail(id) {
         <h6>回答状況</h6>
         ${groupedResponsesHtml}
     `;
+    $('memberEventCopyLinkBtn').addEventListener('click', () => {
+        void copyEventRegistrationLink(id, $('memberEventRegistrationUrl'));
+    });
     $('memberEventBackBtn').addEventListener('click', () => {
         detailView.hidden = true;
         listView.hidden = false;

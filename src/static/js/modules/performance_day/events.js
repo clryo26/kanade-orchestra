@@ -21,11 +21,14 @@ function selectPerformanceDayInfo(infoId) {
 
 function clearPerformanceDayInfoForm() {
     if ($('performanceDayInfoId')) $('performanceDayInfoId').value = '';
-    if ($('performanceDayInfoPerformance')) $('performanceDayInfoPerformance').value = '';
+    const select = $('performanceDayInfoPerformance');
+    if (select) {
+        select.value = resolvePerformanceSelection('performance-day-admin', 'performanceDayInfoPerformance', '', appState.performances);
+    }
     if ($('performanceDayOpenTime')) $('performanceDayOpenTime').value = '';
     if ($('performanceDayRehearsalStartTime')) $('performanceDayRehearsalStartTime').value = '';
     if ($('performanceDayStartTime')) $('performanceDayStartTime').value = '';
-    renderPerformanceDayPartRehearsalRows(null, []);
+    renderPerformanceDayPartRehearsalRows();
     setCostumeDetailForm(emptyCostumeDetail());
     renderPerformanceDayAssignmentRows([]);
 }

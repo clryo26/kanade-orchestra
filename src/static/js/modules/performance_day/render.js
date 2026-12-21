@@ -37,11 +37,15 @@ function renderPerformanceDayInfoAdmin() {
     const list = $('performanceDayInfoList');
     if (!performanceSelect || !list) return;
 
-    const current = performanceSelect.value;
+    const previous = performanceSelect.value;
+    const current = $('performanceDayInfoId')?.value ? previous
+        : resolvePerformanceSelection('performance-day-admin', 'performanceDayInfoPerformance', previous, appState.performances);
     performanceSelect.innerHTML = '<option value="">演奏会を選択</option>' + appState.performances.map((perf) =>
         `<option value="${escapeHtml(String(perf.id || ''))}">${escapeHtml(perf.title || '')}</option>`
     ).join('');
     if ([...performanceSelect.options].some((option) => option.value === current)) performanceSelect.value = current;
+
+    if (performanceSelect.value !== previous) renderPerformanceDayPartRehearsalRows();
 
     const rows = sortedPerformanceDayInfoRows();
     list.innerHTML = rows.length

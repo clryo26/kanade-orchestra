@@ -214,7 +214,7 @@ function selectedUploadPerformance() {
 function renderUploadPerformanceOptions() {
     const select = $('uploadPerformance');
     if (!select) return;
-    const current = select.value;
+    const current = resolvePerformanceSelection('upload', 'uploadPerformance', select.value, appState.performances);
     select.innerHTML = '<option value="">演奏会を選択</option>' + appState.performances.map((perf) =>
         `<option value="${escapeHtml(String(perf.id))}">${escapeHtml(perf.title || '')}</option>`
     ).join('');

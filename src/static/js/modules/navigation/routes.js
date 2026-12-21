@@ -792,8 +792,12 @@ function showMemberPanel(shouldRender = true) {
     return showMemberTab('member-home', shouldRender);
 }
 
-function showMemberTab(tabName, shouldRender = true) {
+function showMemberTab(tabName, shouldRender = true, options = {}) {
     leavePortalTuner('member-panel');
+    const waitForTab = options.waitForTab === true;
+    const startedNavigation = portalNavigationSequence;
+    const startedAuth = appState.portalAuthTransition;
+    const unopened = waitForTab ? null : undefined;
     const isMemberTuner = tabName === 'member-tuner';
     const tunerRequest = isMemberTuner ? createPortalMemberTunerRequest(true) : portalMemberTunerRequest;
     return (async () => {
@@ -802,20 +806,24 @@ function showMemberTab(tabName, shouldRender = true) {
             if (authResult.status !== 'authenticated') {
                 if (tunerRequest === portalMemberTunerRequest) cancelPortalMemberTunerRequest();
             } else if (tunerRequest !== portalMemberTunerRequest) {
-                return;
+                return unopened;
             }
         } else if (portalMemberTunerRequest && tunerRequest !== portalMemberTunerRequest) {
-            return;
+            return unopened;
         }
         if (authResult.status === 'unavailable') {
             if (!authResult.error?.portalRetryWait?.noticeShown) showAlert(authResult.error?.portalRetryWait ? authResult.error.message : '通信が不安定なため確認できません。しばらくしてから再試行してください。', 'warning');
-            return;
+            return unopened;
         }
         if (authResult.status !== 'authenticated') {
             showPortalLogin();
-            return;
+            return unopened;
         }
-        if (isExtraRestrictedMemberTab(tabName)) {
+        // Auth failure must reach the login branch even when expiry advanced the ticket.
+        if (waitForTab && (!isLatestPortalNavigation(startedNavigation)
+            || appState.portalAuthTransition !== startedAuth)) return null;
+        const restricted = isExtraRestrictedMemberTab(tabName);
+        if (restricted) {
             tabName = 'member-home';
         }
         if ($('portalDrawerToggle')) $('portalDrawerToggle').hidden = false;
@@ -826,7 +834,16 @@ function showMemberTab(tabName, shouldRender = true) {
         localStorage.setItem('userRole', 'member');
         updateManagerNavigationVisibility();
         if (shouldRender) renderMemberViews();
-        switchTab('memberPanel', tabName, shouldRender);
+        const pending = waitForTab && options.eventListChecked
+            ? switchTab('memberPanel', tabName, shouldRender, 'push', { eventListChecked: true })
+            : switchTab('memberPanel', tabName, shouldRender);
+        if (waitForTab) {
+            // switchTab claims the navigation synchronously before loading the tab.
+            const navigation = portalNavigationSequence;
+            await pending;
+            if (restricted || appState.currentPortalTab?.tabName !== tabName) return null;
+            return navigation;
+        }
     })();
 }
 
@@ -912,7 +929,15 @@ async function restorePortalHistoryState(state) {
         localStorage.setItem('userRole', 'system-admin');
     }
 
-    await switchTab(panelId, tabName, true, 'skip');
+    const previous = appState.currentPortalTab;
+    const pending = switchTab(panelId, tabName, true, 'skip');
+    const navigation = portalNavigationSequence;
+    await pending;
+    // Adjacent event history entries must both restore the list.
+    if (panelId === 'memberPanel' && tabName === 'member-event'
+        && previous?.panelId === panelId && previous.tabName === tabName
+        && appState.currentPortalTab?.tabName === tabName
+        && isLatestPortalNavigation(navigation)) renderMemberEventView();
 }
 
 if (typeof window.addEventListener === 'function') {
@@ -956,13 +981,16 @@ async function openMemberBowingView(navigation = portalNavigationSequence, authT
     }
 }
 
-async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'push') {
+async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'push', deferredOptions) {
     if (panelId === 'memberPanel' && isExtraRestrictedMemberTab(tabName)) {
         tabName = 'member-home';
     }
     const panel = $(panelId);
     if (!panel) return;
     // Used to refetch the visible screen after a bootstrap-lite refetch.
+    if (typeof beginPerformanceSelectionTab === 'function') {
+        beginPerformanceSelectionTab(appState.currentPortalTab?.tabName, tabName);
+    }
     appState.currentPortalTab = { panelId, tabName };
     nextPortalNavigation();
     const isSystemTunerTab = panelId === 'systemPanel' && tabName === 'system-tuner';
@@ -1029,7 +1057,8 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
     recordAccessLog(panelId, tabName);
     if (renderOnShow) {
         await ensureFeatureForMemberTab(tabName);
-        await ensureDeferredTabDataLoaded(tabName);
+        if (deferredOptions) await ensureDeferredTabDataLoaded(tabName, deferredOptions);
+        else await ensureDeferredTabDataLoaded(tabName);
     }
     if (renderOnShow && tabName === 'member-schedule') renderMemberSchedules();
     if (renderOnShow && tabName === 'member-home') renderPortalHome({ _requestOrigin: 'manual' });
@@ -1048,6 +1077,7 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
     if (renderOnShow && tabName === 'member-date-adjustment') renderDateAdjustmentView();
     if (renderOnShow && tabName === 'member-piece-info') renderPieceInfoView();
     if (renderOnShow && tabName === 'announcement-detail') renderAnnouncementDetail();
+    if (renderOnShow && tabName === 'upload') renderUploadPerformanceOptions();
     if (renderOnShow && tabName === 'schedule') {
         renderSchedulePerformanceOptions();
         updateSchedulePieceOptions();

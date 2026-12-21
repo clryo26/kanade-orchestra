@@ -254,3 +254,66 @@ function convertUrlsToLinks(text) {
     html += escapeHtml(source.slice(cursor));
     return html;
 }
+
+function defaultPerformanceId(candidates, today) {
+    let upcoming;
+    let past;
+    for (const candidate of candidates) {
+        if (typeof candidate.date !== 'string' || candidate.date.length !== 10 || !isValidPerformanceDate(candidate.date)) continue;
+        if (candidate.date >= today) {
+            if (!upcoming || candidate.date < upcoming.date) upcoming = candidate;
+        } else if (!past || candidate.date > past.date) {
+            past = candidate;
+        }
+    }
+    return String((upcoming || past)?.id ?? '');
+}
+
+function beginPerformanceSelectionTab(previous, next) {
+    const { appState } = window.portalRuntimeContext;
+    const selections = appState.performanceSelections;
+    if (!selections || previous === next) return;
+    if (next === 'member-sheet-viewer') {
+        selections.pdfReturnTab = previous;
+        return;
+    }
+    const returningFromPdf = previous === 'member-sheet-viewer' && selections.pdfReturnTab === next;
+    selections.pdfReturnTab = null;
+    if (returningFromPdf) return;
+    delete selections.fields[next];
+    selections.openings[next] = (selections.openings[next] || 0) + 1;
+}
+
+function performanceSelectionState(tab, field) {
+    return window.portalRuntimeContext.appState.performanceSelections?.fields[tab]?.[field];
+}
+
+function storePerformanceSelection(tab, field, status, value) {
+    const selections = window.portalRuntimeContext.appState.performanceSelections;
+    if (!selections) return;
+    const fields = selections.fields[tab] ||= {};
+    fields[field] = { status, value };
+}
+
+function resolvePerformanceSelection(tab, field, current, candidates, { ready = true, firstIfUndated = false, keepProvisional = false } = {}) {
+    const { appState, today } = window.portalRuntimeContext;
+    if (appState.currentPortalTab?.tabName !== tab) return current;
+    const saved = performanceSelectionState(tab, field);
+    const available = (value) => !value || candidates.some((candidate) => String(candidate.id) === value);
+    if (saved?.status === 'user') {
+        if (available(saved.value)) return saved.value;
+        storePerformanceSelection(tab, field, 'user', '');
+        return '';
+    }
+    if (!candidates.length) {
+        if (saved) delete appState.performanceSelections.fields[tab][field];
+        return '';
+    }
+    if (saved?.status === 'confirmed' && available(saved.value)) return saved.value;
+    const confirmed = ready && appState.essentialDataLoaded === true;
+    if (keepProvisional && saved?.status === 'provisional' && !confirmed && available(saved.value)) return saved.value;
+    const value = defaultPerformanceId(candidates, today())
+        || (firstIfUndated ? String(candidates[0].id) : '');
+    storePerformanceSelection(tab, field, confirmed ? 'confirmed' : 'provisional', value);
+    return value;
+}

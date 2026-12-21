@@ -12,6 +12,8 @@
     let listRequest;
     let listSequence = 0;
     let completedUpdatePending = false;
+    let listedOpening;
+    const opening = () => state().performanceSelections?.openings['member-bowing'] || 0;
     let filters = blankFilters();
     let expandFromNotification = false;
     const expanded = new Map();
@@ -123,6 +125,7 @@
                 expandFromNotification = false;
                 filters[key] = select.value;
                 lower.forEach((item) => { filters[item] = ''; });
+                rememberBowingFilters();
                 renderList();
             });
             filterFields[key] = select;
@@ -131,6 +134,7 @@
         bar.append(button('解除', () => {
             expandFromNotification = false;
             filters = blankFilters();
+            rememberBowingFilters();
             renderList();
         }));
         const editor = element('div', 'bowing-editor');
@@ -145,9 +149,25 @@
         return true;
     }
 
+    function rememberBowingFilters() {
+        storePerformanceSelection('member-bowing', 'bowingFilter', 'user', filters.performance);
+    }
+
+    function updateFilterPerformance() {
+        if (!listing || listedOpening !== opening() || state().currentPortalTab?.tabName !== 'member-bowing') return false;
+        const ids = orderedPerformances(group(listing.files, performanceKey));
+        const candidates = ids.map((id) => (!id.startsWith('deleted:') && performance(id)) || { id });
+        const wasUndecided = !performanceSelectionState('member-bowing', 'bowingFilter');
+        const value = resolvePerformanceSelection('member-bowing', 'bowingFilter', filters.performance, candidates);
+        if (value === filters.performance && (!wasUndecided || (!filters.piece && !filters.part))) return false;
+        filters = { ...blankFilters(), performance: value };
+        return true;
+    }
+
     async function refresh(afterSuccess = false) {
         if (!state().portalAuthVerified || !initialize()) return;
         if (afterSuccess) completedUpdatePending = true;
+        const requestedOpening = opening();
         const sequence = ++listSequence;
         listRequest?.abort();
         const controller = new AbortController();
@@ -167,6 +187,7 @@
         completedUpdatePending = false;
         ui.status.replaceChildren();
         listing = data;
+        listedOpening = requestedOpening;
         if (expandFromNotification) {
             expandFromNotification = false;
             const matches = listing.files.filter((file) =>
@@ -174,6 +195,7 @@
                 && (!filters.piece || filters.piece === file.piece)
                 && (!filters.part || filters.part === file.part));
             if (!matches.length) filters = blankFilters();
+            rememberBowingFilters();
             for (const file of matches) {
                 const path = [performanceKey(file), file.piece, file.part];
                 for (let depth = 1; depth <= path.length; depth += 1) {
@@ -182,7 +204,9 @@
             }
         }
         pruneThumbnails();
+        updateFilterPerformance();
         renderList();
+        syncRegistrationPerformance();
         syncRegistrationParts();
         renderResults();
     }
@@ -194,8 +218,12 @@
         if (target && target.memberId === String(state().currentUserMemberId ?? '')) {
             filters = target.filters;
             expandFromNotification = Object.values(filters).some(Boolean);
+            if (expandFromNotification) rememberBowingFilters();
         }
-        return refresh();
+        const requestedOpening = opening();
+        return refresh().finally(() => {
+            if (requestedOpening === opening() && ui?.form?.opening !== requestedOpening) syncRegistrationPerformance();
+        });
     }
 
     function details(keyParts, title, openByDefault) {
@@ -639,19 +667,15 @@
         const submit = element('button', 'btn btn-primary', '登録する');
         submit.type = 'submit';
         submit.dataset.bowingWrite = '';
-        const ordered = sortedSheetPerformanceIds(state().performances.map((item) => String(item.id)));
-        selectOptions(performanceSelect, ordered.map((id) => [id, performance(id).title]), filters.performance, '選択してください');
-        function updatePieces(selected) {
-            const perf = performance(performanceSelect.value);
-            const options = perf ? sheetPieceOptions(perf) : [];
-            selectOptions(pieceSelect, options.map((name) => [name, name]), selected, '選択してください');
-        }
-        performanceSelect.addEventListener('change', () => updatePieces(''));
-        updatePieces(filters.piece);
+        performanceSelect.addEventListener('change', () => {
+            storePerformanceSelection('member-bowing', 'bowingRegistration', 'user', performanceSelect.value);
+            updateRegistrationPieces(performanceSelect, pieceSelect, '');
+        });
         for (const field of [performanceSelect, pieceSelect, partSelect, files]) field.required = true;
         form.append(label('演奏会', performanceSelect), label('曲', pieceSelect), label('パート', partSelect),
             label('見出し（任意）', heading), label('ファイル', files), submit);
-        ui.form = { node: form, fields: { performance: performanceSelect, part: partSelect } };
+        ui.form = { node: form, fields: { performance: performanceSelect, piece: pieceSelect, part: partSelect } };
+        syncRegistrationPerformance();
         syncRegistrationParts(filters.part);
         form.addEventListener('submit', (event) => {
             event.preventDefault();
@@ -668,6 +692,37 @@
         });
         ui.editor.append(form);
         performanceSelect.focus();
+    }
+
+    function updateRegistrationPieces(performanceSelect, pieceSelect, selected) {
+        const perf = performance(performanceSelect.value);
+        const options = perf ? sheetPieceOptions(perf) : [];
+        selectOptions(pieceSelect, options.map((name) => [name, name]), selected, '選択してください');
+    }
+
+    function syncRegistrationPerformance() {
+        if (!ui?.form || state().currentPortalTab?.tabName !== 'member-bowing') return;
+        const form = ui.form;
+        const { performance: select, piece } = form.fields;
+        const previous = select.value;
+        const newOpening = form.opening !== opening();
+        const ids = sortedSheetPerformanceIds(state().performances.map((item) => String(item.id)));
+        const candidates = ids.map(performance);
+        const value = resolvePerformanceSelection('member-bowing', 'bowingRegistration', previous, candidates);
+        selectOptions(select, candidates.map((item) => [String(item.id), item.title]), value, '選択してください');
+        const selectedPiece = newOpening || value !== previous
+            ? (value === filters.performance ? filters.piece : '') : piece.value;
+        updateRegistrationPieces(select, piece, selectedPiece);
+        form.opening = opening();
+    }
+
+    function settlePerformanceSelections() {
+        const pending = (field) => {
+            const status = performanceSelectionState('member-bowing', field)?.status;
+            return !status || status === 'provisional';
+        };
+        if (pending('bowingFilter') && updateFilterPerformance()) renderList();
+        if (pending('bowingRegistration')) syncRegistrationPerformance();
     }
 
     function syncRegistrationParts(selected) {
@@ -852,6 +907,7 @@
         for (const url of thumbnails.values()) URL.revokeObjectURL(url);
         thumbnails.clear();
         listing = null;
+        listedOpening = undefined;
         completedUpdatePending = false;
         filters = blankFilters();
         expandFromNotification = false;
@@ -868,5 +924,5 @@
         }
     }
 
-    root.PortalBowings = { open, leave, reset, download, sortParts, groupByHeading };
+    root.PortalBowings = { open, leave, reset, download, sortParts, groupByHeading, settlePerformanceSelections };
 })(window);

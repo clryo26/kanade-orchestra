@@ -52,6 +52,7 @@ function createSandbox(appStateOverrides = {}) {
             portalRuntimeContext: {
                 appState,
                 getById,
+                today: () => '2026-07-15',
             },
         },
         globalThis: null,
@@ -74,6 +75,7 @@ function createSandbox(appStateOverrides = {}) {
 
     vm.createContext(sandbox);
     vm.runInContext(readSource('src/static/js/modules/portal_views.js'), sandbox);
+    vm.runInContext(readSource('src/static/js/modules/common_helpers/pure.js'), sandbox);
     vm.runInContext(readSource('src/static/js/modules/concert_record.js'), sandbox);
 
     return { sandbox, rendered, getById };
@@ -211,4 +213,23 @@ describe('concert record frontend regression', () => {
             }
         );
     });
+});
+
+test('concert record uses the active default and restores the new-entry selection after clearing an edit', () => {
+    const { sandbox, getById } = createSandbox({
+        currentPortalTab: { tabName: 'concert-record-admin' }, essentialDataLoaded: true,
+        performanceSelections: { fields: {}, openings: {} },
+        concertRecordVideos: [{ id: 21, performance_id: 2, title: 'Video B', youtube_url: 'https://youtu.be/aaaaaaaaaaa' }],
+    });
+    const select = getById('concertRecordPerformance');
+    sandbox.renderConcertRecordAdminView();
+    expect(select.value).toBe('2');
+    sandbox.clearConcertRecordVideoForm();
+    expect(select.value).toBe('2');
+    select.value = '1';
+    select.onchange({ currentTarget: select });
+    sandbox.startConcertRecordVideoEdit(21);
+    expect(select.value).toBe('2');
+    sandbox.clearConcertRecordVideoForm();
+    expect(select.value).toBe('1');
 });

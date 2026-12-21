@@ -209,3 +209,26 @@ describe('performance with an undecided date', () => {
         expect(html).not.toContain('過去の練習曲');
     });
 });
+test('schedule keeps a selected undecided value and shows the record’s concert while editing', () => {
+    const { sandbox, getById } = setupSchedules([
+        undecidedPerformance(),
+        { id: 8, title: '次回', date: '2026-11-25' },
+    ], [{ id: 21, performance_id: 7 }, { id: 22, performance_id: null }]);
+    Object.assign(sandbox.appState, {
+        currentPortalTab: { tabName: 'schedule' },
+        essentialDataLoaded: true,
+        performanceSelections: { fields: {}, openings: {} },
+    });
+    getById('scheduleTab').scrollIntoView = () => {};
+    sandbox.clearScheduleForm();
+    expect(getById('schedPerformance').value).toBe('8');
+    sandbox.storePerformanceSelection('schedule', 'schedPerformance', 'user', '');
+    sandbox.clearScheduleForm();
+    expect(getById('schedPerformance').value).toBe('');
+    sandbox.selectSchedule(21);
+    sandbox.renderSchedulePerformanceOptions();
+    expect(getById('schedPerformance').value).toBe('7');
+    sandbox.selectSchedule(22);
+    sandbox.renderSchedulePerformanceOptions();
+    expect(getById('schedPerformance').value).toBe('');
+});

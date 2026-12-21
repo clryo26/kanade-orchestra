@@ -110,6 +110,8 @@ const initialPortalAppState = {
     databaseLimit: 50,
     // システム管理のDB閲覧: 現在テーブルの総件数。
     databaseTotal: 0,
+    // 画面を開いている間の演奏会選択。端末には保存しない。
+    performanceSelections: { fields: {}, openings: {}, pdfReturnTab: null },
     // 団員向け楽譜一覧の絞り込み条件。
     sheetFilters: {
         // 絞り込み対象の演奏会 ID。

@@ -33,7 +33,19 @@ async function ensureSheetsLoaded() {
         $('sheetUploadCancelBtn').dataset.bound = '1';
         $('sheetUploadCancelBtn').addEventListener('click', () => cancelSheetUpload());
     }
-    return startSheetLibrarySync();
+    const selections = appState.performanceSelections;
+    const fromLibrary = appState.currentPortalTab?.tabName === 'member-sheet';
+    const opening = selections?.openings['member-sheet'] || 0;
+    try {
+        return await startSheetLibrarySync();
+    } finally {
+        // A response from an earlier opening or account cannot finalize this selection.
+        if (fromLibrary && selections && selections === appState.performanceSelections
+            && (selections.openings['member-sheet'] || 0) === opening) {
+            selections.sheetLibraryReadyOpening = opening;
+            if (updateSheetLibraryPerformanceFilter()) renderSheetLibraryView();
+        }
+    }
 }
 
 function showSheetViewer(sheetId, returnTo = null) {
@@ -72,10 +84,28 @@ function bindSheetLibraryFilters() {
     const performance = $('memberSheetPerformanceFilter');
     const piece = $('memberSheetPieceFilter');
     const part = $('memberSheetPartFilter');
-    if (performance) performance.addEventListener('change', () => { appState.sheetFilters.performanceId = performance.value; appState.sheetFilters.piece = ''; appState.sheetFilters.part = ''; renderSheetLibraryView(); });
-    if (piece) piece.addEventListener('change', () => { appState.sheetFilters.piece = piece.value; appState.sheetFilters.part = ''; renderSheetLibraryView(); });
-    if (part) part.addEventListener('change', () => { appState.sheetFilters.part = part.value; renderSheetLibraryView(); });
-    if ($('memberSheetFilterClearBtn')) $('memberSheetFilterClearBtn').addEventListener('click', () => { appState.sheetFilters = { performanceId: '', piece: '', part: '' }; renderSheetLibraryView(); });
+    const remember = () => storePerformanceSelection('member-sheet', 'memberSheetPerformanceFilter', 'user', appState.sheetFilters.performanceId);
+    if (performance) performance.addEventListener('change', () => {
+        appState.sheetFilters = { performanceId: performance.value, piece: '', part: '' };
+        remember();
+        renderSheetLibraryView();
+    });
+    if (piece) piece.addEventListener('change', () => {
+        appState.sheetFilters.piece = piece.value;
+        appState.sheetFilters.part = '';
+        remember();
+        renderSheetLibraryView();
+    });
+    if (part) part.addEventListener('change', () => {
+        appState.sheetFilters.part = part.value;
+        remember();
+        renderSheetLibraryView();
+    });
+    $('memberSheetFilterClearBtn')?.addEventListener('click', () => {
+        appState.sheetFilters = { performanceId: '', piece: '', part: '' };
+        remember();
+        renderSheetLibraryView();
+    });
 }
 
 // One operation ID per user action. When its answer was lost, pressing the

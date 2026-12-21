@@ -85,6 +85,7 @@ function clearScheduleForm() {
     $('schedAvailableStartTime').value = '12:30';
     $('schedAvailableEndTime').value = '16:30';
     $('schedPerformance').value = '';
+    renderSchedulePerformanceOptions();
     updateSchedulePieceOptions('未定');
     if ($('schedConductorTraining')) $('schedConductorTraining').checked = false;
     if ($('schedMainPerformance')) $('schedMainPerformance').checked = false;
@@ -102,7 +103,9 @@ function selectedSchedulePerformance() {
 function renderSchedulePerformanceOptions() {
     const select = $('schedPerformance');
     if (!select) return;
-    const current = select.value;
+    const previous = select.value;
+    const current = $('schedId')?.value ? previous
+        : resolvePerformanceSelection('schedule', 'schedPerformance', previous, appState.performances);
     select.innerHTML = '<option value="">未定</option>' + appState.performances.map((perf) =>
         `<option value="${escapeHtml(perf.id)}">${escapeHtml(perf.title)}</option>`
     ).join('');
