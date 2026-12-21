@@ -35,7 +35,7 @@ describe('recordings lazy loading', () => {
             /async function loadRecordings\(\)\s*\{\s*await ensureRecordingsFeatureLoaded\(\);/
         );
         expect(source).toMatch(
-            /async function ensureRecordingsLoaded\(\)\s*\{\s*await ensureRecordingsFeatureLoaded\(\);/
+            /async function ensureRecordingsLoaded\(options = \{\}\)\s*\{\s*await ensureRecordingsFeatureLoaded\(\);/
         );
     });
 

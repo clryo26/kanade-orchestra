@@ -9,7 +9,12 @@ from fastapi.responses import JSONResponse
 
 from .maintenance_mode import resolve_maintenance_mode
 from .http_cache import no_store_api
-from .tenant_context import reset_current_tenant_id, set_current_tenant_id
+from .tenant_context import (
+    reset_current_tenant_id,
+    reset_portal_principal_context,
+    set_current_tenant_id,
+    set_portal_principal_context,
+)
 
 
 def _normalize_tenant_id(value: str) -> str:
@@ -38,7 +43,8 @@ def configure_middlewares(
         # Include error responses; authentication/operation results must never
         # be persisted by browsers or intermediary caches.
         response = await call_next(request)
-        if no_store_api(request.url.path):
+        path = request.url.path
+        if no_store_api(path) or path == "/api/portal-updates" or path.startswith("/api/portal-updates/"):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -55,9 +61,11 @@ def configure_middlewares(
                 "source": "header" if tenant_header else "default",
             }
             token = set_current_tenant_id(tenant_id)
+            principal_token = set_portal_principal_context()
             try:
                 response = await call_next(request)
             finally:
+                reset_portal_principal_context(principal_token)
                 reset_current_tenant_id(token)
             response.headers.setdefault("X-Tenant-Id", tenant_id)
             return response

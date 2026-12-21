@@ -4,6 +4,8 @@
 var appState = window.portalRuntimeContext.appState;
 var $ = window.portalRuntimeContext.getById;
 var recordingsFeatureLoadPromise = null;
+let recordingsReloadPendingFor = null;
+let recordingsReloadSequence = 0;
 
 function ensureRecordingsFeatureLoaded() {
     if (typeof renderRecordings === 'function') {
@@ -47,8 +49,32 @@ async function loadRecordings() {
 // loadSheets moved to feature module.
 
 
-async function ensureRecordingsLoaded() {
+async function ensureRecordingsLoaded(options = {}) {
     await ensureRecordingsFeatureLoaded();
+    const transition = appState.portalAuthTransition || 0;
+    if (options.reload || (!appState.recordingsLoaded && recordingsReloadPendingFor === transition)) {
+        const sequence = ++recordingsReloadSequence;
+        const isCurrent = () => sequence === recordingsReloadSequence && (appState.portalAuthTransition || 0) === transition;
+        recordingsReloadPendingFor = transition;
+        appState.recordingsLoaded = false;
+        let data;
+        try {
+            data = await request('/api/recordings', { _forceRevalidate: true, _allowCacheFallback: false });
+        } catch (error) {
+            if (error?.status != null || error?.portalContextChanged || !isCurrent()) throw error;
+            const cached = await window.portalRuntimeContext.dbCache.getEntry('/api/recordings').catch(() => null);
+            if (!isCurrent() || !Array.isArray(cached?.data?.files)) throw error;
+            appState.recordings = cached.data.files;
+            renderRecordings();
+            return;
+        }
+        if (!isCurrent()) return;
+        appState.recordings = data.files || [];
+        appState.recordingsLoaded = true;
+        recordingsReloadPendingFor = null;
+        renderRecordings();
+        return;
+    }
     if (appState.recordingsLoaded) {
         renderRecordings();
         return;

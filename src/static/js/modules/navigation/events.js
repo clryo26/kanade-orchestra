@@ -159,6 +159,7 @@ async function enterPortal(options = {}) {
 
     // 正常起動完亁E 起動画面を非表示にする
     if (window.portalStartup) window.portalStartup.ready();
+    if (typeof loadPortalNewBadges === 'function') void loadPortalNewBadges();
 
     if (typeof scheduleLikelyMemberFeaturePreload === 'function') {
         scheduleLikelyMemberFeaturePreload();

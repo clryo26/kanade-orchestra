@@ -2162,3 +2162,14 @@ SOFTWARE.
         }
     }
 }
+
+
+:root[data-portal-theme="eva"] .portal-new-badge {
+    background: var(--eva-accent);
+    color: var(--eva-background);
+}
+
+
+:root[data-portal-theme="eva"] [data-eva-shortcut] > .portal-new-badge {
+    top: -8px;
+}

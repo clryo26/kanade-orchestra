@@ -59,6 +59,7 @@ from ..core.db_schema import (
 from ..core.tenant_context import get_current_tenant_id
 from ..db.database import db_connection_string
 from ..utils.concurrency import ensure_expected_updated_at
+from .portal_update_repository import ROW_SCREENS, record_screen_update
 from ..utils.datetime_utils import (
     MAX_FUTURE_VERSION_SKEW,
     FutureVersionAnomaly,
@@ -482,6 +483,8 @@ class PostgresRowStore:
             c.touched.add(name)
             saved = self._select(c, name, item_id, lock=False)
             assert saved is not None
+            if name in ROW_SCREENS:
+                record_screen_update(c.conn, name, after=saved)
             return saved
 
         return self._run(ctx, work)
@@ -505,6 +508,7 @@ class PostgresRowStore:
             now = c.db_now(refresh=True)
             version = _next_version(current.get("updated_at"), now, table=table, item_id=item_id)
             ensure_expected_updated_at(current, expected_updated_at)
+            previous = deepcopy(current) if name in ROW_SCREENS else None
             snapshot = _album_update_snapshot(name, current)
             # A mutator must not mutate nested persisted values through the
             # shallow current dict, especially if it later fails validation.
@@ -550,6 +554,8 @@ class PostgresRowStore:
             c.touched.add(name)
             saved = self._select(c, name, item_id, lock=False)
             assert saved is not None
+            if name in ROW_SCREENS:
+                record_screen_update(c.conn, name, previous, saved)
             return saved
 
         return self._run(ctx, work)

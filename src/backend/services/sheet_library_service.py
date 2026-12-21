@@ -321,7 +321,7 @@ def set_parts(raw: dict[str, Any], device: dict[str, Any], key: Any, *, kind: st
     def apply(op):
         with repo.transaction() as cur:
             repo.require_attempt(cur, op)
-            _, conflict = _check(cur, items)
+            previous, conflict = _check(cur, items)
             if conflict:
                 repo.finish(cur, op, 409, conflict)
                 return 409, conflict
@@ -331,7 +331,8 @@ def set_parts(raw: dict[str, Any], device: dict[str, Any], key: Any, *, kind: st
             version = repo.bump_version(cur)
             files = [public(repo.row(cur, sheet_id)) for sheet_id, _ in items]
             body = {"files": files, "updated_count": len(files), "list_version": version, "operation_id": str(op["operation_id"])}
-            repo.finish(cur, op, 200, body)
+            content_changed = any((row.get("part") or "") != part for row in previous.values())
+            repo.finish(cur, op, 200, body, content_changed=content_changed)
         return 200, body
 
     return _run(kind, actor, operation_id, request_hash, apply)

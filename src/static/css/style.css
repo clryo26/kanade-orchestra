@@ -1239,3 +1239,22 @@ body.sheet-save-open {
 #sheetAdminSync .btn {
     min-height: 44px;
 }
+
+
+button:has(> .portal-new-badge) {
+    position: relative;
+}
+
+.portal-new-badge {
+    position: absolute;
+    top: 3px;
+    right: 4px;
+    background: #e8590c;
+    color: #fff;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.2;
+    padding: 1px 4px;
+    pointer-events: none;
+}

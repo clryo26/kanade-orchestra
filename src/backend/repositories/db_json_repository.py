@@ -43,6 +43,7 @@ from ..core.read_context import current_read_context, repository_read_connection
 from ..core.tenant_context import get_current_tenant_id
 from ..db.database import db_connection_string
 from .db_item_repository import attach_collection_children
+from .portal_update_repository import record_screen_update
 from ..utils.datetime_utils import API_DATETIME_FORMAT_VERSION, format_instant
 
 
@@ -607,6 +608,8 @@ def mutate_collection_locked(name: str, mutator: Any) -> list[dict[str, Any]]:
                 )
         else:
             _replace_collection_in(conn, name, updated)
+        if name == 'drive_files':
+            record_screen_update(conn, name, current, updated)
         conn.commit()
     try:
         from ..core.compat_gateway import get_memory_cache_instance

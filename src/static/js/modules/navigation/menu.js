@@ -190,6 +190,7 @@ function renderMenuGroups(container) {
         renderMenuGroups($('evaSidebar'));
         renderEvaHomeStatus(groups);
     }
+    renderPortalNewBadges(container);
 }
 
 function reloadPortalFromMenu() {
@@ -236,4 +237,165 @@ function openPortalMenuTab(tabName) {
 
 function renderPortalDrawerMenu() {
     renderMenuGroups($('portalDrawerMenu'));
+}
+
+const portalNewScreens = new Set([
+    'member-schedule', 'member-practice-instruction', 'member-recording', 'member-part-info',
+    'member-performance-day', 'member-sheet', 'member-intro', 'member-event', 'member-date-adjustment',
+]);
+
+function createPortalNewState() {
+    return { screens: new Map(), opened: new Map(), pending: new Map(), clock: null, loading: null, expiry: null };
+}
+
+let portalNewState = createPortalNewState();
+
+function portalNewDeviceId() {
+    return localStorage.getItem(window.portalRuntimeContext?.PORTAL_DEVICE_ID_KEY) || '';
+}
+
+function portalNewRequest(path, device, options = {}) {
+    return fetchWithTimeout('/api/portal-updates' + path, {
+        ...options,
+        cache: 'no-store',
+        headers: { 'X-Device-Id': device, ...options.headers },
+    }, 5000);
+}
+
+function portalNewTime(state, at = performance.now()) {
+    return state.clock ? state.clock.time + (at - state.clock.received) : null;
+}
+
+function portalBadgeVisible(state, key, now) {
+    const item = state.screens.get(key);
+    const opened = state.opened.get(key);
+    return Boolean(item && now !== null && item.expires > now
+        && (opened === undefined || item.updated > (opened.time ?? portalNewTime(state, opened.at))));
+}
+
+function renderPortalNewBadges(root = document) {
+    const state = portalNewState;
+    if (state.expiry !== null) clearTimeout(state.expiry);
+    const now = portalNewTime(state);
+    for (const [key, item] of state.screens) {
+        if (item.expires <= now) state.screens.delete(key);
+    }
+    const selector = '[data-home-tab], [data-eva-shortcut]';
+    const buttons = new Set(document.querySelectorAll?.(selector) || []);
+    if (root !== document) for (const button of root.querySelectorAll?.(selector) || []) buttons.add(button);
+    buttons.forEach(button => {
+        const key = button.dataset?.homeTab || button.dataset?.evaShortcut;
+        const badge = button.querySelector?.('.portal-new-badge');
+        if (portalBadgeVisible(state, key, now)) {
+            if (badge) return;
+            const label = document.createElement('span');
+            label.className = 'portal-new-badge';
+            label.textContent = 'NEW';
+            button.append(label);
+        } else {
+            badge?.remove();
+        }
+    });
+    const next = Math.min(...Array.from(state.screens.values(), item => item.expires));
+    state.expiry = Number.isFinite(next)
+        ? setTimeout(renderPortalNewBadges, Math.max(1, Math.ceil(next - now))) : null;
+}
+
+async function sendPortalScreenOpen(state, key, entry) {
+    if (state !== portalNewState || !state.clock || entry.sending) return;
+    const device = portalNewDeviceId();
+    if (!device) return;
+    entry.time ??= portalNewTime(state, entry.at);
+    entry.openedAt ??= new Date(entry.time).toISOString();
+    clearTimeout(entry.timer);
+    entry.sending = true;
+    try {
+        const response = await portalNewRequest('/' + key + '/open', device, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ opened_at: entry.openedAt }),
+        });
+        if (!response.ok) throw new Error('Portal open request failed');
+        const data = await response.json();
+        if (typeof data?.recorded !== 'boolean') throw new Error('Invalid portal open response');
+        if (state === portalNewState && device === portalNewDeviceId() && state.pending.get(key) === entry) {
+            state.pending.delete(key);
+        }
+    } catch {
+        if (state === portalNewState && device === portalNewDeviceId() && state.pending.get(key) === entry && !entry.retried) {
+            entry.timer = setTimeout(() => {
+                entry.retried = true;
+                void sendPortalScreenOpen(state, key, entry);
+            }, 5000);
+        }
+    } finally {
+        entry.sending = false;
+    }
+}
+
+async function loadPortalNewBadges({ flushPending = false } = {}) {
+    const state = portalNewState;
+    const device = portalNewDeviceId();
+    if (!device) return;
+    const attempt = {};
+    state.loading = attempt;
+    if (flushPending) {
+        for (const [key, entry] of state.pending) void sendPortalScreenOpen(state, key, entry);
+    }
+    try {
+        const response = await portalNewRequest('', device);
+        const received = performance.now();
+        if (!response.ok) return;
+        const data = await response.json();
+        if (state !== portalNewState || device !== portalNewDeviceId()
+            || state.loading !== attempt || !Array.isArray(data?.screens)) return;
+        const time = Date.parse(data.server_time);
+        state.screens.clear();
+        if (Number.isFinite(time)) {
+            state.clock = { time, received };
+            for (const item of data.screens) {
+                const updated = Date.parse(item?.updated_at);
+                const expires = Date.parse(item?.expires_at);
+                if (portalNewScreens.has(item?.key) && Number.isFinite(updated) && Number.isFinite(expires)) {
+                    state.screens.set(item.key, { updated, expires });
+                }
+            }
+            for (const [key, entry] of state.pending) {
+                if (entry.openedAt === undefined) void sendPortalScreenOpen(state, key, entry);
+            }
+        }
+        renderPortalNewBadges();
+    } catch {
+        // Badge requests are independent of normal portal navigation.
+    } finally {
+        if (state.loading === attempt) state.loading = null;
+    }
+}
+
+function markPortalScreenOpened(tab) {
+    const key = tab === 'member-bowing' ? 'member-part-info' : tab;
+    if (!portalNewScreens.has(key) || !portalNewDeviceId()) return false;
+    const state = portalNewState;
+    const at = performance.now();
+    const reload = Boolean(state.loading) || portalBadgeVisible(state, key, portalNewTime(state, at));
+    const entry = { at, time: portalNewTime(state, at) };
+    state.opened.set(key, entry);
+    clearTimeout(state.pending.get(key)?.timer);
+    state.pending.set(key, entry);
+    for (const [screen, entry] of state.pending) void sendPortalScreenOpen(state, screen, entry);
+    renderPortalNewBadges();
+    return reload;
+}
+
+function resetPortalNewBadges() {
+    clearTimeout(portalNewState.expiry);
+    for (const entry of portalNewState.pending.values()) clearTimeout(entry.timer);
+    portalNewState = createPortalNewState();
+    renderPortalNewBadges();
+}
+
+if (typeof document !== 'undefined') {
+    document.addEventListener?.('visibilitychange', () => {
+        if (document.visibilityState === 'visible') renderPortalNewBadges();
+    });
 }

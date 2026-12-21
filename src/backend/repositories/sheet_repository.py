@@ -22,6 +22,7 @@ from ..core.db_pool import pooled_psycopg as psycopg
 from ..core.db_runtime import local_json_fallback_enabled
 from ..core.tenant_context import get_current_tenant_id
 from .promotion_repository import LocalCursor
+from .portal_update_repository import record_screen_update
 
 OPERATION_LEASE = timedelta(minutes=10)
 
@@ -250,7 +251,7 @@ def require_attempt(cur, op: dict[str, Any]) -> None:
         raise LostAttempt()
 
 
-def finish(cur, op: dict[str, Any], status: int, body: dict[str, Any]) -> None:
+def finish(cur, op: dict[str, Any], status: int, body: dict[str, Any], content_changed: bool = True) -> None:
     cur.execute("UPDATE sheet_operations SET state=%s,result_status=%s,result_body=%s::jsonb,updated_at=clock_timestamp() "
                 "WHERE organization_id=%s AND actor_key=%s AND operation_id=%s AND state='processing' AND attempt_id=%s "
                 "RETURNING operation_id",
@@ -258,6 +259,8 @@ def finish(cur, op: dict[str, Any], status: int, body: dict[str, Any]) -> None:
                  tenant(), op["actor_key"], str(op["operation_id"]), str(op["attempt_id"])))
     if not cur.fetchone():
         raise LostAttempt()
+    if status < 400 and op["kind"] != "delete" and content_changed and not isinstance(cur, LocalCursor):
+        record_screen_update(cur.connection, "sheet_library")
 
 
 def release(op: dict[str, Any]) -> None:

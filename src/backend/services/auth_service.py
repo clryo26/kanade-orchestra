@@ -10,6 +10,7 @@ from ..services.image_asset_service import ensure_public_image_url
 from ..services.security_service import hash_password, is_hashed_password, is_password_placeholder, verify_password
 from .storage_service import load_json_data
 from ..db.database import db_data_enabled
+from ..core.tenant_context import PortalPrincipal, register_portal_principal
 from ..repositories.db_json_repository import load_auth_device_by_device_id as db_load_auth_device
 from ..repositories.db_json_repository import load_member_by_id as db_load_member
 from ..utils.serialization import model_dump
@@ -178,6 +179,7 @@ def _device_auth_record(device_id: str) -> dict[str, Any]:
                 frame.auth_trusted = False
             return fallback
         raise HTTPException(status_code=401, detail="Device is not authenticated")
+    member = None
     member_id = device.get("member_id")
     if member_id is not None:
         # Auth devices are sessions. Resolve a linked member's current
@@ -199,6 +201,12 @@ def _device_auth_record(device_id: str) -> dict[str, Any]:
                 "is_recording_manager": bool(member.get("is_recording_manager")),
                 "is_sheet_manager": bool(member.get("is_sheet_manager")),
             }
+    if db_mode:
+        register_portal_principal(PortalPrincipal(
+            member_id if member else None,
+            member.get("created_at") if member else None,
+            member_id is None and bool(device.get("hidden_user")),
+        ))
     return cast(dict[str, Any], device)
 
 

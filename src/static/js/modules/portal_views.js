@@ -495,6 +495,7 @@ function renderEvaHomeStatus(groups) {
         .filter(Boolean)
         .map((item) => evaShortcut(item.label, () => openPortalMenuTab(item.tab), item.tab));
     $('evaShortcuts').replaceChildren(...shortcuts);
+    if (typeof renderPortalNewBadges === 'function') renderPortalNewBadges($('evaShortcuts'));
     const equipment = [['member-tuner', '音程測定'], ['member-metronome', '速度基準']]
         .filter(([tab]) => items.some(item => item.tab === tab))
         .map(([tab, label]) => evaShortcut(label, () => {
