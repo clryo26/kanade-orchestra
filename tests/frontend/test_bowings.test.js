@@ -752,4 +752,10 @@ test('bowing defaults wait for the listing and keep registration separate from n
     await h.view.open();
     expect(filter.value).toBe('');
     expect(selects()[3].value).toBe('2');
+
+    appState.bowingNotificationFilters = { memberId: '1', filters: { performance: '404', piece: '', part: '' } };
+    h.sheet.call.mockResolvedValueOnce(listing(['1st Violin'], files));
+    await h.view.open();
+    expect(selects().slice(0, 3).map(({ value }) => value)).toEqual(['', '', '']);
+    expect(selects()[3].value).toBe('2');
 });

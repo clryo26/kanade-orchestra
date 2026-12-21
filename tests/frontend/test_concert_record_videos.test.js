@@ -65,7 +65,6 @@ function createSandbox(appStateOverrides = {}) {
         request: vi.fn(async () => ({})),
         saveExtra: vi.fn(async () => ({})),
         loadExtraData: vi.fn(async () => {}),
-        jsonOptions: vi.fn((method, body) => ({ method, ...body })),
         saveSnsSetting: vi.fn(),
     };
 
@@ -167,18 +166,17 @@ describe('concert record frontend regression', () => {
         sandbox.request.mockResolvedValueOnce({});
         await sandbox.saveConcertRecordVideo();
 
-        expect(sandbox.request).toHaveBeenCalledWith(
-            '/api/extra/concert_record_videos/21',
-            {
-                method: 'PUT',
-                payload: {
-                    performance_id: 1,
-                    sort_order: 1,
-                    youtube_url: 'https://www.youtube.com/watch?v=ccccccccccc',
-                },
-                expected_updated_at: '2026-08-08T00:00:00',
-            }
-        );
+        const [updatePath, { body: updateBody, ...updateOptions }] = sandbox.request.mock.lastCall;
+        expect(updatePath).toBe('/api/extra/concert_record_videos/21');
+        expect(updateOptions).toEqual({ method: 'PUT', headers: { 'Content-Type': 'application/json' } });
+        expect(JSON.parse(updateBody)).toEqual({
+            payload: {
+                performance_id: 1,
+                sort_order: 1,
+                youtube_url: 'https://www.youtube.com/watch?v=ccccccccccc',
+            },
+            expected_updated_at: '2026-08-08T00:00:00',
+        });
         expect(sandbox.loadExtraData).toHaveBeenCalledWith(['concertRecordVideos']);
 
         sandbox.saveExtra.mockClear();
@@ -200,18 +198,17 @@ describe('concert record frontend regression', () => {
         expect(sandbox.request).toHaveBeenCalledWith('/api/extra/concert_record_videos/21', { method: 'DELETE' });
 
         await sandbox.moveConcertRecordVideo('22', -1);
-        expect(sandbox.request).toHaveBeenCalledWith(
-            '/api/extra/concert_record_videos/22',
-            {
-                method: 'PUT',
-                payload: {
-                    performance_id: 1,
-                    sort_order: 1,
-                    youtube_url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb',
-                },
-                expected_updated_at: '2026-08-08T00:00:00',
-            }
-        );
+        const [movePath, { body: moveBody, ...moveOptions }] = sandbox.request.mock.lastCall;
+        expect(movePath).toBe('/api/extra/concert_record_videos/22');
+        expect(moveOptions).toEqual({ method: 'PUT', headers: { 'Content-Type': 'application/json' } });
+        expect(JSON.parse(moveBody)).toEqual({
+            payload: {
+                performance_id: 1,
+                sort_order: 1,
+                youtube_url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb',
+            },
+            expected_updated_at: '2026-08-08T00:00:00',
+        });
     });
 });
 

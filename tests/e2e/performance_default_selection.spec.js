@@ -5,6 +5,7 @@ const today = '2026-12-21';
 
 for (const theme of ['normal', 'eva']) {
   test(`performance defaults, explicit undecided and schedule editing in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 700, height: 900 });
     // Fixed Date preserves real timers used by authentication and theme loading.
     await page.clock.setFixedTime(new Date(today + 'T03:00:00Z'));
     const performances = [
@@ -13,7 +14,8 @@ for (const theme of ['normal', 'eva']) {
       { id: 103, title: '今日の演奏会', date: today, pieces: [{ title: '今日の曲' }] },
       { id: 104, title: '日程未定の演奏会', date: '', pieces: [] },
     ];
-    const schedules = [{ id: 112, date: '2026-12-24', performance_id: 102, performance_title: '過去の演奏会',
+    // Keep the editable rehearsal outside the seven-day attendance reminder.
+    const schedules = [{ id: 112, date: '2026-12-30', performance_id: 102, performance_title: '過去の演奏会',
       start_time: '13:00', end_time: '16:30', pieces: '過去の曲', notes: '編集対象の練習' }];
     await installPortalApiMocks(page, { permission: '管理者', bootstrapOverrides: { performances, schedules } });
     const auth = {

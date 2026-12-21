@@ -214,6 +214,22 @@ test('loadEvents preserves legacy request arguments and rejects a superseded ver
     expect(sandbox.renderEvents).toHaveBeenCalledOnce();
 });
 
+test.each([true, false])('event tab loading respects a completed verification attempt (%s)', async (checked) => {
+    const { sandbox } = setup();
+    load(sandbox, 'bootstrap_loader.js');
+    sandbox.isDeferredPortalDataLoaded = vi.fn(() => false);
+    sandbox.loadEvents = vi.fn(async () => true);
+    sandbox.loadExtraData = vi.fn(async () => {});
+
+    // A failed verified fetch leaves events unloaded. The tab must not retry
+    // with the legacy cache fallback, but still loads the response collection.
+    if (checked) await sandbox.ensureDeferredTabDataLoaded('member-event', { eventListChecked: true });
+    else await sandbox.ensureDeferredTabDataLoaded('member-event');
+
+    expect(sandbox.loadEvents.mock.calls).toEqual(checked ? [] : [[]]);
+    expect(sandbox.loadExtraData).toHaveBeenCalledExactlyOnceWith(['eventResponses']);
+});
+
 test('a superseded tab completion cannot reopen event details after navigation', async () => {
     const { sandbox } = setup();
     const rendered = deferred();

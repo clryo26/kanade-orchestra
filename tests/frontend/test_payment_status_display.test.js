@@ -63,7 +63,7 @@ test('renders amounts in member rows and preserves payment badges and overdue st
     const admin = sandbox.paymentStatusHtml(payment);
     expect(admin).toContain('<span class="text-muted">有料</span>: <span class="badge text-bg-secondary">支払済み</span>');
     expect(admin).toContain('<span class="payment-overdue">ゼロ</span>: <span class="badge text-bg-danger">未払い</span><span class="payment-overdue ms-2">滞納</span>');
-    expect(admin).toContain('<div>最終支払日: 2026-12-01</div>');
+    expect(admin).toContain('<div>最新支払日: 2026-12-01</div>');
     expect(admin).toContain('<div class="">団費: 2026年12月まで支払済み</div>');
     expect(admin).toContain('<div class="payment-unpaid-summary mt-2">未払いの演奏会費: ゼロ、空、未定義</div>');
     expect(admin).not.toMatch(/5,000円|金額未設定/);

@@ -190,6 +190,49 @@ test('casting waits for assignment data, keeps edits during redraw, and resets o
     expect(select.value).toBe('4');
 });
 
+test('casting save reloads the selected assignments and deletion clears the same editor', async () => {
+    const { sandbox, state, field, open } = setup(
+        'practice_casting/helpers.js', 'practice_casting/render.js', 'practice_casting/api.js',
+    );
+    const select = field('castingPerformanceSelect');
+    const piece = field('castingPieceInput');
+    const oldCasting = { id: 11, performance_id: 1, piece: 'Old', members: [{ member_id: 8 }] };
+    const nextCasting = { id: 31, performance_id: 3, piece: 'Next', members: [{ member_id: 9 }] };
+    state.castings = [oldCasting, nextCasting];
+    state.castingEditingId = oldCasting.id;
+    sandbox.renderCastingAdminList = vi.fn();
+    sandbox.renderCastingMembersList = vi.fn();
+    sandbox.renderCastingExtrasList = vi.fn();
+    sandbox.isDeferredPortalDataLoaded = () => true;
+    sandbox.confirmDelete = () => true;
+    sandbox.request = vi.fn(async () => {});
+
+    open('casting-admin');
+    sandbox.renderCastingAdmin();
+    expect(select.value).toBe('3');
+    expect(state.castingEditingMembers).toEqual(nextCasting.members);
+    select.value = '1';
+    select.onchange();
+    piece.value = 'Edited';
+    sandbox.loadExtraData = vi.fn(async () => {
+        state.castings = [{ ...oldCasting, piece: 'Edited', members: [{ member_id: 10 }] }, nextCasting];
+    });
+    await sandbox.saveCasting();
+    expect(sandbox.request).toHaveBeenCalledWith('/api/extra/castings/11', expect.objectContaining({ method: 'PUT' }));
+    expect(select.value).toBe('1');
+    expect(piece.value).toBe('Edited');
+    expect(state.castingEditingMembers).toEqual([{ member_id: 10 }]);
+
+    sandbox.loadExtraData.mockImplementationOnce(async () => { state.castings = [nextCasting]; });
+    await sandbox.deleteCasting();
+    expect(sandbox.request).toHaveBeenLastCalledWith('/api/extra/castings/11', expect.objectContaining({ method: 'DELETE' }));
+    expect(select.value).toBe('1');
+    expect(piece.value).toBe('');
+    expect(state.castingEditingId).toBeNull();
+    expect(state.castingEditingMembers).toEqual([]);
+    expect(sandbox.loadExtraData.mock.calls).toEqual([[['castings']], [['castings']]]);
+});
+
 test('redrawing the same performance keeps rehearsal entries, including when editing', () => {
     const { sandbox, field, open } = setup('performance_day/render.js');
     const select = field('performanceDayInfoPerformance');
@@ -238,6 +281,8 @@ test.each(['success', 'failure'])('a recording batch captures its files, date an
     sandbox.updateSavePath = vi.fn();
     field('fileInput');
     field('selectedFileName');
+    for (const id of ['selectFileBtn', 'uploadBtn', 'clearBtn']) field(id);
+    sandbox.bindUpload();
     open('upload');
     sandbox.renderUploadPerformanceOptions();
     date.value = today;
@@ -249,10 +294,11 @@ test.each(['success', 'failure'])('a recording batch captures its files, date an
     open('upload');
     state.performances = [past, later];
     sandbox.renderUploadPerformanceOptions();
-    sandbox.clearUploadForm();
+    field('clearBtn').addEventListener.mock.calls[0][1]();
     date.value = '2027-02-01';
     piece.value = 'New piece';
     performance.value = '1';
+    performance.addEventListener.mock.calls[0][1]({ currentTarget: performance });
     resume();
     if (outcome === 'failure') await expect(batch).rejects.toThrow('offline');
     else await batch;
@@ -261,6 +307,24 @@ test.each(['success', 'failure'])('a recording batch captures its files, date an
     );
     expect([date.value, piece.value, performance.value]).toEqual(['2027-02-01', 'New piece', '1']);
     expect([date.disabled, piece.disabled, performance.disabled]).toEqual([false, false, false]);
+    sandbox.renderUploadPerformanceOptions();
+    expect(performance.value).toBe('1');
+});
+
+test('reopening the sheet library clears piece and part only when the default performance changes', () => {
+    const { sandbox, state, open } = setup('scores/render.js');
+    sandbox.sortedSheetPerformanceIds = (ids) => ids;
+    state.sheetLibrary = [{ id: 2, performance_id: 2 }];
+    state.sheetFilters = { performanceId: '2', piece: 'Symphony', part: 'Violin' };
+    open('member-sheet');
+    expect(sandbox.updateSheetLibraryPerformanceFilter()).toBe(false);
+    expect(state.sheetFilters).toEqual({ performanceId: '2', piece: 'Symphony', part: 'Violin' });
+
+    open('member-home');
+    state.sheetLibrary.push({ id: 3, performance_id: 3 });
+    open('member-sheet');
+    expect(sandbox.updateSheetLibraryPerformanceFilter()).toBe(true);
+    expect(state.sheetFilters).toEqual({ performanceId: '3', piece: '', part: '' });
 });
 
 test.each(['success', 'failure'])('sheet filter settles after list confirmation (%s) and survives clear and PDF return', async (outcome) => {

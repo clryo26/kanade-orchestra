@@ -65,10 +65,16 @@ async function login(page) {
   await page.locator('#portalLoginBtn').click();
 }
 
-async function detail(page, name = title) {
+async function detail(page, name = title, theme = 'normal') {
   await expect(page.locator('#memberEventDetailView h5')).toHaveText(name);
-  await expect(page.locator('#eventResponseStatus')).toBeVisible();
-  await expect(page.locator('#eventResponseStatus option')).toHaveText(['参加', '不参加']);
+  if (theme === 'eva') {
+    const responses = page.locator('#memberEventDetailView').getByRole('radiogroup');
+    await expect(responses.getByRole('radio', { name: '参加', exact: true })).toBeVisible();
+    await expect(responses.getByRole('radio', { name: '不参加', exact: true })).toBeVisible();
+  } else {
+    await expect(page.locator('#eventResponseStatus')).toBeVisible();
+    await expect(page.locator('#eventResponseStatus option')).toHaveText(['参加', '不参加']);
+  }
   await expect(page.locator('#eventResponseSaveBtn')).toBeVisible();
   await expect(page).not.toHaveURL(/#\/event\//);
 }
@@ -84,9 +90,9 @@ for (const theme of ['normal', 'eva']) {
     await expect(page.locator('#portalLoginPanel')).toBeVisible();
     await expect(page).toHaveURL(/#\/event\/2$/);
     await login(page);
-    await detail(page);
     if (theme === 'eva') await expect(page.locator('html')).toHaveAttribute('data-portal-theme', 'eva');
     else await expect(page.locator('html')).not.toHaveAttribute('data-portal-theme', 'eva');
+    await detail(page, title, theme);
 
     const url = new URL('/#/event/2', baseURL).href;
     const field = page.locator('#memberEventRegistrationUrl');
@@ -205,6 +211,10 @@ test('missing and server-deleted events show the list after fresh verification',
   await expect(page.locator('#memberEventList').getByText(title)).toHaveCount(0);
   await expect(page.locator('#memberEventDetailView')).toBeHidden();
   await expect(page.getByText(missing, { exact: true }).last()).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#portalHomeMenu')).toBeVisible();
+  await expect(page.getByText(missing, { exact: true })).toHaveCount(0);
+  expect(fixture.reads()).toBe(2);
 });
 
 test('leaving while a link loads preserves the intermediate history entry', async ({ page }) => {

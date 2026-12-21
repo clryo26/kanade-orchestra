@@ -18,11 +18,10 @@ function updateSheetLibraryPerformanceFilter() {
     const byId = new Map(appState.performances.map((perf) => [String(perf.id), perf]));
     const candidates = sortedSheetPerformanceIds(ids).map((id) => byId.get(id) || { id });
     const opening = selections.openings['member-sheet'] || 0;
-    const wasUndecided = !performanceSelectionState('member-sheet', field);
     filters.performanceId = resolvePerformanceSelection('member-sheet', field, previous, candidates, {
         ready: selections.sheetLibraryReadyOpening === opening,
     });
-    if (previous === filters.performanceId && (!wasUndecided || (!filters.piece && !filters.part))) return false;
+    if (previous === filters.performanceId) return false;
     filters.piece = '';
     filters.part = '';
     return true;
