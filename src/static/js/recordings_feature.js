@@ -97,6 +97,7 @@ function renderRecordingList(containerId, canDelete) {
         });
         container.appendChild(dateDetails);
     });
+    if (!canDelete && typeof renderPortalNewRowBadges === 'function') renderPortalNewRowBadges(container);
 }
 
 function recordingZipUrl(date = '', piece = '', suffix = '') {
@@ -252,7 +253,7 @@ function recordingFileItem(file, canDelete) {
     item.innerHTML = `
         <div class="recording-row">
             <span class="recording-meta">
-                <strong class="recording-file-name">${escapeHtml(displayNameWithoutExtension(file.name))}</strong>
+                <strong class="recording-file-name"${canDelete === false ? ` data-portal-new-screen="member-recording" data-portal-new-row="${escapeHtml(String(file.id))}"` : ''}><span class="recording-file-name-text">${escapeHtml(displayNameWithoutExtension(file.name))}</span></strong>
                 <span class="recording-duration">${formatDurationLabel(file)}</span>
             </span>
             <span class="recording-actions">

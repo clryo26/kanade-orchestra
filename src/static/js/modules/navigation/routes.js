@@ -212,7 +212,7 @@ var memberFeatureScripts = {
     recording: [
         '/static/js/modules/scores/sheet_api.js?v=20261018-1',
         '/static/js/modules/scores/save_dialog.js?v=20261019-dl2',
-        '/static/js/modules/recordings.js?v=20261218-eva-v7',
+        '/static/js/modules/recordings.js?v=20261222-portal-row-new',
     ],
     // The sheet library loads its own viewer (no other screen has to be
     // opened first). scores.js stays last and defines nothing.
@@ -221,7 +221,7 @@ var memberFeatureScripts = {
         '/static/js/modules/scores/sheet_api.js?v=20261018-1',
         '/static/js/modules/scores/pdf_viewer.js?v=20261018-1',
         '/static/js/modules/scores/helpers.js?v=20261018-1',
-        '/static/js/modules/scores/render.js?v=20261018-1',
+        '/static/js/modules/scores/render.js?v=20261222-portal-row-new',
         '/static/js/modules/scores/sync.js?v=20261019-dl1',
         '/static/js/modules/scores/save_dialog.js?v=20261019-dl2',
         '/static/js/modules/scores/upload_batch.js?v=20261018-1',
@@ -238,10 +238,10 @@ var memberFeatureScripts = {
         '/static/js/modules/date_piece_promotion/events.js?v=20260701-3',
         '/static/js/modules/date_piece_promotion/state.js?v=20260701-2',
         '/static/js/modules/date_piece_promotion/api.js?v=20261019-jst1',
-        '/static/js/modules/date_piece_promotion/render_piece_practice.js?v=20260701-1',
+        '/static/js/modules/date_piece_promotion/render_piece_practice.js?v=20261222-portal-row-new',
         '/static/js/modules/date_piece_promotion/render_desired_promotion.js?v=20261019-jst1',
         '/static/js/modules/date_piece_promotion/render.js?v=20260701-3',
-        '/static/js/modules/date_piece_promotion.js?v=20260630-6',
+        '/static/js/modules/date_piece_promotion.js?v=20261222-portal-row-new',
     ],
     practiceCasting: [
         '/static/js/modules/practice_casting/helpers.js?v=20260701-1',
@@ -251,7 +251,7 @@ var memberFeatureScripts = {
     ],
     performanceDay: [
         '/static/js/modules/performance_day/helpers.js?v=20260701-1',
-        '/static/js/modules/performance_day/render.js?v=20260701-1',
+        '/static/js/modules/performance_day/render.js?v=20261222-portal-row-new',
     ],
     concertRecord: ['/static/js/modules/concert_record.js?v=20260808-1'],
 };

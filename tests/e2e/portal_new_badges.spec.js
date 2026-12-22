@@ -21,15 +21,32 @@ for (const theme of ['normal', 'eva']) {
         authenticated: true, member_id: 1, member_name: '団員テスト',
         member_part: 'Violin', permission: '一般', theme,
       } }));
+      const event = { id: 61, title: 'Updated event', date: '2026-12-30' };
+      const recordings = [
+        { ...BOOTSTRAP_DATA.recordings.files[0], id: 'changed',
+          name: 'Long rehearsal recording '.repeat(12) + 'A.mp3' },
+        { ...BOOTSTRAP_DATA.recordings.files[0], id: 'unchanged',
+          name: 'Long rehearsal recording '.repeat(12) + 'B.mp3' },
+      ];
+      await page.route('**/api/events', route => route.fulfill({ json: [event, { ...event, id: 62, title: 'Other event' }] }));
+      await page.route('**/api/recordings', route => route.fulfill({ json: { files: recordings } }));
+      let updatesReads = 0;
       let reads = 0;
       let updateSchedule = false;
       const opens = [];
-      await page.route('**/api/portal-updates', route => route.fulfill({ json: {
-        server_time: now.toISOString(),
-        screens: ['member-schedule', 'member-recording', 'member-intro'].map(key => ({
-          key, updated_at: '2026-12-21T02:00:00Z', expires_at: '2026-12-28T02:00:00Z',
-        })),
-      } }));
+      await page.route('**/api/portal-updates', route => {
+        updatesReads += 1;
+        const times = { updated_at: '2026-12-21T02:00:00Z', expires_at: '2026-12-28T02:00:00Z' };
+        return route.fulfill({ json: {
+          server_time: now.toISOString(),
+          screens: ['member-schedule', 'member-recording', 'member-intro', 'member-event'].map(key => ({ key, ...times })),
+          rows: [
+            { screen: 'member-schedule', id: String(schedule.id), ...times },
+            { screen: 'member-event', id: String(event.id), ...times },
+            { screen: 'member-recording', id: 'changed', ...times },
+          ],
+        } });
+      });
       await page.route('**/api/portal-updates/*/open', route => {
         opens.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
         return route.fulfill({ json: { recorded: true } });
@@ -81,9 +98,106 @@ for (const theme of ['normal', 'eva']) {
       await expect.poll(() => opens.length).toBe(1);
       expect(opens[0][0]).toBe('/api/portal-updates/member-schedule/open');
       expect(Date.parse(opens[0][1].opened_at)).toBeGreaterThanOrEqual(now.getTime());
+      await expect(page.locator('#memberSchedInfo .schedule-date-line > span:first-child > .portal-new-row-badge')).toHaveText('NEW');
+      expect(updatesReads).toBe(1);
+
+      const sidebar = theme === 'eva' && width > 760;
+      const menuItem = key => inMenu(sidebar ? '#evaSidebar' : '#portalDrawerMenu', key);
+      const openDrawer = async () => {
+        if (!sidebar) await page.locator('#portalDrawerToggle').click();
+      };
+      await page.goBack();
+      await openDrawer();
+      const eventMenu = menuItem('member-event');
+      await expect(eventMenu.locator('.portal-new-badge')).toHaveCount(1);
+      await eventMenu.click();
+      const eventTitle = page.locator('#memberEventList strong[data-portal-new-row="61"]');
+      await expect(eventTitle.locator(':scope > .portal-new-row-badge:last-child')).toHaveText('NEW');
+      await expect(page.locator('#memberEventList strong[data-portal-new-row="62"] .portal-new-row-badge')).toHaveCount(0);
+      await expect(eventMenu.locator('.portal-new-badge')).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.goBack();
+      await openDrawer();
+      await eventMenu.click();
+      await expect(eventTitle).toBeVisible();
+      await expect(eventTitle.locator('.portal-new-row-badge')).toHaveCount(0);
+
+      await page.goBack();
+      await openDrawer();
+      await menuItem('member-recording').click();
+      const room = page.locator('#songTreeMember');
+      const changed = room.locator('.recording-file-name[data-portal-new-row="changed"]');
+      await expect(changed).toHaveCount(1);
+      await room.locator('details').evaluateAll(details => details.forEach(section => { section.open = true; }));
+      const rowBadge = changed.locator(':scope > .portal-new-row-badge:last-child');
+      await expect(rowBadge).toBeVisible();
+      await expect(room.locator('summary .portal-new-row-badge')).toHaveCount(0);
+      const unchanged = room.locator('.recording-file-name[data-portal-new-row="unchanged"]');
+      await expect(unchanged.locator('.portal-new-row-badge')).toHaveCount(0);
+      if (theme === 'eva') {
+        await expect(changed).toHaveCSS('white-space', 'normal');
+        await expect(changed).toHaveCSS('overflow-wrap', 'anywhere');
+        await expect(rowBadge).toHaveCSS('display', 'inline-block');
+      } else {
+        const name = changed.locator('.recording-file-name-text');
+        await expect(name).toHaveCSS('white-space', 'nowrap');
+        await expect(name).toHaveCSS('text-overflow', 'ellipsis');
+        expect(await name.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+        expect(await rowBadge.evaluate(node => {
+          const badge = node.getBoundingClientRect();
+          const title = node.parentElement.getBoundingClientRect();
+          return badge.left >= title.left && badge.right <= title.right;
+        })).toBe(true);
+        const rowHeight = node => node.closest('.recording-row').getBoundingClientRect().height;
+        expect(await changed.evaluate(rowHeight)).toBe(await unchanged.evaluate(rowHeight));
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     });
   }
 }
+
+test('part info and bowing keep only the existing bowing file NEW', async ({ page }) => {
+  await installPortalApiMocks(page);
+  const performance = BOOTSTRAP_DATA.performances[0];
+  const now = new Date('2026-12-21T03:00:00Z');
+  await page.route('**/api/portal-updates', route => {
+    const times = { updated_at: '2026-12-21T02:00:00Z', expires_at: '2026-12-28T02:00:00Z' };
+    return route.fulfill({ json: {
+      server_time: now.toISOString(),
+      screens: [{ key: 'member-part-info', ...times }],
+      rows: [],
+    } });
+  });
+  await page.route('**/api/portal-updates/*/open', route => route.fulfill({ json: { recorded: true } }));
+  await page.route('**/api/bowings', route => route.fulfill({ json: {
+    parts: ['1st Violin'], editable_parts: [],
+    files: [{
+      id: 71, performance_id: performance.id, performance_title: performance.title,
+      piece: 'ベト5', part: '1st Violin', kind: 'pdf', name: '弓順指定.pdf',
+      revision: 1, sort_order: 0, is_new: true, can_delete: false,
+    }],
+  } }));
+  await page.goto('/');
+  await page.fill('#portalNameInput', '団員テスト');
+  await page.selectOption('#portalPartInput', { label: 'Violin' });
+  await page.fill('#portalPasswordInput', 'dummy-pass');
+  await page.click('#portalLoginBtn');
+  const menu = page.locator('#portalHomeMenu [data-home-tab="member-part-info"]');
+  await expect(menu.locator('.portal-new-badge')).toHaveText('NEW');
+  await menu.click();
+  const partInfo = page.locator('#memberPartInfo');
+  const bowing = partInfo.getByRole('button', { name: 'ボウイング', exact: true });
+  await expect(bowing).toBeVisible();
+  await expect(menu.locator('.portal-new-badge')).toHaveCount(0);
+  await expect(partInfo.locator('[data-portal-new-row], .portal-new-row-badge')).toHaveCount(0);
+  await bowing.click();
+  const list = page.locator('#memberBowingInfo');
+  await expect(list.locator('summary').first()).toHaveText(performance.title);
+  await list.locator('details').evaluateAll(details => details.forEach(section => { section.open = true; }));
+  const file = list.locator('.list-group-item').filter({ hasText: '弓順指定.pdf' });
+  await expect(file.locator('.badge.text-bg-danger')).toHaveText('NEW');
+  await expect(list.locator('[data-portal-new-row], .portal-new-row-badge')).toHaveCount(0);
+});
 
 
 test('normal menu keeps its HTML when badge GET fails and navigation continues when open POST fails', async ({ page }) => {

@@ -840,5 +840,7 @@ bowings の一覧索引は (organization_id, performance_id, piece, part, sort_o
 |---|---|---|---|
 | portal_screen_updates | organization_id TEXT、screen_key TEXT、actor_key TEXT、updated_at TIMESTAMPTZ | organization_id, screen_key, actor_key | 画面・更新者ごとの最新更新時刻 |
 | portal_screen_views | organization_id TEXT、principal_key TEXT、screen_key TEXT、last_opened_at TIMESTAMPTZ | organization_id, principal_key, screen_key | 利用者ごとの画面の最終閲覧時刻 |
+| portal_row_updates | organization_id TEXT、collection_name TEXT、row_id TEXT、actor_key TEXT、updated_at TIMESTAMPTZ | organization_id, collection_name, row_id, actor_key | 行・更新者ごとの最新更新時刻（画面内の行のNEW） |
 
-両表は移行038で作成する。screen_key は対象9画面に限る。個別の回答や行ごとの更新は記録しない。
+画面の更新・閲覧記録は移行038で作成する。screen_key は対象9画面に限る。行ごとの更新は移行039の portal_row_updates に、画面の記録と同じ更新時刻で記録する。
+個別の回答・ボウイング・削除は行の更新に含めず、039より前の画面の記録から行は推測しない。読み取りでは、閲覧者と同じ組織に存在し、その画面で閲覧できる行だけを返す。団員紹介ではエキストラを除く。

@@ -143,17 +143,19 @@ describe('changed asset versions', () => {
     const indexHtml = readSource('src/index.html');
 
     test.each([
-        '/static/css/style.css?v=20261221-portal-new',
+        '/static/css/style.css?v=20261222-portal-row-new',
         '/static/js/modules/bootstrap_loader.js?v=20261221-portal-new',
         '/static/js/modules/navigation/helpers.js?v=20261220-r1',
         '/static/js/modules/common_helpers/api_runtime.js?v=20261220-r2',
         '/static/js/auth_feature.js?v=20261221-portal-new',
-        '/static/js/modules/navigation/menu.js?v=20261221-portal-new-r1',
+        '/static/js/modules/navigation/menu.js?v=20261222-portal-row-new',
         '/static/js/modules/navigation/events.js?v=20261221-portal-new',
-        '/static/js/modules/navigation/routes.js?v=20261221-portal-new',
+        '/static/js/modules/navigation/routes.js?v=20261222-portal-row-new',
         '/static/js/modules/admin_system/diagnostics.js?v=20261019-jst1',
         '/static/js/modules/portal_views.js?v=20261221-portal-new',
-        '/static/js/modules/members/render.js?v=20261218-eva-v7',
+        '/static/js/modules/schedules.js?v=20261222-portal-row-new',
+        '/static/js/modules/members/render.js?v=20261222-portal-row-new',
+        '/static/js/modules/members/events.js?v=20261222-portal-row-new',
     ])('includes %s', (assetUrl) => {
         expect(indexHtml).toContain(assetUrl);
     });

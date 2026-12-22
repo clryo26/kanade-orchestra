@@ -1258,3 +1258,26 @@ button:has(> .portal-new-badge) {
     padding: 1px 4px;
     pointer-events: none;
 }
+
+/* 行の札は名前の後ろに置き、既存の折り返しに従う。 */
+.portal-new-badge.portal-new-row-badge {
+    position: static;
+    display: inline-block;
+    margin-left: 6px;
+    vertical-align: middle;
+    flex: none;
+}
+
+/* 通常テーマでは名前だけを1行で省略する。EVAの既存の折り返しは維持する。 */
+html:not([data-portal-theme="eva"]) .recording-file-name:has(> .portal-new-row-badge) {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+
+html:not([data-portal-theme="eva"]) .recording-file-name:has(> .portal-new-row-badge) > .recording-file-name-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

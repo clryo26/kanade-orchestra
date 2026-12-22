@@ -29,7 +29,7 @@ describe('recordings lazy loading', () => {
             'function ensureRecordingsFeatureLoaded()'
         );
         expect(source).toContain(
-            "script.src = '/static/js/recordings_feature.js?v=20261218-eva-v7';"
+            "script.src = '/static/js/recordings_feature.js?v=20261222-portal-row-new';"
         );
         expect(source).toMatch(
             /async function loadRecordings\(\)\s*\{\s*await ensureRecordingsFeatureLoaded\(\);/

@@ -251,7 +251,10 @@ def require_attempt(cur, op: dict[str, Any]) -> None:
         raise LostAttempt()
 
 
-def finish(cur, op: dict[str, Any], status: int, body: dict[str, Any], content_changed: bool = True) -> None:
+def finish(
+    cur, op: dict[str, Any], status: int, body: dict[str, Any],
+    content_changed: bool = True, row_ids: list | None = None,
+) -> None:
     cur.execute("UPDATE sheet_operations SET state=%s,result_status=%s,result_body=%s::jsonb,updated_at=clock_timestamp() "
                 "WHERE organization_id=%s AND actor_key=%s AND operation_id=%s AND state='processing' AND attempt_id=%s "
                 "RETURNING operation_id",
@@ -260,7 +263,7 @@ def finish(cur, op: dict[str, Any], status: int, body: dict[str, Any], content_c
     if not cur.fetchone():
         raise LostAttempt()
     if status < 400 and op["kind"] != "delete" and content_changed and not isinstance(cur, LocalCursor):
-        record_screen_update(cur.connection, "sheet_library")
+        record_screen_update(cur.connection, "sheet_library", row_ids=row_ids)
 
 
 def release(op: dict[str, Any]) -> None:

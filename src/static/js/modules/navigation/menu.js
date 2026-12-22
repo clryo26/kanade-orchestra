@@ -245,7 +245,10 @@ const portalNewScreens = new Set([
 ]);
 
 function createPortalNewState() {
-    return { screens: new Map(), opened: new Map(), pending: new Map(), clock: null, loading: null, expiry: null };
+    return {
+        screens: new Map(), opened: new Map(), pending: new Map(), clock: null, loading: null, expiry: null,
+        rows: new Map(), serverRows: false, visits: new Map(),
+    };
 }
 
 let portalNewState = createPortalNewState();
@@ -274,6 +277,40 @@ function portalBadgeVisible(state, key, now) {
         && (opened === undefined || item.updated > (opened.time ?? portalNewTime(state, opened.at))));
 }
 
+function settlePortalNewVisit(state, key, visit, hasRows = state.serverRows) {
+    const now = portalNewTime(state);
+    const boundary = visit.boundary ?? (visit.previousAt === undefined ? undefined : portalNewTime(state, visit.previousAt));
+    if (hasRows && key !== 'member-part-info') {
+        for (const [id, item] of state.rows.get(key) || []) {
+            if (item.expires > now && (boundary == null || item.updated > boundary)) {
+                visit.rows.set(id, item.expires);
+            }
+        }
+    }
+    visit.pending = false;
+}
+
+function portalRowNewVisible(screen, rowId) {
+    const state = portalNewState;
+    const visit = state.visits.get(screen);
+    return Boolean(visit && !visit.pending && visit.rows.get(String(rowId)) > portalNewTime(state));
+}
+
+function renderPortalNewRowBadges(root = document) {
+    for (const title of root.querySelectorAll?.('[data-portal-new-screen][data-portal-new-row]') || []) {
+        const badge = title.querySelector?.(':scope > .portal-new-row-badge');
+        if (portalRowNewVisible(title.dataset?.portalNewScreen, title.dataset?.portalNewRow)) {
+            if (badge) continue;
+            const label = document.createElement('span');
+            label.className = 'portal-new-badge portal-new-row-badge';
+            label.textContent = 'NEW';
+            title.append(label);
+        } else {
+            badge?.remove();
+        }
+    }
+}
+
 function renderPortalNewBadges(root = document) {
     const state = portalNewState;
     if (state.expiry !== null) clearTimeout(state.expiry);
@@ -297,13 +334,22 @@ function renderPortalNewBadges(root = document) {
             badge?.remove();
         }
     });
-    const next = Math.min(...Array.from(state.screens.values(), item => item.expires));
+    let next = Math.min(...Array.from(state.screens.values(), item => item.expires));
+    for (const visit of state.visits.values()) {
+        for (const [id, expires] of visit.rows) {
+            if (expires <= now) visit.rows.delete(id);
+            else next = Math.min(next, expires);
+        }
+    }
     state.expiry = Number.isFinite(next)
         ? setTimeout(renderPortalNewBadges, Math.max(1, Math.ceil(next - now))) : null;
+    renderPortalNewRowBadges(document);
 }
 
 async function sendPortalScreenOpen(state, key, entry) {
-    if (state !== portalNewState || !state.clock || entry.sending) return;
+    // The GET must see the previous view before we send the current one.
+    if (state !== portalNewState || entry.sending || state.visits.get(key)?.pending) return;
+    if (!state.clock && entry.openedAt === undefined) return;
     const device = portalNewDeviceId();
     if (!device) return;
     entry.time ??= portalNewTime(state, entry.at);
@@ -339,6 +385,7 @@ async function loadPortalNewBadges({ flushPending = false } = {}) {
     const device = portalNewDeviceId();
     if (!device) return;
     const attempt = {};
+    let receivedRows = false;
     state.loading = attempt;
     if (flushPending) {
         for (const [key, entry] of state.pending) void sendPortalScreenOpen(state, key, entry);
@@ -361,15 +408,36 @@ async function loadPortalNewBadges({ flushPending = false } = {}) {
                     state.screens.set(item.key, { updated, expires });
                 }
             }
-            for (const [key, entry] of state.pending) {
-                if (entry.openedAt === undefined) void sendPortalScreenOpen(state, key, entry);
+            state.rows.clear();
+            for (const item of Array.isArray(data.rows) ? data.rows : []) {
+                const updated = Date.parse(item?.updated_at);
+                const expires = Date.parse(item?.expires_at);
+                if (!portalNewScreens.has(item?.screen) || typeof item.id !== 'string' || !item.id
+                    || !Number.isFinite(updated) || !Number.isFinite(expires)) continue;
+                if (!state.rows.has(item.screen)) state.rows.set(item.screen, new Map());
+                state.rows.get(item.screen).set(item.id, { updated, expires });
             }
+            receivedRows = true;
         }
-        renderPortalNewBadges();
     } catch {
         // Badge requests are independent of normal portal navigation.
     } finally {
-        if (state.loading === attempt) state.loading = null;
+        if (state.loading === attempt) {
+            state.loading = null;
+            if (state === portalNewState && device === portalNewDeviceId()) {
+                if (receivedRows) state.serverRows = true;
+                for (const [key, visit] of state.visits) {
+                    if (!visit.pending) continue;
+                    settlePortalNewVisit(state, key, visit, receivedRows);
+                    const { entry } = visit;
+                    // An initial GET failure leaves no server clock. Use the open's
+                    // wall time for its POST; the server caps it at its current time.
+                    if (!state.clock) entry.openedAt = new Date(entry.wallTime).toISOString();
+                    void sendPortalScreenOpen(state, key, entry);
+                }
+                renderPortalNewBadges();
+            }
+        }
     }
 }
 
@@ -379,7 +447,15 @@ function markPortalScreenOpened(tab) {
     const state = portalNewState;
     const at = performance.now();
     const reload = Boolean(state.loading) || portalBadgeVisible(state, key, portalNewTime(state, at));
-    const entry = { at, time: portalNewTime(state, at) };
+    const entry = { at, time: portalNewTime(state, at), wallTime: Date.now() };
+    // Preserve the previous view for this visit, including across redraws and refreshes.
+    const previous = state.opened.get(key);
+    const visit = {
+        boundary: previous ? previous.time ?? portalNewTime(state, previous.at) ?? undefined : undefined,
+        previousAt: previous?.at, rows: new Map(), pending: true, entry,
+    };
+    state.visits.set(key, visit);
+    if (!state.loading && state.clock) settlePortalNewVisit(state, key, visit);
     state.opened.set(key, entry);
     clearTimeout(state.pending.get(key)?.timer);
     state.pending.set(key, entry);

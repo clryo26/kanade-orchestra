@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from contextvars import copy_context
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
@@ -75,8 +76,15 @@ def test_new_expires_at_168_hours_and_requires_a_newer_update(monkeypatch):
         ("member-schedule", boundary, None),
         ("member-recording", now, now),
         ("member-sheet", now, now - timedelta(microseconds=1)),
+    ], [
+        ("events", 1, just_inside), ("schedules", 2, boundary), ("drive_files", "old.mp3", now),
+        ("sheet_library", 4, now), ("bowings", 5, now),
     ]))
-    badges = service.list_new_screens({})["screens"]
+    data = service.list_new_screens({})
+    assert [(row["screen"], row["id"]) for row in data["rows"]] == [
+        ("member-event", "1"), ("member-sheet", "4"),
+    ]
+    badges = data["screens"]
     assert [badge["key"] for badge in badges] == ["member-event", "member-sheet"]
     assert datetime.fromisoformat(badges[0]["expires_at"]) == now + timedelta(microseconds=1)
 
@@ -129,7 +137,7 @@ def test_api_auth_errors_visibility_and_db_fallback(monkeypatch):
     for value in ["2026-08-01T00:00:00", "bad"]:
         assert client.post(endpoint + "/member-intro/open", json={"opened_at": value}).status_code == 422
     monkeypatch.setattr(service, "db_data_enabled", lambda: False)
-    assert client.get(endpoint).json() == {"server_time": None, "screens": []}
+    assert client.get(endpoint).json() == {"server_time": None, "screens": [], "rows": []}
     assert client.post(endpoint + "/member-intro/open", json=opened).json() == {"recorded": False}
 
     monkeypatch.setattr(service, "db_data_enabled", lambda: True)
@@ -137,9 +145,15 @@ def test_api_auth_errors_visibility_and_db_fallback(monkeypatch):
     monkeypatch.setattr(repo, "load_updates", lambda _: (now, [
         ("member-event", now, None), ("member-date-adjustment", now, None),
         ("member-intro", now - timedelta(days=1), None), ("member-sheet", now - timedelta(days=7), None),
+    ], [
+        ("events", 1, now), ("date_adjustments", 2, now), ("members", 3, now - timedelta(days=1)),
     ]))
     data = client.get(endpoint).json()
-    assert set(data) == {"server_time", "screens"}
+    assert data["rows"] == [{
+        "screen": "member-intro", "id": "3", "updated_at": (now - timedelta(days=1)).isoformat(),
+        "expires_at": (now + timedelta(days=6)).isoformat(),
+    }]
+    assert set(data) == {"server_time", "screens", "rows"}
     assert len(data["screens"]) == 1
     assert data["screens"][0]["key"] == "member-intro"
     assert set(data["screens"][0]) == {"key", "updated_at", "expires_at"}
@@ -150,7 +164,7 @@ def test_api_auth_errors_visibility_and_db_fallback(monkeypatch):
 
     monkeypatch.setattr(repo, "load_updates", failed)
     monkeypatch.setattr(repo, "save_opened", failed)
-    assert client.get(endpoint).json() == {"server_time": None, "screens": []}
+    assert client.get(endpoint).json() == {"server_time": None, "screens": [], "rows": []}
     assert client.post(endpoint + "/member-intro/open", json=opened).json() == {"recorded": False}
 
     def expired():
@@ -158,3 +172,38 @@ def test_api_auth_errors_visibility_and_db_fallback(monkeypatch):
 
     app.dependency_overrides[get_device_auth] = expired
     assert client.post(endpoint + "/member-intro/open", json=opened).status_code == 403
+
+
+def test_recording_changed_names_returns_only_new_or_replaced_objects():
+    stamp = "2026-08-01T01:00:00Z"
+    old = [{"object_name": name, "updated_at": stamp} for name in ("same", "replaced", "removed")]
+    new = [
+        {"object_name": "same", "modified_at": stamp},
+        {"object_name": "replaced", "modified_at": "2026-08-01T02:00:00Z"},
+        {"object_name": "added"},
+        {},
+    ]
+    assert repo.recording_changed_names(old, new) == ["replaced", "added"]
+
+
+@pytest.mark.parametrize("sqlstate", ["42P01", "57014"])
+def test_row_query_failure_preserves_screen_updates(monkeypatch, caplog, sqlstate):
+    class QueryError(Exception):
+        pass
+
+    error = QueryError("private details")
+    error.sqlstate = sqlstate
+    conn = Mock()
+    cur = Mock()
+    connection = Mock()
+    conn.cursor.return_value = nullcontext(cur)
+    conn.transaction.return_value = nullcontext()
+    connection.return_value = nullcontext(conn)
+    monkeypatch.setattr(repo, "_connection", connection)
+    now = datetime(2026, 8, 8, tzinfo=timezone.utc)
+    cur.fetchall.return_value = [(now, "member-event", now, None)]
+    cur.execute.side_effect = [None, None, error]
+    assert repo.load_updates("viewer") == (now, [("member-event", now, None)], [])
+    conn.transaction.assert_called_once_with()
+    assert ("QueryError" in caplog.text) == (sqlstate != "42P01")
+    assert "private details" not in caplog.text
