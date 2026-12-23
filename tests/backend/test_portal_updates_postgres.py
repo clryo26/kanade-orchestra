@@ -1,13 +1,15 @@
 """Use only a disposable schema in the explicitly configured test database."""
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, UploadFile
 from fastapi.testclient import TestClient
 
 from src.backend.core import compat_gateway, db_runtime, tenant_context as context
@@ -24,7 +26,10 @@ from src.backend.services import recording_asset_service, sheet_library_service
 psycopg = pytest.importorskip("psycopg")
 DSN = os.environ.get("PORTAL_TEST_DB_URL")
 pytestmark = pytest.mark.skipif(not DSN, reason="Requires PORTAL_TEST_DB_URL")
-MIGRATION = Path("db/migrations/038_portal_screen_updates.sql")
+MIGRATIONS = (
+    Path("db/migrations/038_portal_screen_updates.sql"),
+    Path("db/migrations/039_portal_row_updates.sql"),
+)
 
 
 @pytest.fixture
@@ -50,7 +55,8 @@ def connect(monkeypatch):
             with connection() as conn:
                 db_runtime.ensure_db_schema_compatibility(conn)
                 for _ in range(2):
-                    conn.execute(MIGRATION.read_text(encoding="utf8"))
+                    for migration in MIGRATIONS:
+                        conn.execute(migration.read_text(encoding="utf8"))
                 conn.execute("INSERT INTO performances (id, organization_id, date) VALUES "
                              "(1,'a',(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date),"
                              "(2,'a','2000-01-01'),(3,'a',NULL)")
@@ -106,15 +112,22 @@ def test_six_row_saves_and_exclusions(connect):
     actor(1)
     stamps = latest(connect)
     assert set(stamps) == set(repo.ROW_SCREENS.values())
+    assert row_stamps(connect) == {
+        (collection, str(row["id"])): stamps[repo.ROW_SCREENS[collection]]
+        for collection, row in saved.items()
+    }
     for name, field in (("schedules", "notes"), ("practice_instructions", "practice_notes"), ("events", "title")):
         store.update(name, saved[name]["id"], lambda row: {**row, field: "Changed"})
         revised = latest(connect)
         screen = repo.ROW_SCREENS[name]
         assert {key for key in revised if revised[key] != stamps[key]} == {screen}
         assert revised[screen] > stamps[screen]
+        assert row_stamps(connect)[(name, str(saved[name]["id"]))] == revised[screen]
         stamps = revised
+    before_exclusions = row_stamps(connect)
     for name, row in saved.items():
         store.update(name, row["id"], dict)
+    store.insert("members", lambda _: {**payloads["members"], "permission": "エキストラ"})
     store.insert("schedules", lambda _: {**payloads["schedules"], "date": "2000-01-01"})
     store.update("members", saved["members"]["id"], lambda row: {**row, "photo_url": ""})
     store.update("date_adjustments", saved["date_adjustments"]["id"], lambda row: {**row, "candidates": row["candidates"][1:]})
@@ -138,6 +151,7 @@ def test_six_row_saves_and_exclusions(connect):
         updated = store.update(name, row["id"], lambda current: {**current, field: "Updated"})
         assert updated[field] == "Updated"
     assert latest(connect) == stamps
+    assert row_stamps(connect) == before_exclusions
 
     actor(2)
     assert keys() == set(repo.ROW_SCREENS.values())  # A viewer with no saved opens.
@@ -150,7 +164,10 @@ def test_six_row_saves_and_exclusions(connect):
     for name, fields in changes.items():
         actor(3)
         store.update(name, saved[name]["id"], lambda row: {**row, **fields})
-        assert latest(connect)[repo.ROW_SCREENS[name]] > stamps[repo.ROW_SCREENS[name]]
+        screen = repo.ROW_SCREENS[name]
+        revised = latest(connect)[screen]
+        assert revised > stamps[screen]
+        assert row_stamps(connect)[(name, str(saved[name]["id"]))] == revised
 
 
 def test_recording_registration_replacement_replay_and_removal(connect, monkeypatch):
@@ -173,18 +190,28 @@ def test_recording_registration_replacement_replay_and_removal(connect, monkeypa
     recording_asset_service.remember_drive_file(original_object, **storage)
     original = latest(connect)
     assert set(original) == {"member-recording"}
+    assert row_stamps(connect) == {("drive_files", "rehearsal.mp3"): original["member-recording"]}
 
     recording_asset_service.remember_drive_file(original_object, **storage)
     assert latest(connect) == original
+    assert row_stamps(connect) == {("drive_files", "rehearsal.mp3"): original["member-recording"]}
 
     clock += timedelta(hours=2)
     replacement = {**original_object, "modified_at": "2026-08-01T02:00:00Z"}
     recording_asset_service.remember_drive_file(replacement, **storage)
     updated = latest(connect)
     assert updated["member-recording"] > original["member-recording"]
+    actor(2)
+    assert [(row["screen"], row["id"]) for row in service.list_new_screens({})["rows"]] == [
+        ("member-recording", "rehearsal.mp3"),
+    ]
+    actor(1)
     recording_asset_service.remember_drive_file(replacement, **storage)
     recording_asset_service.forget_drive_file("rehearsal.mp3", **storage)
     assert latest(connect) == updated
+    assert row_stamps(connect) == {("drive_files", "rehearsal.mp3"): updated["member-recording"]}
+    actor(2)
+    assert service.list_new_screens({})["rows"] == []
     with connect() as conn:
         assert conn.execute("SELECT count(*) FROM drive_files").fetchone() == (0,)
 
@@ -203,7 +230,7 @@ def test_sheet_and_bowing_finish_paths(connect):
                 module.finish(cur, {"actor_key": "actor", "operation_id": operation,
                                     "attempt_id": "attempt", "kind": kind}, status, {}, **options)
 
-        finish("upload")
+        finish("upload", **({"row_ids": [3, 5]} if module is sheet_repository else {}))
         registered = latest(connect)[screen]
         finish("delete")
         finish("upload", 409)
@@ -212,6 +239,7 @@ def test_sheet_and_bowing_finish_paths(connect):
         assert latest(connect)[screen] == registered
         finish("part" if module is sheet_repository else "replace")
         assert latest(connect)[screen] > registered
+    assert set(row_stamps(connect)) == {("sheet_library", "3"), ("sheet_library", "5")}
 
 
 def test_reads_identity_scope_and_delayed_open(connect):
@@ -219,6 +247,7 @@ def test_reads_identity_scope_and_delayed_open(connect):
     store = db_item_repository.PostgresRowStore()
     event = store.insert("events", lambda _: {"title": "first"})
     assert keys() == set()
+    assert service.list_new_screens({})["rows"] == []
     second = actor(2)
     store.update("events", event["id"], lambda row: {**row, "title": "second"})
     assert keys() == {"member-event"}
@@ -227,14 +256,20 @@ def test_reads_identity_scope_and_delayed_open(connect):
     with connect() as conn:
         conn.execute("UPDATE portal_screen_updates SET updated_at = %s WHERE actor_key = %s",
                      (opened + timedelta(seconds=1), first))
+        conn.execute("UPDATE portal_row_updates SET updated_at = %s WHERE actor_key = %s",
+                     (opened + timedelta(seconds=1), first))
     actor(2)
     assert service.mark_opened("member-event", opened, {})
     assert keys() == {"member-event"}  # The update came after the open.
+    assert [row["id"] for row in service.list_new_screens({})["rows"]] == [str(event["id"])]
     with connect() as conn:
         conn.execute("UPDATE portal_screen_updates SET updated_at = %s WHERE actor_key = %s",
                      (opened - timedelta(seconds=1), first))
+        conn.execute("UPDATE portal_row_updates SET updated_at = %s WHERE actor_key = %s",
+                     (opened - timedelta(seconds=1), first))
     actor(2)  # Same identity on a second device.
     assert keys() == set()
+    assert service.list_new_screens({})["rows"] == []
     assert service.mark_opened("member-event", opened - timedelta(days=1), {})
     assert keys() == set()
     assert service.mark_opened("member-event", opened + timedelta(days=1), {})
@@ -253,10 +288,14 @@ def test_reads_identity_scope_and_delayed_open(connect):
         context.reset_current_tenant_id(tenant)
     with connect() as conn:
         conn.execute("UPDATE portal_screen_updates SET updated_at=clock_timestamp()-interval '168 hours'+interval '1 minute'")
+        conn.execute("UPDATE portal_row_updates SET updated_at=clock_timestamp()-interval '168 hours'+interval '1 minute'")
     assert keys() == {"member-event"}
+    assert [row["id"] for row in service.list_new_screens({})["rows"]] == [str(event["id"])]
     with connect() as conn:
         conn.execute("UPDATE portal_screen_updates SET updated_at=clock_timestamp()-interval '168 hours'")
+        conn.execute("UPDATE portal_row_updates SET updated_at=clock_timestamp()-interval '168 hours'")
     assert keys() == set()
+    assert service.list_new_screens({})["rows"] == []
 
 
 def test_duplicate_device_lookup_uses_selected_member_creation(connect):
@@ -292,6 +331,7 @@ def test_savepoints_restore_limits_and_business_rollback(connect):
         row = store.insert("events", lambda _: {"title": "original"}, ctx=ctx)
         assert limits(ctx) == expected
     original = latest(connect)
+    original_rows = row_stamps(connect)
     with connect() as lock:
         lock.execute("SELECT * FROM portal_screen_updates FOR UPDATE")
         with store.transaction() as ctx:
@@ -301,10 +341,12 @@ def test_savepoints_restore_limits_and_business_rollback(connect):
     assert store.get("events", row["id"])["title"] == "locked"
     recorded = latest(connect)
     assert recorded == original
+    assert row_stamps(connect) == original_rows
     with pytest.raises(RuntimeError), store.transaction() as ctx:
         store.update("events", row["id"], lambda r: {**r, "title": "rolled back"}, ctx=ctx)
         raise RuntimeError("abort business transaction")
     assert latest(connect) == recorded
+    assert row_stamps(connect) == original_rows
     assert store.get("events", row["id"])["title"] == "locked"
     with store.transaction() as ctx:
         ctx.cur.execute("ALTER TABLE performances RENAME TO unavailable_performances")
@@ -317,7 +359,7 @@ def test_savepoints_restore_limits_and_business_rollback(connect):
         store.update("events", row["id"], lambda r: {**r, "title": "migration absent"}, ctx=ctx)
         assert limits(ctx) == expected
     assert store.get("events", row["id"])["title"] == "migration absent"
-    assert service.list_new_screens({}) == {"server_time": None, "screens": []}
+    assert service.list_new_screens({}) == {"server_time": None, "screens": [], "rows": []}
 
 
 def test_retried_receipt_is_shared_by_authenticated_devices_only(connect, monkeypatch):
@@ -330,7 +372,7 @@ def test_retried_receipt_is_shared_by_authenticated_devices_only(connect, monkey
                ('a','phone',2), ('a','desktop',2), ('a','other',3), ('b','phone',4)"""
         )
     actor(1)
-    db_item_repository.PostgresRowStore().insert("events", lambda _: {"title": "New event"})
+    event = db_item_repository.PostgresRowStore().insert("events", lambda _: {"title": "New event"})
     app = FastAPI()
     configure_middlewares(app, environ={})
     app.include_router(router)
@@ -343,6 +385,9 @@ def test_retried_receipt_is_shared_by_authenticated_devices_only(connect, monkey
         phone = client.get(endpoint, headers=headers("phone"))
         assert phone.status_code == 200
         assert [item["key"] for item in phone.json()["screens"]] == ["member-event"]
+        assert [(row["screen"], row["id"]) for row in phone.json()["rows"]] == [
+            ("member-event", str(event["id"])),
+        ]
         assert client.get(endpoint, headers=headers("desktop")).json()["screens"] == phone.json()["screens"]
         body = {"opened_at": phone.json()["server_time"]}
         open_url = endpoint + "/member-event/open"
@@ -358,6 +403,7 @@ def test_retried_receipt_is_shared_by_authenticated_devices_only(connect, monkey
         assert response.status_code == 200
         assert response.json() == {"recorded": True}
         assert client.get(endpoint, headers=headers("desktop")).json()["screens"] == []
+        assert client.get(endpoint, headers=headers("desktop")).json()["rows"] == []
         assert client.get(endpoint, headers=headers("other")).json()["screens"] == phone.json()["screens"]
         assert client.get(endpoint, headers=headers("phone", "b")).json()["screens"] == []
 
@@ -394,3 +440,154 @@ def test_sheet_service_distinguishes_same_part_and_conflict_from_change(connect)
     assert set(recorded) == {"member-sheet"}
     assert save("Cello", revision)[0] == 409
     assert latest(connect) == recorded
+
+
+def row_stamps(connect):
+    with connect() as conn:
+        return {
+            (name, row_id): stamp
+            for name, row_id, stamp in conn.execute(
+                "SELECT collection_name, row_id, MAX(updated_at) FROM portal_row_updates GROUP BY 1, 2"
+            )
+        }
+
+
+def test_row_visibility_and_view_boundary(connect):
+    store = db_item_repository.PostgresRowStore()
+    actor(1)
+    removed = store.insert("events", lambda _: {"title": "Deleted"})
+    event = store.insert("events", lambda _: {"title": "Visible"})
+    adjustment = store.insert("date_adjustments", lambda _: {"title": "Dates"})
+    member = store.insert("members", lambda _: {
+        "name": "Member",
+        "permission": "一般",
+        "is_founder": False,
+        "is_recording_manager": False,
+        "is_sheet_manager": False,
+    })
+    with connect() as conn:
+        conn.execute("INSERT INTO events (id, organization_id, title) VALUES (100, 'a', 'Untracked')")
+    store.delete("events", removed["id"], lambda _: None)
+    store.update("members", member["id"], lambda row: {**row, "permission": "エキストラ"})
+    stamp = row_stamps(connect)[("events", str(event["id"]))]
+    tenant = context.set_current_tenant_id("b")
+    try:
+        store.insert("events", lambda _: {"title": "Another organization"})
+    finally:
+        context.reset_current_tenant_id(tenant)
+
+    assert service.list_new_screens({})["rows"] == []
+    actor(2)
+    assert {(r["screen"], r["id"]) for r in service.list_new_screens({})["rows"]} == {
+        ("member-event", str(event["id"])), ("member-date-adjustment", str(adjustment["id"])),
+    }
+    assert service.list_new_screens({"permission": "エキストラ"})["rows"] == []
+    assert service.mark_opened("member-event", stamp, {})
+    assert "member-event" not in keys()
+    assert all(row["screen"] != "member-event" for row in service.list_new_screens({})["rows"])
+
+
+@pytest.mark.parametrize("failure", ["missing", "locked", "pre-migration"])
+def test_row_tracking_failure_and_pre_migration_history(connect, caplog, failure):
+    actor(1)
+    store = db_item_repository.PostgresRowStore()
+    if failure != "locked":
+        with connect() as conn:
+            conn.execute("DROP TABLE portal_row_updates")
+    row = store.insert("events", lambda _: {"title": "Saved"})
+    assert store.get("events", row["id"])["title"] == "Saved"
+    assert set(latest(connect)) == {"member-event"}
+    if failure == "locked":
+        assert row_stamps(connect) == {("events", str(row["id"])): latest(connect)["member-event"]}
+    if failure == "pre-migration":
+        with connect() as conn:
+            conn.execute(MIGRATIONS[1].read_text(encoding="utf8"))
+    actor(2)
+    with connect() as lock:
+        if failure == "locked":
+            lock.execute("LOCK TABLE portal_row_updates IN ACCESS EXCLUSIVE MODE")
+        data = service.list_new_screens({})
+    assert [item["key"] for item in data["screens"]] == ["member-event"]
+    assert data["rows"] == []
+    if failure == "locked":
+        assert "Portal row update read failed (QueryCanceled)" in caplog.text
+
+
+def test_row_write_timeout_preserves_business_update_and_screen_stamp(connect):
+    actor(1)
+    store = db_item_repository.PostgresRowStore()
+    first = store.insert("events", lambda _: {"title": "Original"})
+    original = row_stamps(connect)
+    with connect() as lock:
+        lock.execute("SELECT * FROM portal_row_updates FOR UPDATE")
+        with store.transaction() as ctx:
+            limits = "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')"
+            expected = ctx.cur.execute(limits).fetchone()
+            updated = store.update("events", first["id"], lambda row: {**row, "title": "Saved"}, ctx=ctx)
+            assert updated["title"] == "Saved"
+            assert ctx.cur.execute(limits).fetchone() == expected
+    assert store.get("events", first["id"])["title"] == "Saved"
+    assert latest(connect)["member-event"] > original[("events", str(first["id"]))]
+    assert row_stamps(connect) == original
+
+
+def test_sheet_upload_bulk_update_and_delete_row_tracking(connect, monkeypatch):
+    with connect() as conn:
+        conn.execute("DROP TABLE sheet_operations")
+        conn.execute(Path("db/migrations/020_sheet_library_reliability.sql").read_text(encoding="utf8"))
+        conn.execute("INSERT INTO members (id,organization_id) VALUES (1,'a')")
+    actor(1)
+    device = {"member_id": 1}
+    storage = sheet_library_service.storage
+    monkeypatch.setattr(storage, "source_kind", lambda: "google_cloud_storage")
+    monkeypatch.setattr(storage, "new_object_name", lambda file_id: f"tests/{file_id}.pdf")
+    monkeypatch.setattr(storage, "upload_new", lambda _name, _content: 1)
+
+    def upload(name):
+        file = UploadFile(BytesIO(b"%PDF-1.4\n"), filename=name)
+        status, data = asyncio.run(sheet_library_service.upload(
+            file, {"performance_id": 1, "piece": "Piece"}, device, str(uuid4()),
+        ))
+        assert status == 200
+        return data["file"]
+
+    def items(files):
+        return [{"id": entry["id"], "expected_revision": entry["revision"]} for entry in files]
+
+    def set_parts(files, part):
+        return sheet_library_service.set_parts(
+            {"part": part, "items": items(files)}, device, str(uuid4()), kind="bulk_part",
+        )
+
+    files = [upload(f"score-{index}.pdf") for index in range(3)]
+    assert set(row_stamps(connect)) == {("sheet_library", str(entry["id"])) for entry in files}
+    assert row_stamps(connect)[("sheet_library", str(files[-1]["id"]))] == latest(connect)["member-sheet"]
+
+    status, result = set_parts(files[-1:], "Viola")
+    assert status == 200
+    files[-1] = result["files"][0]
+    before = row_stamps(connect)
+
+    status, result = set_parts(files, "Viola")
+    assert status == 200
+    stamp = latest(connect)["member-sheet"]
+    assert row_stamps(connect) == {
+        **before,
+        **{("sheet_library", str(entry["id"])): stamp for entry in files[:-1]},
+    }
+    assert stamp > before[("sheet_library", str(files[-1]["id"]))]
+    after = row_stamps(connect)
+
+    assert set_parts(files, "Cello")[0] == 409
+    status, same_part = set_parts(result["files"], "Viola")
+    assert status == 200
+    status, _ = sheet_library_service.delete(
+        {"items": items(same_part["files"][:1])}, device, str(uuid4()),
+    )
+    assert status == 200
+    assert row_stamps(connect) == after
+    assert latest(connect)["member-sheet"] == stamp
+    actor(2)
+    assert {row["id"] for row in service.list_new_screens({})["rows"]} == {
+        str(entry["id"]) for entry in same_part["files"][1:]
+    }

@@ -342,7 +342,7 @@ function renderMemberSchedules() {
             ${group.schedules.map((sched) => `
                 <article class="info-block schedule-card ${scheduleIsMainPerformance(sched) ? 'schedule-card-main-performance' : ''}">
                     <div class="schedule-main-line schedule-date-line">
-                        <span>${escapeHtml(formatScheduleDate(sched.date))}</span>
+                        <span data-portal-new-screen="member-schedule" data-portal-new-row="${escapeHtml(String(sched.id))}">${escapeHtml(formatScheduleDate(sched.date))}</span>
                         ${scheduleIsConductorTraining(sched) ? '<span class="schedule-conductor-training">※指揮トレ</span>' : ''}
                     </div>
                     <div class="schedule-detail-line">練習時間: ${escapeHtml(scheduleTimeLabel(sched) || '未定')}</div>
@@ -367,6 +367,7 @@ function renderMemberSchedules() {
     });
     if (typeof bindAttendanceForms === 'function') bindAttendanceForms(container);
     if (typeof bindAttendanceOverviewTabs === 'function') bindAttendanceOverviewTabs(container, renderMemberSchedules);
+    if (typeof renderPortalNewRowBadges === 'function') renderPortalNewRowBadges(container);
 }
 
 

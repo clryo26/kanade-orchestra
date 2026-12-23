@@ -151,8 +151,8 @@ def test_lost_acknowledgement_after_commit_is_answered_from_the_stored_result(ap
     real_finish = repo.finish
     calls = {"n": 0}
 
-    def finish_then_fail(cur, op, status, body):
-        real_finish(cur, op, status, body)
+    def finish_then_fail(cur, op, status, body, **kwargs):
+        real_finish(cur, op, status, body, **kwargs)
         calls["n"] += 1
         if calls["n"] == 1:
             # The commit succeeds but this process "loses" the reply.

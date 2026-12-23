@@ -114,7 +114,7 @@ function renderPracticeInstructionView() {
         appState.practiceInstructionEditing = false;
     }
     if (!appState.selectedPracticeInstructionContext) {
-        container.innerHTML = `${rows.map((row) => { const heading = `${formatDateWithWeekday(row.date, row.date)} ${row.title}`.trim(); if (!row.pieces.length) { return `<section class="mb-3"><h6 class="mb-2">${escapeHtml(heading)}</h6><p class="text-muted small mb-0">曲がまだ登録されていません</p></section>`; } return `<section class="mb-3"><h6 class="mb-2">${escapeHtml(heading)}</h6><div class="list-group">${row.pieces.map((piece) => { const pieceLabel = performancePieceFormalLabel(piece); const existing = findPieceScopedItem(appState.practiceInstructions, row.performanceId, piece); return `<button class="list-group-item list-group-item-action d-flex justify-content-between align-items-center gap-2 text-start" type="button" data-practice-performance-id="${escapeHtml(row.performanceId)}" data-practice-piece="${escapeHtml(encodeURIComponent(pieceLabel))}"><span>${escapeHtml(pieceLabel)}</span>${existing && String(existing.practice_notes || '').trim() ? '<span class="badge text-bg-success">指示あり</span>' : ''}</button>`; }).join('')}</div></section>`; }).join('')}`;
+        container.innerHTML = `${rows.map((row) => { const heading = `${formatDateWithWeekday(row.date, row.date)} ${row.title}`.trim(); if (!row.pieces.length) { return `<section class="mb-3"><h6 class="mb-2">${escapeHtml(heading)}</h6><p class="text-muted small mb-0">曲がまだ登録されていません</p></section>`; } return `<section class="mb-3"><h6 class="mb-2">${escapeHtml(heading)}</h6><div class="list-group">${row.pieces.map((piece) => { const pieceLabel = performancePieceFormalLabel(piece); const existing = findPieceScopedItem(appState.practiceInstructions, row.performanceId, piece); return `<button class="list-group-item list-group-item-action d-flex justify-content-between align-items-center gap-2 text-start" type="button" data-practice-performance-id="${escapeHtml(row.performanceId)}" data-practice-piece="${escapeHtml(encodeURIComponent(pieceLabel))}"><span${existing?.id != null ? ` data-portal-new-screen="member-practice-instruction" data-portal-new-row="${escapeHtml(String(existing.id))}"` : ''}>${escapeHtml(pieceLabel)}</span>${existing && String(existing.practice_notes || '').trim() ? '<span class="badge text-bg-success">指示あり</span>' : ''}</button>`; }).join('')}</div></section>`; }).join('')}`;
         container.querySelectorAll('[data-practice-performance-id][data-practice-piece]').forEach((button) => {
             button.addEventListener('click', () => {
                 const performanceId = button.dataset.practicePerformanceId || '';
@@ -124,6 +124,7 @@ function renderPracticeInstructionView() {
                 renderPracticeInstructionView();
             });
         });
+        if (typeof renderPortalNewRowBadges === 'function') renderPortalNewRowBadges(container);
         return;
     }
     const performanceId = String(appState.selectedPracticeInstructionContext.performanceId || '');

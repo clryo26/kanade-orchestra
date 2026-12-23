@@ -14,7 +14,7 @@ function renderPerformanceDayInfoView() {
     }
     container.innerHTML = rows.map((item) => `
         <article class="info-block">
-            <h5>${escapeHtml(item.performanceTitle)}</h5>
+            <h5 data-portal-new-screen="member-performance-day" data-portal-new-row="${escapeHtml(String(item.id))}">${escapeHtml(item.performanceTitle)}</h5>
             <div class="small text-muted mb-2">${escapeHtml(formatDateWithWeekday(item.performanceDate || ''))}</div>
             <div class="mb-3">
                 <strong>本番タイムテーブル</strong>
@@ -30,6 +30,7 @@ function renderPerformanceDayInfoView() {
             </div>
         </article>
     `).join('');
+    if (typeof renderPortalNewRowBadges === 'function') renderPortalNewRowBadges(container);
 }
 
 function renderPerformanceDayInfoAdmin() {

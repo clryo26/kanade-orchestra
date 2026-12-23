@@ -256,7 +256,7 @@ def _store_upload(content: bytes, name: str, performance_id: str, piece: str, pe
                 raise repo.LostAttempt()
             version = repo.bump_version(cur)
             body = {"file": public(repo.row(cur, sheet_id)), "list_version": version, "operation_id": str(op["operation_id"])}
-            repo.finish(cur, op, 200, body)
+            repo.finish(cur, op, 200, body, row_ids=[sheet_id])
         return 200, body
 
     status, body = _run("upload", actor, operation_id, request_hash, apply)
@@ -332,7 +332,10 @@ def set_parts(raw: dict[str, Any], device: dict[str, Any], key: Any, *, kind: st
             files = [public(repo.row(cur, sheet_id)) for sheet_id, _ in items]
             body = {"files": files, "updated_count": len(files), "list_version": version, "operation_id": str(op["operation_id"])}
             content_changed = any((row.get("part") or "") != part for row in previous.values())
-            repo.finish(cur, op, 200, body, content_changed=content_changed)
+            repo.finish(
+                cur, op, 200, body, content_changed=content_changed,
+                row_ids=[sid for sid, row in previous.items() if (row.get("part") or "") != part],
+            )
         return 200, body
 
     return _run(kind, actor, operation_id, request_hash, apply)

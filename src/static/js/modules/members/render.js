@@ -62,7 +62,7 @@ function renderMemberIntros() {
                 <div class="col-md-6 col-xl-4"><div class="card h-100"><div class="card-body member-intro-card-body">
                     ${member.photo_url ? `<img src="${escapeHtml(member.photo_url)}" alt="${escapeHtml(memberDisplayName(member))}" class="member-photo member-intro-photo" loading="lazy" decoding="async">` : ''}
                     <div class="member-intro-text mt-2">
-                        <h6 class="mb-1">${escapeHtml(memberDisplayName(member))}${member.is_founder ? '<span class="member-founder-badge ms-2">創設メンバー</span>' : ''}</h6>
+                        <h6 class="mb-1"><span data-portal-new-screen="member-intro" data-portal-new-row="${escapeHtml(String(member.id))}">${escapeHtml(memberDisplayName(member))}</span>${member.is_founder ? '<span class="member-founder-badge ms-2">創設メンバー</span>' : ''}</h6>
                         ${memberKanaName(member) ? `<div class="small text-muted">${escapeHtml(memberKanaName(member))}</div>` : ''}
                         <div class="small text-muted">${escapeHtml(member.part || '')}</div>
                         ${member.joined_at ? `<div class="small mt-2"><strong>入団:</strong> ${escapeHtml(joinedAtMonthLabel(member.joined_at) || member.joined_at)}</div>` : ''}
@@ -82,6 +82,7 @@ function renderMemberIntros() {
     container.querySelectorAll('.member-profile-edit-btn').forEach((button) => {
         button.addEventListener('click', () => void showOwnProfileEditForm(button.dataset.memberId || ''));
     });
+    if (typeof renderPortalNewRowBadges === 'function') renderPortalNewRowBadges(container);
 }
 
 async function showMemberIntroView() {

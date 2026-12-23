@@ -1,4 +1,13 @@
 {
   "schema_version": 1,
-  "entries": []
+  "entries": [
+    {
+      "package": "pillow",
+      "version": "13.0.0",
+      "ids": ["CVE-2026-137940"],
+      "reason": "ImageMath の整数の割り算・余りでのみ発生する脆弱性。ポータルは ImageMath を使用していない（src に該当なし）。修正版が未公開のため期限付きで許容し、修正版公開後に更新して本例外を削除する。",
+      "owner": "リョウ",
+      "expires_on": "2027-01-31"
+    }
+  ]
 }

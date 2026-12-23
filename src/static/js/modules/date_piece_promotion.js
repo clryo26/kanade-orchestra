@@ -24,13 +24,14 @@ function renderDateAdjustmentList() {
         element.type = 'button';
         element.className = 'list-group-item list-group-item-action text-start';
         element.innerHTML = `
-            <strong>${escapeHtml(adjustment.title || '日程調整')}</strong>
+            <strong data-portal-new-screen="member-date-adjustment" data-portal-new-row="${escapeHtml(String(adjustment.id))}">${escapeHtml(adjustment.title || '日程調整')}</strong>
             <div class="small text-muted">回答期限: ${escapeHtml(formatDateWithWeekday(adjustment.deadline, '未設定'))} / 候補日: ${candidateCount}件 / 回答者: ${respondentCount}名</div>
             ${adjustment.notes ? `<div class="small multiline-text mt-1">${escapeHtml(adjustment.notes)}</div>` : ''}
         `;
         element.addEventListener('click', () => renderDateAdjustmentDetail(adjustment.id));
         list.appendChild(element);
     });
+    if (typeof renderPortalNewRowBadges === 'function') renderPortalNewRowBadges(list);
 }
 
 function bindDateAdjustmentCandidateRows() {

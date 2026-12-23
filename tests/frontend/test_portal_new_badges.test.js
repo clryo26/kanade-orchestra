@@ -11,15 +11,18 @@ const screen = (key, updated = -100, expires = 10000) => ({
 
 function harness(module) {
     const buttons = [];
+    const titles = [];
     const panel = { hidden: false };
     const root = {
-        querySelectorAll: () => buttons,
+        querySelectorAll: selector => selector.includes("data-portal-new-row") ? titles : buttons,
         createElement: () => ({}),
         addEventListener: vi.fn(),
     };
     const state = { currentMemberTab: 'member-home', recordingsLoaded: false };
     const sandbox = {
         window: null, document: root, console, setTimeout, clearTimeout,
+        // The VM has its own Date unless it shares Vitest's fake clock here.
+        Date,
         performance: { now: () => Date.now() - server },
         localStorage: { getItem: () => 'device' },
         fetchWithTimeout: vi.fn(), request: vi.fn(),
@@ -45,7 +48,14 @@ function harness(module) {
         buttons.push(node);
         return node;
     };
-    return { sandbox, state, buttons, button };
+    const title = (screen, id) => {
+        const node = button(screen, 'portalNewScreen');
+        buttons.pop();
+        node.dataset.portalNewRow = String(id);
+        titles.push(node);
+        return node;
+    };
+    return { sandbox, state, buttons, button, title };
 }
 
 beforeEach(() => {
@@ -135,8 +145,9 @@ test('manual refresh resends remaining opens and a later update appears', async 
 });
 
 test('account reset clears queued opens and discards late GET and POST responses', async () => {
-    const { sandbox: s, button } = harness('navigation/menu');
+    const { sandbox: s, button, title } = harness('navigation/menu');
     const node = button('member-part-info');
+    const oldAccountRow = title('member-event', 1);
     let get, post;
     s.fetchWithTimeout.mockResolvedValueOnce(reply({ server_time: when(0), screens: [screen('member-part-info')] }))
         .mockImplementationOnce(() => new Promise((_, reject) => { post = reject; }))
@@ -147,12 +158,17 @@ test('account reset clears queued opens and discards late GET and POST responses
     expect(node.badge).toBeUndefined();
     const old = s.loadPortalNewBadges();
     s.resetPortalNewBadges();
-    get(reply({ server_time: when(0), screens: [screen('member-part-info')] }));
+    get(reply({ server_time: when(0), screens: [screen('member-part-info')], rows: [eventRow()] }));
     post(new Error('offline'));
     await old;
     await vi.advanceTimersByTimeAsync(6000);
     expect(node.badge).toBeUndefined();
     expect(s.fetchWithTimeout).toHaveBeenCalledTimes(3);
+    s.fetchWithTimeout.mockResolvedValueOnce(reply({ server_time: when(0), screens: [], rows: [] }))
+        .mockResolvedValueOnce(reply({ recorded: true }));
+    await s.loadPortalNewBadges();
+    s.markPortalScreenOpened('member-event');
+    expect(oldAccountRow.badge).toBeUndefined();
 });
 
 const cached = { files: [{ name: 'cached' }] };
@@ -348,4 +364,221 @@ test('a failed deferred refresh leaves the loaded flag clear for the next open',
     await s.ensureDeferredTabDataLoaded(tab);
     expect(s.loadSchedules).toHaveBeenCalledTimes(2);
     expect(s.isDeferredPortalDataLoaded('schedules')).toBe(true);
+});
+
+
+const eventRow = (id = '1', updated = -100, expires = 10000) => ({
+    screen: 'member-event', id, updated_at: when(updated), expires_at: when(expires),
+});
+
+test('a visit retains only its selected row across refresh and redraw', async () => {
+    const { sandbox: s, button, title } = harness('navigation/menu');
+    const menu = button('member-event');
+    const changed = title('member-event', 1);
+    const unchanged = title('member-event', 2);
+    s.fetchWithTimeout.mockResolvedValueOnce(reply({
+        server_time: when(0), screens: [screen('member-event')], rows: [eventRow()],
+    })).mockResolvedValueOnce(reply({ recorded: true })).mockResolvedValueOnce(reply({
+        server_time: when(0), screens: [], rows: [],
+    })).mockResolvedValue(reply({ recorded: true }));
+    await s.loadPortalNewBadges();
+    expect(menu.badge.textContent).toBe('NEW');
+    expect(changed.badge).toBeUndefined();
+    s.markPortalScreenOpened('member-event');
+    expect(menu.badge).toBeUndefined();
+    expect(changed.badge.textContent).toBe('NEW');
+    expect(changed.badge.className).toBe('portal-new-badge portal-new-row-badge');
+    expect(unchanged.badge).toBeUndefined();
+    await s.loadPortalNewBadges({ flushPending: true });
+    const replacement = title('member-event', 1);
+    s.renderPortalNewRowBadges();
+    expect(replacement.badge.textContent).toBe('NEW');
+    s.markPortalScreenOpened('member-schedule');
+    s.markPortalScreenOpened('member-event');
+    expect(replacement.badge).toBeUndefined();
+});
+
+test.each(['none', 'older response first', 'newer response first'])('pending visit waits for current GET (refresh: %s)', async refreshOrder => {
+    const { sandbox: s, button, title } = harness('navigation/menu');
+    const changed = title('member-event', 1);
+    const staleMenu = button('member-schedule');
+    s.fetchWithTimeout.mockResolvedValueOnce(reply({ server_time: when(0), screens: [] }));
+    await s.loadPortalNewBadges();
+    s.fetchWithTimeout.mockClear();
+    let openedOnServer = false;
+    s.fetchWithTimeout.mockImplementation(url => {
+        expect(url).toBe('/api/portal-updates/member-event/open');
+        openedOnServer = true;
+        return Promise.resolve(reply({ recorded: true }));
+    });
+    // Model the API evaluating the previous view at GET completion. A premature
+    // POST would mark the row read before this response is produced.
+    const deferredGet = (screens = []) => {
+        let complete;
+        s.fetchWithTimeout.mockImplementationOnce(() => new Promise(resolve => {
+            complete = () => resolve(reply({
+                server_time: when(0), screens, rows: openedOnServer ? [] : [eventRow()],
+            }));
+        }));
+        return () => complete();
+    };
+    const complete = deferredGet(refreshOrder === 'newer response first' ? [screen('member-schedule')] : []);
+    const initial = s.loadPortalNewBadges();
+    s.markPortalScreenOpened('member-event');
+    expect(s.fetchWithTimeout).toHaveBeenCalledTimes(1);
+    expect(changed.badge).toBeUndefined();
+    let current = initial;
+    let completeCurrent = complete;
+    const refresh = refreshOrder !== 'none';
+    if (refresh) {
+        completeCurrent = deferredGet();
+        current = s.loadPortalNewBadges({ flushPending: true });
+        expect(s.fetchWithTimeout.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/portal-updates'));
+        expect(changed.badge).toBeUndefined();
+        if (refreshOrder === 'older response first') {
+            complete();
+            await initial;
+            expect(s.fetchWithTimeout.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/portal-updates'));
+            expect(changed.badge).toBeUndefined();
+        }
+    }
+    expect(openedOnServer).toBe(false);
+    completeCurrent();
+    await current;
+    expect(s.fetchWithTimeout.mock.calls.map(([url]) => url)).toEqual([
+        ...Array(refresh ? 2 : 1).fill('/api/portal-updates'), '/api/portal-updates/member-event/open',
+    ]);
+    expect(openedOnServer).toBe(true);
+    expect(changed.badge.textContent).toBe('NEW');
+    if (refreshOrder === 'newer response first') {
+        complete(); // The server has now received the open, so the older GET returns no rows.
+        await initial;
+        s.renderPortalNewBadges();
+        expect(s.fetchWithTimeout).toHaveBeenCalledTimes(3);
+        expect(staleMenu.badge).toBeUndefined();
+        expect(changed.badge.textContent).toBe('NEW');
+        s.markPortalScreenOpened('member-event');
+        expect(changed.badge).toBeUndefined();
+    }
+});
+
+test('opening twice before the first GET uses the previous open as its boundary', async () => {
+    const { sandbox: s, title } = harness('navigation/menu');
+    const earlier = title('member-event', 1);
+    const later = title('member-event', 2);
+    let complete;
+    s.fetchWithTimeout.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }))
+        .mockResolvedValueOnce(reply({ recorded: true }));
+    const loading = s.loadPortalNewBadges();
+    s.markPortalScreenOpened('member-event');
+    vi.setSystemTime(server + 50);
+    s.markPortalScreenOpened('member-event');
+    complete(reply({ server_time: when(50), screens: [], rows: [eventRow(), eventRow('2', 5)] }));
+    await loading;
+    expect(earlier.badge).toBeUndefined();
+    expect(later.badge.textContent).toBe('NEW');
+});
+
+test.each(['network error', 'invalid response'])('initial GET settles without rows after %s and releases the queued POST', async failure => {
+    const { sandbox: s, title } = harness('navigation/menu');
+    const changed = title('member-event', 1);
+    let finishGet;
+    s.fetchWithTimeout.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finishGet = () => {
+            if (failure === 'network error') reject(new Error('offline'));
+            else resolve(reply({ server_time: 'invalid', screens: [], rows: [eventRow()] }));
+        };
+    })).mockRejectedValueOnce(new Error('receipt unavailable'))
+        .mockResolvedValueOnce(reply({ recorded: true }));
+    const loading = s.loadPortalNewBadges();
+    s.markPortalScreenOpened('member-event');
+    expect(s.fetchWithTimeout).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(server + 100);
+    finishGet();
+    await loading;
+    expect(changed.badge).toBeUndefined();
+    expect(s.fetchWithTimeout.mock.calls.map(([url]) => url)).toEqual([
+        '/api/portal-updates', '/api/portal-updates/member-event/open',
+    ]);
+    expect(JSON.parse(s.fetchWithTimeout.mock.calls[1][1].body)).toEqual({ opened_at: when(0) });
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(s.fetchWithTimeout).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.fetchWithTimeout.mock.calls[2]).toEqual(s.fetchWithTimeout.mock.calls[1]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(s.fetchWithTimeout).toHaveBeenCalledTimes(3);
+});
+
+test('a failed refresh settles a pending visit without cached rows and keeps an already open visit', async () => {
+    const { sandbox: s, button, title } = harness('navigation/menu');
+    const eventMenu = button('member-event');
+    const sheetMenu = button('member-sheet');
+    const event = title('member-event', 1);
+    const sheet = title('member-sheet', 1);
+    s.fetchWithTimeout.mockResolvedValueOnce(reply({
+        server_time: when(1000),
+        screens: [screen('member-event'), screen('member-sheet')],
+        rows: [eventRow(), { ...eventRow(), screen: 'member-sheet' }],
+    })).mockResolvedValueOnce(reply({ recorded: true }))
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(reply({ recorded: true }));
+
+    await s.loadPortalNewBadges();
+    s.markPortalScreenOpened('member-event');
+    expect(event.badge.textContent).toBe('NEW');
+    expect(eventMenu.badge).toBeUndefined();
+    expect(sheetMenu.badge.textContent).toBe('NEW');
+
+    vi.setSystemTime(server + 50);
+    const refresh = s.loadPortalNewBadges({ flushPending: true });
+    s.markPortalScreenOpened('member-sheet');
+    expect(s.fetchWithTimeout).toHaveBeenCalledTimes(3);
+    vi.setSystemTime(server + 100);
+    await refresh;
+
+    expect(s.fetchWithTimeout).toHaveBeenCalledTimes(4);
+    const [url, options] = s.fetchWithTimeout.mock.calls[3];
+    expect(url).toBe('/api/portal-updates/member-sheet/open');
+    expect(JSON.parse(options.body)).toEqual({ opened_at: when(1050) });
+    expect(sheetMenu.badge).toBeUndefined();
+    expect(sheet.badge).toBeUndefined();
+    expect(event.badge.textContent).toBe('NEW');
+});
+
+test.each([undefined, { unexpected: [eventRow()] }])('GET with legacy or invalid rows (%j) clears cached candidates and preserves menu NEW', async rows => {
+    const { sandbox: s, button, title } = harness('navigation/menu');
+    const changed = title('member-event', 1);
+    const menu = button('member-event');
+    const data = { server_time: when(0), screens: [screen('member-event')] };
+    s.fetchWithTimeout.mockResolvedValueOnce(reply({ ...data, rows: [eventRow()] }))
+        .mockResolvedValueOnce(reply(rows === undefined ? data : { ...data, rows }))
+        .mockResolvedValueOnce(reply({ recorded: true }));
+    await s.loadPortalNewBadges();
+    await s.loadPortalNewBadges();
+    expect(menu.badge.textContent).toBe('NEW');
+    s.markPortalScreenOpened('member-event');
+    expect(menu.badge).toBeUndefined();
+    expect(changed.badge).toBeUndefined();
+});
+
+test('row labels expire, reset, and ignore invalid data and bowing rows', async () => {
+    const { sandbox: s, title } = harness('navigation/menu');
+    const expires = title('member-event', 1);
+    const remains = title('member-event', 2);
+    const invalid = title('member-event', 3);
+    const bowing = title('member-part-info', 4);
+    s.fetchWithTimeout.mockResolvedValueOnce(reply({ server_time: when(0), screens: [], rows: [
+        eventRow('1', -100, 100), eventRow('2'), { ...eventRow('3'), expires_at: 'bad' },
+        { ...eventRow('4'), screen: 'member-part-info' },
+    ] })).mockResolvedValue(reply({ recorded: true }));
+    await s.loadPortalNewBadges();
+    s.markPortalScreenOpened('member-event');
+    s.markPortalScreenOpened('member-bowing');
+    expect(invalid.badge).toBeUndefined();
+    expect(bowing.badge).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(expires.badge).toBeUndefined();
+    expect(remains.badge.textContent).toBe('NEW');
+    s.resetPortalNewBadges();
+    expect(remains.badge).toBeUndefined();
 });

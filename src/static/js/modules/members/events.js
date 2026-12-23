@@ -91,7 +91,7 @@ function renderMemberEventList() {
         item.type = 'button';
         const responseCount = uniqueEventResponses(appState.eventResponses.filter((r) => String(r.event_id) === String(event.id))).length;
         item.innerHTML = `
-            <strong>${escapeHtml(event.title)}</strong>
+            <strong data-portal-new-screen="member-event" data-portal-new-row="${escapeHtml(String(event.id))}">${escapeHtml(event.title)}</strong>
             <div class="small text-muted">開催: ${escapeHtml(eventDateTimeLabel(event))} / 回答期限: ${escapeHtml(formatDateWithWeekday(event.deadline))}${event.fee ? ` / 会費: ${escapeHtml(event.fee)}` : ''}</div>
             ${event.notes ? `<div class="small multiline-text mt-1">${escapeHtml(event.notes)}</div>` : ''}
             <div class="small text-muted mt-1">回答数: ${responseCount}</div>
@@ -99,6 +99,7 @@ function renderMemberEventList() {
         item.addEventListener('click', () => renderMemberEventDetail(event.id));
         list.appendChild(item);
     });
+    if (typeof renderPortalNewRowBadges === 'function') renderPortalNewRowBadges(list);
 }
 
 function ownMemberEventResponses(eventId) {

@@ -25,6 +25,7 @@ COLLECTION_SCREENS = {
     "sheet_library": "member-sheet",
     "bowings": "member-part-info",
 }
+ROW_COLLECTIONS = frozenset(ROW_SCREENS) | {"drive_files", "sheet_library"}
 MANAGED = {"id", "created_at", "updated_at", "organization_id", "delete_phrase"}
 logger = logging.getLogger(__name__)
 
@@ -41,19 +42,25 @@ def principal_key() -> str | None:
     return None
 
 
-def recording_changed(before: list, after: list) -> bool:
+def recording_changed_names(before: list, after: list) -> list[str]:
+    changed = []
     previous = {row.get("object_name"): row for row in before}
     for row in after:
         name = row.get("object_name")
         if not name:
             continue
         if name not in previous:
-            return True
+            changed.append(name)
+            continue
         modified = instant_or_none(row.get("modified_at"))
         registered = instant_or_none(previous[name].get("updated_at"))
         if modified is not None and registered is not None and modified > registered:
-            return True
-    return False
+            changed.append(name)
+    return changed
+
+
+def recording_changed(before: list, after: list) -> bool:
+    return bool(recording_changed_names(before, after))
 
 
 def _removed_rows(before: list, after: list) -> bool:
@@ -112,7 +119,7 @@ def row_changed(name: str, before: dict | None, after: dict) -> bool:
     return any(before.get(key) != after.get(key) for key in (before.keys() | after.keys()) - excluded)
 
 
-def record_screen_update(conn: Any, name: str, before: Any = None, after: Any = None) -> None:
+def record_screen_update(conn: Any, name: str, before: Any = None, after: Any = None, row_ids: list | None = None) -> None:
     actor = principal_key()
     screen = COLLECTION_SCREENS.get(name)
     if actor is None or screen is None:
@@ -130,7 +137,8 @@ def record_screen_update(conn: Any, name: str, before: Any = None, after: Any = 
             if name in ROW_SCREENS:
                 changed = row_changed(name, before, after)
             elif name == "drive_files":
-                changed = recording_changed(before, after)
+                row_ids = recording_changed_names(before, after)
+                changed = bool(row_ids)
             if changed and name in {"practice_instructions", "performance_day_infos"}:
                 cur.execute(
                     """SELECT 1 FROM performances WHERE organization_id = %s AND id = %s
@@ -139,12 +147,21 @@ def record_screen_update(conn: Any, name: str, before: Any = None, after: Any = 
                 )
                 changed = cur.fetchone() is not None
             if changed:
+                # Share the instant so a view cannot fall between the screen and row updates.
+                cur.execute("SELECT clock_timestamp()")
+                stamp, = cur.fetchone()
                 cur.execute(
-                    """INSERT INTO portal_screen_updates VALUES (%s, %s, %s, clock_timestamp())
+                    """INSERT INTO portal_screen_updates VALUES (%s, %s, %s, %s)
                        ON CONFLICT (organization_id, screen_key, actor_key) DO UPDATE
                        SET updated_at = GREATEST(portal_screen_updates.updated_at, EXCLUDED.updated_at)""",
-                    (organization, screen, actor),
+                    (organization, screen, actor, stamp),
                 )
+                if name in ROW_COLLECTIONS:
+                    if name in ROW_SCREENS:
+                        row_id = after.get("id")
+                        row_ids = [row_id] if row_id is not None else []
+                    if row_ids:
+                        _record_rows(conn, cur, organization, name, row_ids, actor, stamp)
             cur.execute(
                 "SELECT set_config('lock_timeout', %s, true), set_config('statement_timeout', %s, true)",
                 (lock_timeout, statement_timeout),
@@ -154,11 +171,28 @@ def record_screen_update(conn: Any, name: str, before: Any = None, after: Any = 
             logger.warning("Portal update write failed (%s)", type(exc).__name__)
 
 
+def _record_rows(conn, cur, organization, name, row_ids, actor, stamp):
+    try:
+        # Roll back only row tracking if migration 039 is absent or the write fails.
+        with conn.transaction():
+            cur.execute(
+                """INSERT INTO portal_row_updates (organization_id, collection_name, row_id, actor_key, updated_at)
+                   SELECT %s, %s, row_id, %s, %s FROM unnest(%s::text[]) AS ids(row_id)
+                   WHERE true
+                   ON CONFLICT (organization_id, collection_name, row_id, actor_key) DO UPDATE
+                   SET updated_at = GREATEST(portal_row_updates.updated_at, EXCLUDED.updated_at)""",
+                (organization, name, actor, stamp, list(dict.fromkeys(map(str, row_ids)))),
+            )
+    except Exception as exc:
+        if getattr(exc, "sqlstate", None) != "42P01":
+            logger.warning("Portal row update write failed (%s)", type(exc).__name__)
+
+
 def _connection():
     return psycopg.connect(db_connection_string(), autocommit=False, connect_timeout=2)
 
 
-def load_updates(principal: str) -> tuple[datetime, list]:
+def load_updates(principal: str) -> tuple[datetime, list, list]:
     with _connection() as conn, conn.cursor() as cur:
         cur.execute("SET LOCAL statement_timeout = '1s'")
         cur.execute(
@@ -174,8 +208,63 @@ def load_updates(principal: str) -> tuple[datetime, list]:
                ORDER BY latest.screen_key""",
             (get_current_tenant_id(), principal, get_current_tenant_id(), principal),
         )
-        rows = cur.fetchall()
-        return rows[0][0], [(key, updated, opened) for _, key, updated, opened in rows if key is not None]
+        observed = cur.fetchall()
+        now = observed[0][0]
+        screens = [(key, updated, opened) for _, key, updated, opened in observed if key is not None]
+        return now, screens, _load_rows(conn, cur, principal, now)
+
+
+def _load_rows(conn, cur, principal, now):
+    try:
+        with conn.transaction():
+            # Check existence and visibility before exposing IDs, and cap the response
+            # for bulk updates. Older rows beyond the limit still affect the menu.
+            cur.execute(
+                """SELECT r.collection_name, r.row_id, MAX(r.updated_at) AS updated_at
+                   FROM portal_row_updates AS r
+                   CROSS JOIN LATERAL (
+                       SELECT CASE WHEN r.row_id ~ '^[0-9]{1,18}$' THEN r.row_id::bigint END AS numeric_id
+                   ) AS id
+                   WHERE r.organization_id = %s AND r.actor_key <> %s
+                     AND r.updated_at > %s - interval '7 days'
+                     AND CASE r.collection_name
+                         WHEN 'drive_files' THEN EXISTS (
+                             SELECT 1 FROM drive_files t
+                             WHERE t.organization_id = r.organization_id AND t.object_name = r.row_id)
+                         WHEN 'members' THEN EXISTS (
+                             SELECT 1 FROM members t
+                             WHERE t.organization_id = r.organization_id AND t.id = id.numeric_id
+                               AND COALESCE(t.permission, '') <> 'エキストラ')
+                         WHEN 'schedules' THEN EXISTS (
+                             SELECT 1 FROM schedules t
+                             WHERE t.organization_id = r.organization_id AND t.id = id.numeric_id)
+                         WHEN 'practice_instructions' THEN EXISTS (
+                             SELECT 1 FROM practice_instructions t
+                             WHERE t.organization_id = r.organization_id AND t.id = id.numeric_id)
+                         WHEN 'performance_day_infos' THEN EXISTS (
+                             SELECT 1 FROM performance_day_infos t
+                             WHERE t.organization_id = r.organization_id AND t.id = id.numeric_id)
+                         WHEN 'events' THEN EXISTS (
+                             SELECT 1 FROM events t
+                             WHERE t.organization_id = r.organization_id AND t.id = id.numeric_id)
+                         WHEN 'date_adjustments' THEN EXISTS (
+                             SELECT 1 FROM date_adjustments t
+                             WHERE t.organization_id = r.organization_id AND t.id = id.numeric_id)
+                         WHEN 'sheet_library' THEN EXISTS (
+                             SELECT 1 FROM sheet_library t
+                             WHERE t.organization_id = r.organization_id AND t.id = id.numeric_id)
+                         ELSE false
+                     END
+                   GROUP BY r.collection_name, r.row_id
+                   ORDER BY updated_at DESC
+                   LIMIT 1000""",
+                (get_current_tenant_id(), principal, now),
+            )
+            return cur.fetchall()
+    except Exception as exc:
+        if getattr(exc, "sqlstate", None) != "42P01":
+            logger.warning("Portal row update read failed (%s)", type(exc).__name__)
+        return []
 
 
 def save_opened(principal: str, screen: str, opened_at: datetime) -> None:
