@@ -396,9 +396,10 @@ test('a visit retains only its selected row across refresh and redraw', async ()
     expect(replacement.badge).toBeUndefined();
 });
 
-test.each([false, true])('pending visit waits for current GET (refresh %s)', async refresh => {
-    const { sandbox: s, title } = harness('navigation/menu');
+test.each(['none', 'older response first', 'newer response first'])('pending visit waits for current GET (refresh: %s)', async refreshOrder => {
+    const { sandbox: s, button, title } = harness('navigation/menu');
     const changed = title('member-event', 1);
+    const staleMenu = button('member-schedule');
     s.fetchWithTimeout.mockResolvedValueOnce(reply({ server_time: when(0), screens: [] }));
     await s.loadPortalNewBadges();
     s.fetchWithTimeout.mockClear();
@@ -410,29 +411,34 @@ test.each([false, true])('pending visit waits for current GET (refresh %s)', asy
     });
     // Model the API evaluating the previous view at GET completion. A premature
     // POST would mark the row read before this response is produced.
-    const deferredGet = () => {
+    const deferredGet = (screens = []) => {
         let complete;
         s.fetchWithTimeout.mockImplementationOnce(() => new Promise(resolve => {
             complete = () => resolve(reply({
-                server_time: when(0), screens: [], rows: openedOnServer ? [] : [eventRow()],
+                server_time: when(0), screens, rows: openedOnServer ? [] : [eventRow()],
             }));
         }));
         return () => complete();
     };
-    const complete = deferredGet();
+    const complete = deferredGet(refreshOrder === 'newer response first' ? [screen('member-schedule')] : []);
     const initial = s.loadPortalNewBadges();
     s.markPortalScreenOpened('member-event');
     expect(s.fetchWithTimeout).toHaveBeenCalledTimes(1);
     expect(changed.badge).toBeUndefined();
     let current = initial;
     let completeCurrent = complete;
+    const refresh = refreshOrder !== 'none';
     if (refresh) {
         completeCurrent = deferredGet();
         current = s.loadPortalNewBadges({ flushPending: true });
-        complete();
-        await initial;
         expect(s.fetchWithTimeout.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/portal-updates'));
         expect(changed.badge).toBeUndefined();
+        if (refreshOrder === 'older response first') {
+            complete();
+            await initial;
+            expect(s.fetchWithTimeout.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/portal-updates'));
+            expect(changed.badge).toBeUndefined();
+        }
     }
     expect(openedOnServer).toBe(false);
     completeCurrent();
@@ -442,6 +448,16 @@ test.each([false, true])('pending visit waits for current GET (refresh %s)', asy
     ]);
     expect(openedOnServer).toBe(true);
     expect(changed.badge.textContent).toBe('NEW');
+    if (refreshOrder === 'newer response first') {
+        complete(); // The server has now received the open, so the older GET returns no rows.
+        await initial;
+        s.renderPortalNewBadges();
+        expect(s.fetchWithTimeout).toHaveBeenCalledTimes(3);
+        expect(staleMenu.badge).toBeUndefined();
+        expect(changed.badge.textContent).toBe('NEW');
+        s.markPortalScreenOpened('member-event');
+        expect(changed.badge).toBeUndefined();
+    }
 });
 
 test('opening twice before the first GET uses the previous open as its boundary', async () => {
@@ -469,11 +485,14 @@ test.each(['network error', 'invalid response'])('initial GET settles without ro
     s.fetchWithTimeout.mockResolvedValueOnce(reply({ recorded: true }));
     const loading = s.loadPortalNewBadges();
     s.markPortalScreenOpened('member-event');
+    expect(s.fetchWithTimeout).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(server + 100);
     await loading;
     expect(changed.badge).toBeUndefined();
     expect(s.fetchWithTimeout.mock.calls.map(([url]) => url)).toEqual([
         '/api/portal-updates', '/api/portal-updates/member-event/open',
     ]);
+    expect(JSON.parse(s.fetchWithTimeout.mock.calls[1][1].body)).toEqual({ opened_at: when(0) });
 });
 
 test.each([undefined, { unexpected: [eventRow()] }])('GET with legacy or invalid rows (%j) clears cached candidates and preserves menu NEW', async rows => {

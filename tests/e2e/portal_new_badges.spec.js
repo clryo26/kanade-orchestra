@@ -113,9 +113,16 @@ for (const theme of ['normal', 'eva']) {
       await eventMenu.click();
       const eventTitle = page.locator('#memberEventList strong[data-portal-new-row="61"]');
       await expect(eventTitle.locator(':scope > .portal-new-row-badge:last-child')).toHaveText('NEW');
+      await expect(eventTitle.locator('.portal-new-row-badge')).toHaveCount(1);
       await expect(page.locator('#memberEventList strong[data-portal-new-row="62"] .portal-new-row-badge')).toHaveCount(0);
       await expect(eventMenu.locator('.portal-new-badge')).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await eventTitle.click();
+      const detail = page.locator('#memberEventDetailView');
+      await expect(detail.getByRole('heading', { name: event.title })).toBeVisible();
+      await expect(detail.locator('[data-portal-new-row], .portal-new-row-badge')).toHaveCount(0);
+      await detail.locator('#memberEventBackBtn').click();
+      await expect(eventTitle.locator('.portal-new-row-badge')).toHaveText('NEW');
       await page.goBack();
       await openDrawer();
       await eventMenu.click();
@@ -131,17 +138,27 @@ for (const theme of ['normal', 'eva']) {
       await room.locator('details').evaluateAll(details => details.forEach(section => { section.open = true; }));
       const rowBadge = changed.locator(':scope > .portal-new-row-badge:last-child');
       await expect(rowBadge).toBeVisible();
+      await expect(rowBadge).toHaveCSS('position', 'static');
+      await expect(rowBadge).toHaveCSS('background-color', theme === 'eva' ? 'rgb(240, 135, 36)' : 'rgb(232, 89, 12)');
       await expect(room.locator('summary .portal-new-row-badge')).toHaveCount(0);
       const unchanged = room.locator('.recording-file-name[data-portal-new-row="unchanged"]');
       await expect(unchanged.locator('.portal-new-row-badge')).toHaveCount(0);
+      const name = changed.locator('.recording-file-name-text');
       if (theme === 'eva') {
         await expect(changed).toHaveCSS('white-space', 'normal');
         await expect(changed).toHaveCSS('overflow-wrap', 'anywhere');
         await expect(rowBadge).toHaveCSS('display', 'inline-block');
+        const lineCount = node => {
+          const text = document.createRange();
+          text.selectNodeContents(node);
+          return text.getClientRects().length;
+        };
+        expect(await name.evaluate(lineCount)).toBeGreaterThan(1);
+        expect(await unchanged.locator('.recording-file-name-text').evaluate(lineCount)).toBeGreaterThan(1);
       } else {
-        const name = changed.locator('.recording-file-name-text');
         await expect(name).toHaveCSS('white-space', 'nowrap');
         await expect(name).toHaveCSS('text-overflow', 'ellipsis');
+        await expect(unchanged).toHaveCSS('text-overflow', 'ellipsis');
         expect(await name.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
         expect(await rowBadge.evaluate(node => {
           const badge = node.getBoundingClientRect();

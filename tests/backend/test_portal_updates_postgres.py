@@ -458,7 +458,13 @@ def test_row_visibility_and_view_boundary(connect):
     removed = store.insert("events", lambda _: {"title": "Deleted"})
     event = store.insert("events", lambda _: {"title": "Visible"})
     adjustment = store.insert("date_adjustments", lambda _: {"title": "Dates"})
-    member = store.insert("members", lambda _: {"name": "Member", "permission": "一般"})
+    member = store.insert("members", lambda _: {
+        "name": "Member",
+        "permission": "一般",
+        "is_founder": False,
+        "is_recording_manager": False,
+        "is_sheet_manager": False,
+    })
     with connect() as conn:
         conn.execute("INSERT INTO events (id, organization_id, title) VALUES (100, 'a', 'Untracked')")
     store.delete("events", removed["id"], lambda _: None)

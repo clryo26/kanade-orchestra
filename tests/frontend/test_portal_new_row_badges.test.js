@@ -155,6 +155,33 @@ test.each([
     expect(admin.screen).not.toHaveBeenCalled();
 });
 
+test('a newer sheet list re-renders the titles and reapplies row badges', async () => {
+    const { root, sandbox, screen } = setup('modules/scores/render');
+    const runtime = sandbox.window.portalRuntimeContext;
+    runtime.getById = id => id === 'memberSheetInfo' ? root : null;
+    runtime.appState.portalAuthVerified = true;
+    const updatedSheets = [
+        { ...runtime.appState.sheetLibrary[0], part: 'Viola' },
+        runtime.appState.sheetLibrary[1],
+    ];
+    const call = vi.fn()
+        .mockResolvedValueOnce({ status: 200, data: { list_version: 2 } })
+        .mockResolvedValueOnce({ status: 200, data: { list_version: 2, files: updatedSheets } });
+    sandbox.portalSheetApi = { deviceId: () => 'device', accountKey: () => 'member', call };
+    vm.runInContext(fs.readFileSync('src/static/js/modules/scores/sync.js', 'utf8'), sandbox);
+    sandbox.resetSheetLibrarySync();
+    runtime.appState.sheetListVersion = 1;
+    sandbox.renderSheetLibraryView();
+    expect(root.innerHTML).toContain('>Violin</span>');
+    screen.mockClear();
+
+    expect(await sandbox.startSheetLibrarySync()).toEqual({ ok: true, changed: true });
+    expect(call.mock.calls).toEqual([['/api/sheets/version'], ['/api/sheets']]);
+    expect(root.innerHTML).toMatch(/data-portal-new-row="41">Score<\/span><span[^>]+>Viola<\/span>/);
+    expect(root.innerHTML).toMatch(/data-portal-new-row="unchanged">Score<\/span><span[^>]+>Violin<\/span>/);
+    expect(screen).toHaveBeenCalledExactlyOnceWith(root);
+});
+
 test('part info renders its bowing button without a row marker', () => {
     const part = setup('modules/navigation/menu');
     part.sandbox.$ = () => part.root;

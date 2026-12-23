@@ -157,6 +157,11 @@ def test_api_auth_errors_visibility_and_db_fallback(monkeypatch):
     assert len(data["screens"]) == 1
     assert data["screens"][0]["key"] == "member-intro"
     assert set(data["screens"][0]) == {"key", "updated_at", "expires_at"}
+    assert data["server_time"] == now.isoformat()
+    assert data["screens"][0] == {
+        "key": "member-intro", "updated_at": (now - timedelta(days=1)).isoformat(),
+        "expires_at": (now + timedelta(days=6)).isoformat(),
+    }
     assert client.post(endpoint + "/member-event/open", json=opened).json() == {"recorded": False}
 
     def failed(*_):
@@ -186,7 +191,7 @@ def test_recording_changed_names_returns_only_new_or_replaced_objects():
     assert repo.recording_changed_names(old, new) == ["replaced", "added"]
 
 
-@pytest.mark.parametrize("sqlstate", ["42P01", "57014"])
+@pytest.mark.parametrize("sqlstate", ["42P01", "57014", None])
 def test_row_query_failure_preserves_screen_updates(monkeypatch, caplog, sqlstate):
     class QueryError(Exception):
         pass

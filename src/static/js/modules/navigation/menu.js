@@ -280,6 +280,7 @@ function portalBadgeVisible(state, key, now) {
 function settlePortalNewVisit(state, key, visit, hasRows = state.serverRows) {
     const now = portalNewTime(state);
     const boundary = visit.boundary ?? (visit.previousAt === undefined ? undefined : portalNewTime(state, visit.previousAt));
+    // Part info only links to bowings, which already track new files separately.
     if (hasRows && key !== 'member-part-info') {
         for (const [id, item] of state.rows.get(key) || []) {
             if (item.expires > now && (boundary == null || item.updated > boundary)) {
