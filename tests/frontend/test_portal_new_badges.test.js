@@ -21,6 +21,8 @@ function harness(module) {
     const state = { currentMemberTab: 'member-home', recordingsLoaded: false };
     const sandbox = {
         window: null, document: root, console, setTimeout, clearTimeout,
+        // The VM has its own Date unless it shares Vitest's fake clock here.
+        Date,
         performance: { now: () => Date.now() - server },
         localStorage: { getItem: () => 'device' },
         fetchWithTimeout: vi.fn(), request: vi.fn(),
@@ -480,19 +482,67 @@ test('opening twice before the first GET uses the previous open as its boundary'
 test.each(['network error', 'invalid response'])('initial GET settles without rows after %s and releases the queued POST', async failure => {
     const { sandbox: s, title } = harness('navigation/menu');
     const changed = title('member-event', 1);
-    if (failure === 'network error') s.fetchWithTimeout.mockRejectedValueOnce(new Error('offline'));
-    else s.fetchWithTimeout.mockResolvedValueOnce(reply({ server_time: 'invalid', screens: [], rows: [eventRow()] }));
-    s.fetchWithTimeout.mockResolvedValueOnce(reply({ recorded: true }));
+    let finishGet;
+    s.fetchWithTimeout.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finishGet = () => {
+            if (failure === 'network error') reject(new Error('offline'));
+            else resolve(reply({ server_time: 'invalid', screens: [], rows: [eventRow()] }));
+        };
+    })).mockRejectedValueOnce(new Error('receipt unavailable'))
+        .mockResolvedValueOnce(reply({ recorded: true }));
     const loading = s.loadPortalNewBadges();
     s.markPortalScreenOpened('member-event');
     expect(s.fetchWithTimeout).toHaveBeenCalledTimes(1);
     vi.setSystemTime(server + 100);
+    finishGet();
     await loading;
     expect(changed.badge).toBeUndefined();
     expect(s.fetchWithTimeout.mock.calls.map(([url]) => url)).toEqual([
         '/api/portal-updates', '/api/portal-updates/member-event/open',
     ]);
     expect(JSON.parse(s.fetchWithTimeout.mock.calls[1][1].body)).toEqual({ opened_at: when(0) });
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(s.fetchWithTimeout).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.fetchWithTimeout.mock.calls[2]).toEqual(s.fetchWithTimeout.mock.calls[1]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(s.fetchWithTimeout).toHaveBeenCalledTimes(3);
+});
+
+test('a failed refresh settles a pending visit without cached rows and keeps an already open visit', async () => {
+    const { sandbox: s, button, title } = harness('navigation/menu');
+    const eventMenu = button('member-event');
+    const sheetMenu = button('member-sheet');
+    const event = title('member-event', 1);
+    const sheet = title('member-sheet', 1);
+    s.fetchWithTimeout.mockResolvedValueOnce(reply({
+        server_time: when(1000),
+        screens: [screen('member-event'), screen('member-sheet')],
+        rows: [eventRow(), { ...eventRow(), screen: 'member-sheet' }],
+    })).mockResolvedValueOnce(reply({ recorded: true }))
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(reply({ recorded: true }));
+
+    await s.loadPortalNewBadges();
+    s.markPortalScreenOpened('member-event');
+    expect(event.badge.textContent).toBe('NEW');
+    expect(eventMenu.badge).toBeUndefined();
+    expect(sheetMenu.badge.textContent).toBe('NEW');
+
+    vi.setSystemTime(server + 50);
+    const refresh = s.loadPortalNewBadges({ flushPending: true });
+    s.markPortalScreenOpened('member-sheet');
+    expect(s.fetchWithTimeout).toHaveBeenCalledTimes(3);
+    vi.setSystemTime(server + 100);
+    await refresh;
+
+    expect(s.fetchWithTimeout).toHaveBeenCalledTimes(4);
+    const [url, options] = s.fetchWithTimeout.mock.calls[3];
+    expect(url).toBe('/api/portal-updates/member-sheet/open');
+    expect(JSON.parse(options.body)).toEqual({ opened_at: when(1050) });
+    expect(sheetMenu.badge).toBeUndefined();
+    expect(sheet.badge).toBeUndefined();
+    expect(event.badge.textContent).toBe('NEW');
 });
 
 test.each([undefined, { unexpected: [eventRow()] }])('GET with legacy or invalid rows (%j) clears cached candidates and preserves menu NEW', async rows => {
