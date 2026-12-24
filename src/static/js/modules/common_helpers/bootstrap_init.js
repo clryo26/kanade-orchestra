@@ -84,7 +84,10 @@ async function syncPortalSessionOnResume() {
         appState.lastEssentialDataLoadedAt > 0 &&
         now - appState.lastEssentialDataLoadedAt < PORTAL_RESUME_SYNC_MAX_AGE_MS;
 
-    if (authIsFresh && essentialDataIsFresh) return;
+    if (authIsFresh && essentialDataIsFresh) {
+        if (typeof revalidatePortalNotices === 'function') void revalidatePortalNotices({ reason: 'resume' });
+        return;
+    }
 
     portalResumeSyncInFlight = true;
     try {
@@ -93,6 +96,7 @@ async function syncPortalSessionOnResume() {
             : await isPortalAuthenticated({ forceVerify: true, _requestOrigin: 'automatic' });
 
         if (authResult.status === 'authenticated') {
+            if (typeof revalidatePortalNotices === 'function') void revalidatePortalNotices({ reason: 'resume' });
             if (appState.portalAuthVerified && (!essentialDataIsFresh || appState.essentialDataLoaded !== true)) {
                 await loadEssentialData({ _requestOrigin: 'automatic' });
                 appState.essentialDataLoaded = true;

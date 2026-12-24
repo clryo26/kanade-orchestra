@@ -1285,6 +1285,51 @@ test('EVA distinguishes failed notice loading from an empty received collection'
   await expect(page.locator('#portalNoticeHistoryBtn')).toBeVisible();
 });
 
+test('A-13: EVA notice count and rows reflect an updated server list', async ({ page }) => {
+  const notices = [{ id: 1, date: '2026-12-16', title: '当初の通知情報', content: '本文' }];
+  const state = await prepare(page, { theme: 'eva', notices });
+  await login(page);
+  const count = page.locator('#evaNoticeCount');
+  const rows = page.locator('#portalHomeAnnouncements .eva-notices tbody');
+  await expect(count).toHaveText('1件');
+  await expect(rows.getByRole('button')).toHaveText(['当初の通知情報']);
+  notices.splice(0, 1,
+    { id: 2, date: '2026-12-17', created_at: '2026-12-17T09:00:00Z', title: '最新の通知情報', content: '新しい本文' },
+    { id: 3, date: '2026-12-16', created_at: '2026-12-16T09:00:00Z', title: '追加した通知情報', content: '別の本文' });
+  await page.locator('#portalNoticeHistoryBtn').click();
+  await expect(page.locator('#noticeHistoryList')).toContainText('最新の通知情報');
+  await expect(count).toHaveText('2件');
+  await expect(rows.getByRole('button')).toHaveText(['最新の通知情報', '追加した通知情報']);
+  expect(state.apiRequests.filter(request => request === 'GET /api/notices')).toHaveLength(2);
+});
+
+test('EVA displays the notification resume notice before the dashboard at 390px', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    localStorage.setItem('portalPushPausedByLogout', JSON.stringify({ 1: '2026-12-24T00:00:00.000Z' }));
+    Object.defineProperty(window, 'Notification', { configurable: true, value: { permission: 'default' } });
+  });
+  await prepare(page, { theme: 'eva', permission: '一般', notices: [] });
+  await page.route('**/api/notifications/settings', route => route.fulfill({ json: { configured: true } }));
+  await login(page);
+  const banner = page.locator('#portalPushResumeNotice');
+  await expect(banner).toBeVisible();
+  await expect(themeRoot(page)).toHaveAttribute('data-portal-theme', 'eva');
+  await expect(page.locator('#memberHomeTab .portal-home > :first-child')).toHaveAttribute('id', 'portalPushResumeNotice');
+  await expect(banner).toHaveCSS('border-radius', '0px');
+  await expect(banner).toHaveCSS('order', '-1');
+  const dashboard = await page.locator('#evaDashboard').boundingBox();
+  const bounds = await banner.boundingBox();
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(dashboard.y);
+  await expect(banner.getByRole('button')).toHaveCount(2);
+  for (const button of await banner.getByRole('button').all()) {
+    const box = await button.boundingBox();
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+  }
+});
+
 test('EVA notice count follows registration and deletion by a permitted member', async ({ page }) => {
   await page.clock.setFixedTime(new Date(fixedToday));
   await prepare(page, { theme: 'eva', permission: '一般', notices: [] });

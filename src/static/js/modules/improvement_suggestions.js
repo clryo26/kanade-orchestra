@@ -307,6 +307,8 @@
         if ($('adminPanel')) $('adminPanel').hidden = true;
         if ($('systemPanel')) $('systemPanel').hidden = true;
         if ($('memberPanel')) $('memberPanel').hidden = true;
+        // This screen covers the member home without updating currentPortalTab.
+        appState.portalHomeCovered = true;
         $('improvementSuggestionPanel').hidden = false;
         window.scrollTo({ top: 0, behavior: 'auto' });
         try {

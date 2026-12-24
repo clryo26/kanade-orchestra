@@ -111,6 +111,21 @@ test.each([true, false])('account reset clears the bowing host (feature loaded: 
     expect(reset).toHaveBeenCalledTimes(loaded ? 1 : 0);
 });
 
+test.each(['loaded', 'partial', 'unloaded'])('account reset supports %s optional notice modules', (mode) => {
+    const { s } = createHarness();
+    const resetNotices = vi.fn();
+    const clearResumeNotice = vi.fn();
+    if (mode === 'loaded') {
+        s.resetPortalNoticesForAccountChange = resetNotices;
+        s.PortalNotifications = { clearResumeNotice };
+    } else if (mode === 'partial') {
+        s.PortalNotifications = {};
+    }
+    expect(() => s.resetPortalDataForAccountChange()).not.toThrow();
+    expect(resetNotices).toHaveBeenCalledTimes(mode === 'loaded' ? 1 : 0);
+    expect(clearResumeNotice).toHaveBeenCalledTimes(mode === 'loaded' ? 1 : 0);
+});
+
 function expectReset(h) {
     expect(h.state.payments).toEqual([]);
     expect(h.state.essentialDataLoaded).toBe(false);

@@ -398,6 +398,20 @@ describe('request cache ETag restore', () => {
     });
 });
 
+test('notice GET alert and cache fallback controls stay out of fetch options', async () => {
+    const sandbox = createApiRuntimeSandbox();
+    const onCacheFallback = vi.fn();
+    sandbox.fetch = vi.fn(async () => new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    await sandbox.request('/api/notices', {
+        _forceRevalidate: true, _suppressErrorAlert: true, _onCacheFallback: onCacheFallback,
+    });
+    expect(sandbox.fetch).toHaveBeenCalledOnce();
+    const [, options] = sandbox.fetch.mock.calls[0];
+    expect(options).not.toHaveProperty('_suppressErrorAlert');
+    expect(options).not.toHaveProperty('_onCacheFallback');
+    expect(onCacheFallback).not.toHaveBeenCalled();
+});
+
 describe('request cache fallback control', () => {
     test('_allowCacheFallback is not passed to fetch', async () => {
         let capturedOptions;

@@ -991,6 +991,10 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
     if (typeof beginPerformanceSelectionTab === 'function') {
         beginPerformanceSelectionTab(appState.currentPortalTab?.tabName, tabName);
     }
+    const previousTab = appState.currentPortalTab;
+    const wasOnHome = previousTab?.panelId === 'memberPanel' && previousTab.tabName === 'member-home'
+        && appState.portalHomeCovered !== true;
+    appState.portalHomeCovered = false;
     appState.currentPortalTab = { panelId, tabName };
     nextPortalNavigation();
     const isSystemTunerTab = panelId === 'systemPanel' && tabName === 'system-tuner';
@@ -1066,7 +1070,16 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
         else await ensureDeferredTabDataLoaded(tabName);
     }
     if (renderOnShow && tabName === 'member-schedule') renderMemberSchedules();
-    if (renderOnShow && tabName === 'member-home') renderPortalHome({ _requestOrigin: 'manual' });
+    if (renderOnShow && tabName === 'member-home') {
+        if (typeof renderPortalHome === 'function') renderPortalHome({ _requestOrigin: 'manual' });
+        if (panelId === 'memberPanel' && !wasOnHome && typeof revalidatePortalNotices === 'function') {
+            void revalidatePortalNotices({ reason: 'home' });
+        }
+    }
+    if (renderOnShow && tabName === 'notice-history') {
+        if (typeof renderPortalNoticeHistory === 'function') renderPortalNoticeHistory();
+        if (typeof revalidatePortalNotices === 'function') void revalidatePortalNotices({ reason: 'history' });
+    }
     if (renderOnShow && tabName === 'member-flyer-distribution') renderFlyerDistributionView();
     if (renderOnShow && tabName === 'member-performance-day') renderPerformanceDayInfoView();
     if (renderOnShow && tabName === 'member-concert-record') renderConcertRecordView();

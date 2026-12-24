@@ -493,6 +493,8 @@ function preparePortalNewTabData(tab, options = {}) {
 }
 
 function resetPortalDataForAccountChange() {
+    if (typeof resetPortalNoticesForAccountChange === 'function') resetPortalNoticesForAccountChange();
+    window.PortalNotifications?.clearResumeNotice?.();
     portalNewBackgroundRefetches.clear();
     if (typeof resetPortalNewBadges === 'function') resetPortalNewBadges();
     evaCollectionReceipts.clear();

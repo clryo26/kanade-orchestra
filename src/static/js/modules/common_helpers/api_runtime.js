@@ -66,6 +66,8 @@ async function fetchWithTimeout(url, options, timeoutMs) {
         _retryContext: _omitRetryContext,
         _requestOrigin: _omitRequestOrigin,
         _skipRetryWait: _omitSkipRetryWait,
+        _suppressErrorAlert: _omitSuppressErrorAlert,
+        _onCacheFallback: _omitOnCacheFallback,
         signal: _omit4,
         ...fetchOptions
     } = Object(options || {});
@@ -480,6 +482,8 @@ async function request(url, options = {}) {
     if (!useResponseCache) options = { ...options, cache: 'no-store' };
     const skipAuthRecovery = Boolean(options._skipAuthRecovery);
     const allowCacheFallback = options._allowCacheFallback !== false;
+    // Background refreshes can keep the current view without alerting on read failures.
+    const suppressErrorAlert = options._suppressErrorAlert === true;
     const forceRevalidate = Boolean(options._forceRevalidate);
     const timeoutMs = _resolveTimeoutMs(url, method);
     if (isLivePromotionRequest(url)) {
@@ -540,18 +544,21 @@ async function request(url, options = {}) {
                 if (networkError instanceof PortalTimeoutError) {
                     if (allowCacheFallback && cached) {
                         showTransientNetworkNotice();
+                        // A saved response does not establish server freshness.
+                        options._onCacheFallback?.();
                         return cached;
                     }
                     const message = `${apiTargetLabel(url)}の取得がタイムアウトしました。再試行してください。`;
-                    showAlert(message, 'danger');
+                    if (!suppressErrorAlert) showAlert(message, 'danger');
                     throw networkError;
                 }
                 if (allowCacheFallback && cached) {
                     showTransientNetworkNotice();
+                    options._onCacheFallback?.();
                     return cached;
                 }
                 const message = buildApiFailureMessage(url, method, 0, networkError instanceof Error ? networkError.message : 'network error');
-                showAlert(message, 'danger');
+                if (!suppressErrorAlert) showAlert(message, 'danger');
                 throw new Error(message);
             }
             // One 401 recovery per logical load, shared with the loader's retry
@@ -596,7 +603,7 @@ async function request(url, options = {}) {
                 if (response.status === 401 && typeof showPortalLogin === 'function') {
                     showPortalLogin();
                 }
-                showAlert(message, 'danger');
+                if (!suppressErrorAlert || response.status === 401) showAlert(message, 'danger');
                 // 呼出元が 403（権限なし）を、通信エラーや 503 待機と区別するため status を付ける。
                 throw Object.assign(new Error(message), { status: response.status });
             }
