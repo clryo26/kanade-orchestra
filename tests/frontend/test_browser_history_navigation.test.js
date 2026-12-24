@@ -145,6 +145,40 @@ function makeSandbox() {
 }
 
 describe('portal browser history navigation', () => {
+    test.each([
+        ['memberPanel', 'member-payment', false, 1],
+        ['adminPanel', 'event', false, 1],
+        ['memberPanel', 'member-home', true, 1],
+        ['memberPanel', 'member-home', false, 0],
+    ])('home refresh from %s/%s (home covered: %s)', async (panel, tab, covered, count) => {
+        const { sandbox, appState } = makeSandbox();
+        sandbox.revalidatePortalNotices = vi.fn();
+        await sandbox.switchTab(panel, tab, false);
+        appState.portalHomeCovered = covered;
+        await sandbox.switchTab('memberPanel', 'member-home');
+        expect(appState.portalHomeCovered).toBe(false);
+        expect(sandbox.revalidatePortalNotices.mock.calls).toEqual(
+            count ? [[{ reason: 'home' }]] : []
+        );
+        await sandbox.switchTab('memberPanel', 'member-home');
+        expect(sandbox.revalidatePortalNotices).toHaveBeenCalledTimes(count);
+    });
+
+    test('back and forward restore and refresh the notice history and home', async () => {
+        const { sandbox, popstateListeners, history } = makeSandbox();
+        sandbox.revalidatePortalNotices = vi.fn();
+        sandbox.renderPortalNoticeHistory = vi.fn();
+        await sandbox.switchTab('memberPanel', 'member-home', false);
+        const home = history.state;
+        await sandbox.switchTab('memberPanel', 'notice-history', false);
+        const notices = history.state;
+        expect(sandbox.revalidatePortalNotices).not.toHaveBeenCalled();
+        await popstateListeners[0]({ state: home });
+        await popstateListeners[0]({ state: notices });
+        expect(sandbox.revalidatePortalNotices.mock.calls).toEqual([[{ reason: 'home' }], [{ reason: 'history' }]]);
+        expect(sandbox.renderPortalNoticeHistory).toHaveBeenCalledOnce();
+    });
+
     test('back and forward retain member tab history and reload the restored visible screen without pushing entries', async () => {
         const { sandbox, appState, history, popstateListeners } = makeSandbox();
         await sandbox.switchTab('memberPanel', 'member-home', false);

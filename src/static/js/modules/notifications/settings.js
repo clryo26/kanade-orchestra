@@ -7,6 +7,17 @@
     let savedSettings = null;
     let renderVersion = 0;
     let renderIdentity = '';
+    const pausedByLogoutKey = 'portalPushPausedByLogout';
+    const subscriptionMemberKey = 'portalPushMemberId';
+    let subscriptionQueue = Promise.resolve();
+    let logoutStop = null;
+    let stopSequence = 0;
+    let stoppedByMember = null;
+    let invalidatedSubscriptionMember = null;
+    let subscriptionOwnerContext = null;
+    let resumeRun = null;
+    let resumeSettings = null;
+    let resumeNoticeDismissed = false;
     const targets = new Set(['notice-history', 'member-schedule', 'member-practice-instruction', 'member-piece-info',
         'member-promotion', 'member-event', 'maintenance-history', 'system-improvement-suggestion', 'member-bowing',
         // Already delivered notifications remain usable; the server no longer sends these categories.
@@ -49,9 +60,7 @@
         byId('notificationBackBtn').onclick = () => showMemberTab('member-home');
         byId('notificationSettingsForm').onsubmit = save;
         byId('notificationEnableBtn').onclick = enable;
-        byId('notificationDisableBtn').onclick = async () => {
-            await operate(async () => { await disable(); await render(); });
-        };
+        byId('notificationDisableBtn').onclick = stopNotifications;
     }
 
     function showStatus(text) { if (byId('notificationStatus')) byId('notificationStatus').textContent = text; }
@@ -133,47 +142,331 @@
         return expected.length === actual.length && expected.every((value, index) => value === actual[index]);
     }
 
+    function pausedMembers() {
+        try {
+            const items = JSON.parse(localStorage.getItem(pausedByLogoutKey) || 'null');
+            if (items && typeof items === 'object' && !Array.isArray(items)) return items;
+        } catch { /* An unreadable record cannot identify a paused member. */ }
+        return {};
+    }
+
+    function setPausedMember(memberId, paused) {
+        // A shared device can hold independent pause records for several members.
+        const items = pausedMembers();
+        if (paused) {
+            localStorage.setItem(pausedByLogoutKey, JSON.stringify({ ...items, [memberId]: new Date().toISOString() }));
+        } else if (Object.hasOwn(items, memberId)) {
+            delete items[memberId];
+            if (Object.keys(items).length) localStorage.setItem(pausedByLogoutKey, JSON.stringify(items));
+            else localStorage.removeItem(pausedByLogoutKey);
+        }
+    }
+
+    function subscriptionContext() {
+        const runtime = global.portalRuntimeContext;
+        return {
+            memberId: String(state().currentUserMemberId ?? ''),
+            transition: state().portalAuthTransition,
+            deviceId: localStorage.getItem(runtime.PORTAL_DEVICE_ID_KEY) || '',
+            authChanged: localStorage.getItem('portalAuthChanged'),
+            stopSequence,
+        };
+    }
+
+    function isCurrent(context, allowLogoutTransition = false) {
+        // Check storage directly so a shared device switch is detected before its storage event.
+        const current = subscriptionContext();
+        return !!context.memberId && context.memberId === current.memberId
+            && (allowLogoutTransition || context.transition === current.transition) && context.deviceId === current.deviceId
+            && context.authChanged === current.authChanged && context.stopSequence === current.stopSequence
+            && state().portalAuthVerified === true
+            && localStorage.getItem(global.portalRuntimeContext.PORTAL_AUTH_KEY) === 'true';
+    }
+
+    function queueSubscriptionOperation(action) {
+        const pending = subscriptionQueue.then(action);
+        subscriptionQueue = pending.catch(() => {});
+        return pending;
+    }
+
+    function removeResumeNotice() {
+        byId('portalPushResumeNotice')?.remove();
+    }
+
+    function clearResumeNotice() {
+        removeResumeNotice();
+        resumeSettings = null;
+        resumeNoticeDismissed = false;
+        invalidatedSubscriptionMember = null;
+    }
+
+    async function discardSubscription(context, subscription) {
+        const owner = localStorage.getItem(subscriptionMemberKey);
+        const claimedByAnotherOperation = () => subscriptionOwnerContext && subscriptionOwnerContext !== context
+            && isCurrent(subscriptionOwnerContext);
+        if ((owner && owner !== context.memberId) || claimedByAnotherOperation()) return;
+        try {
+            if (subscription) await subscription.unsubscribe();
+        } catch {
+            console.warn('Inactive notification subscription could not be removed');
+        }
+        if (localStorage.getItem(subscriptionMemberKey) !== context.memberId || claimedByAnotherOperation()) return;
+        // Logout may still be loading this module when the interrupted operation cleans up.
+        if (context.stopSequence === stopSequence && !isCurrent(context)) {
+            invalidatedSubscriptionMember = context.memberId;
+        }
+        localStorage.removeItem(subscriptionMemberKey);
+    }
+
+    async function subscribeNotifications(context, settings, fromSettings = false) {
+        if (!isCurrent(context)) return false;
+        const url = '/api/notifications/subscriptions';
+        let subscription;
+        try {
+            const reg = await registration();
+            if (!isCurrent(context)) return false;
+            subscription = await reg.pushManager.getSubscription();
+            if (isCurrent(context) && subscription && !keyMatches(subscription, settings.public_key)) {
+                await subscription.unsubscribe();
+                subscription = null;
+            }
+            if (!isCurrent(context)) {
+                await discardSubscription(context, subscription);
+                return false;
+            }
+            // Record ownership before subscribe so logout also stops a pending registration.
+            localStorage.setItem(subscriptionMemberKey, context.memberId);
+            subscriptionOwnerContext = context;
+            if (!subscription) {
+                try {
+                    subscription = await reg.pushManager.subscribe({
+                        userVisibleOnly: true,
+                        applicationServerKey: keyBytes(settings.public_key),
+                    });
+                } catch (error) {
+                    if (isCurrent(context) && localStorage.getItem(subscriptionMemberKey) === context.memberId) {
+                        localStorage.removeItem(subscriptionMemberKey);
+                    }
+                    throw error;
+                }
+            }
+            const options = jsonOptions('POST', { ...subscription.toJSON(), permission: 'granted' });
+            if (!isCurrent(context) || localStorage.getItem(subscriptionMemberKey) !== context.memberId) {
+                await discardSubscription(context, subscription);
+                return false;
+            }
+            if (fromSettings) {
+                await request(url, options);
+            } else {
+                // Resume is tied to this device and must not retry after an authentication change.
+                const response = await fetchWithTimeout(url, {
+                    ...options, headers: { ...options.headers, 'X-Device-Id': context.deviceId },
+                }, PORTAL_TIMEOUT_MUTATION);
+                if (!response.ok) throw new Error('Notification subscription registration failed');
+            }
+            if (!isCurrent(context) || localStorage.getItem(subscriptionMemberKey) !== context.memberId) {
+                await discardSubscription(context, subscription);
+                return false;
+            }
+            setPausedMember(context.memberId, false);
+            clearResumeNotice();
+            return true;
+        } catch (error) {
+            if (isCurrent(context)) throw error;
+            await discardSubscription(context, subscription);
+            return false;
+        }
+    }
+
+    function permissionFromClick() {
+        // iOS requires the permission request to run directly in the tap handler.
+        return Notification.permission === 'default' ? Notification.requestPermission() : Notification.permission;
+    }
+
     async function enable() {
-        if (!savedSettings?.configured || capabilities()) return;
-        byId('notificationEnableBtn').disabled = true;
-        // Permission must be requested directly from the click, before an async network call.
-        const permissionPromise = Notification.permission === 'default' ? Notification.requestPermission() : Promise.resolve(Notification.permission);
+        const settings = savedSettings;
+        if (!settings?.configured || capabilities()) return;
+        const context = subscriptionContext();
+        const button = byId('notificationEnableBtn');
+        button.disabled = true;
         let refreshed = false;
         await operate(async () => {
-            if (await permissionPromise !== 'granted') { await render(); refreshed = true; return; }
-            const reg = await registration();
-            let sub = await reg.pushManager.getSubscription();
-            if (sub && !keyMatches(sub, savedSettings.public_key)) {
-                await sub.unsubscribe();
-                sub = null;
+            const permission = await permissionFromClick();
+            if (!isCurrent(context)) return;
+            if (permission === 'granted') {
+                const subscribed = await queueSubscriptionOperation(() => subscribeNotifications(context, settings, true));
+                if (!subscribed || !isCurrent(context)) return;
             }
-            if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(savedSettings.public_key) });
-            await request('/api/notifications/subscriptions', jsonOptions('POST', { ...sub.toJSON(), permission: 'granted' }));
-            localStorage.setItem('portalPushMemberId', String(state().currentUserMemberId));
             await render();
             refreshed = true;
         });
-        if (!refreshed && byId('notificationEnableBtn')) byId('notificationEnableBtn').disabled = false;
+        if (!refreshed && isCurrent(context)) button.disabled = false;
     }
 
-    async function disable() {
-        // Unsubscribe locally even if the server is temporarily unreachable.
+    async function disable(context, owner, forLogout = false) {
+        if (!forLogout && !isCurrent(context)) return;
         let serverError;
-        try { await request('/api/notifications/subscriptions', { method: 'DELETE' }); }
-        catch (error) { serverError = error; }
-        if (!capabilities()) {
+        if (isCurrent(context, forLogout)) {
+            try { await request('/api/notifications/subscriptions', { method: 'DELETE' }); }
+            catch (error) { serverError = error; }
+        }
+
+        // During logout, browser cleanup follows subscription ownership even if auth changes.
+        const mayRemoveSubscription = () => {
+            const currentOwner = localStorage.getItem(subscriptionMemberKey);
+            return (forLogout || isCurrent(context)) && (!currentOwner || currentOwner === owner);
+        };
+        if (mayRemoveSubscription() && !capabilities()) {
             const reg = await navigator.serviceWorker.getRegistration('/');
             const sub = await reg?.pushManager.getSubscription();
-            if (sub && !await sub.unsubscribe()) throw new Error('unsubscribe failed');
+            if (sub && mayRemoveSubscription() && !await sub.unsubscribe()) throw new Error('unsubscribe failed');
         }
-        localStorage.removeItem('portalPushMemberId');
-        if (serverError) throw serverError;
+        if (mayRemoveSubscription()) localStorage.removeItem(subscriptionMemberKey);
+        if (serverError && (forLogout || isCurrent(context))) throw serverError;
+    }
+
+    async function stopNotifications() {
+        stopSequence += 1;
+        const context = subscriptionContext();
+        const owner = localStorage.getItem(subscriptionMemberKey);
+        stoppedByMember = context.memberId;
+        setPausedMember(context.memberId, false);
+        clearResumeNotice();
+        try {
+            await operate(() => queueSubscriptionOperation(async () => {
+                await disable(context, owner);
+                if (isCurrent(context)) await render();
+            }));
+        } finally {
+            if (stopSequence === context.stopSequence) stoppedByMember = null;
+        }
     }
 
     async function beforeLogout() {
-        if (!localStorage.getItem('portalPushMemberId')) return;
-        try { await disable(); }
-        catch { showAlert('端末の通知停止を確認できませんでした。ブラウザの通知設定も確認してください。', 'warning'); }
+        const memberId = localStorage.getItem(subscriptionMemberKey) || invalidatedSubscriptionMember;
+        invalidatedSubscriptionMember = null;
+        if (logoutStop && (!memberId || memberId === logoutStop.memberId)) return logoutStop.pending;
+        if (!memberId) return;
+        if (memberId !== stoppedByMember) setPausedMember(memberId, true);
+        stoppedByMember = null;
+        stopSequence += 1;
+        const context = subscriptionContext();
+        removeResumeNotice();
+
+        let timer;
+        const pending = Promise.race([subscriptionQueue, new Promise((resolve) => { timer = setTimeout(resolve, 5000); })]).then(() => {
+            clearTimeout(timer);
+            // A stuck browser operation cleans itself up after logout. Stop the server subscription now.
+            return disable(context, memberId, true);
+        }).catch(() => {
+            showAlert('端末の通知停止を確認できませんでした。ブラウザの通知設定も確認してください。', 'warning');
+        }).finally(() => {
+            if (logoutStop?.pending === pending) logoutStop = null;
+        });
+        logoutStop = { memberId, pending };
+        subscriptionQueue = pending.catch(() => {});
+        return pending;
+    }
+
+    function loadResumeSettings() {
+        return request('/api/notifications/settings', {
+            _forceRevalidate: true, _allowCacheFallback: false,
+            _suppressErrorAlert: true, _requestOrigin: 'automatic',
+        });
+    }
+
+    async function resumeFromNotice(context, button) {
+        if (!isCurrent(context)) return;
+        button.disabled = true;
+        try {
+            const permission = await permissionFromClick();
+            if (!isCurrent(context)) return;
+            if (permission === 'denied') showResumeNotice(context, true);
+            if (permission !== 'granted') return;
+            const settings = resumeSettings || await loadResumeSettings();
+            if (!isCurrent(context)) return;
+            resumeSettings = settings;
+            if (!settings.configured) {
+                removeResumeNotice();
+                return;
+            }
+            const subscribed = await queueSubscriptionOperation(() => subscribeNotifications(context, settings));
+            if (subscribed && isCurrent(context)) showAlert('この端末の通知を再開しました', 'success');
+        } catch {
+            if (isCurrent(context)) showAlert('通知を再開できませんでした。もう一度お試しください。', 'warning');
+        } finally {
+            if (isCurrent(context)) button.disabled = false;
+        }
+    }
+
+    function showResumeNotice(context, denied) {
+        if (!isCurrent(context) || resumeNoticeDismissed || !Object.hasOwn(pausedMembers(), context.memberId)) return;
+        const home = document.querySelector('#memberHomeTab .portal-home');
+        if (!home) return;
+        removeResumeNotice();
+        const notice = document.createElement('section');
+        notice.id = 'portalPushResumeNotice';
+        notice.className = 'portal-push-resume-notice';
+        notice.setAttribute('role', 'status');
+        notice.setAttribute('aria-live', 'polite');
+        const heading = document.createElement('h2');
+        heading.textContent = 'この端末の通知は停止中です';
+        const description = document.createElement('p');
+        description.textContent = denied ? '端末の設定で通知が許可されていません。設定から許可してください。'
+            : 'ログアウトしたため、通知が届かなくなっています。';
+        const actions = document.createElement('div');
+        actions.className = 'portal-push-resume-actions';
+        if (!denied) {
+            const resume = document.createElement('button');
+            resume.type = 'button';
+            resume.className = 'btn btn-primary';
+            resume.textContent = '通知を再開する';
+            resume.onclick = () => resumeFromNotice(context, resume);
+            actions.append(resume);
+        }
+        const later = document.createElement('button');
+        later.type = 'button';
+        later.className = 'btn btn-outline-secondary';
+        later.textContent = 'あとで';
+        later.onclick = () => {
+            if (!isCurrent(context)) return;
+            resumeNoticeDismissed = true;
+            removeResumeNotice();
+        };
+        actions.append(later);
+        notice.append(heading, description, actions);
+        home.prepend(notice);
+    }
+
+    async function resumeAfterLogin() {
+        const context = subscriptionContext();
+        if (!isCurrent(context) || !Object.hasOwn(pausedMembers(), context.memberId)
+            || capabilities() || resumeNoticeDismissed) return;
+        if (resumeRun && isCurrent(resumeRun.context)) return resumeRun.pending;
+
+        const pending = Promise.resolve().then(async () => {
+            if (!isCurrent(context)) return;
+            try {
+                const settings = await loadResumeSettings();
+                if (!isCurrent(context)) return;
+                resumeSettings = settings;
+                if (!settings.configured) {
+                    removeResumeNotice();
+                    return;
+                }
+                if (Notification.permission === 'granted') {
+                    const subscribed = await queueSubscriptionOperation(() => subscribeNotifications(context, settings));
+                    if (subscribed || !isCurrent(context)) return;
+                }
+            } catch {
+                if (!isCurrent(context)) return;
+            }
+            showResumeNotice(context, Notification.permission === 'denied');
+        }).catch(() => console.warn('Notification resume could not be completed')).finally(() => {
+            if (resumeRun?.pending === pending) resumeRun = null;
+        });
+        resumeRun = { context, pending };
+        return pending;
     }
 
     async function restoreTarget() {
@@ -188,7 +481,7 @@
             const button = document.querySelector('[data-tab="system-improvement-suggestion"]');
             button?.click();
         } else if (target === 'notice-history') {
-            await openPortalNoticeHistory();
+            await openPortalNoticeHistory({ fromNotification: true });
         } else if (target === 'maintenance-history') {
             openMaintenanceHistory();
         } else if (target === 'member-bowing') {
@@ -212,5 +505,5 @@
         global.history.replaceState(global.history.state, '', url.href);
     }
 
-    global.PortalNotifications = { render, capabilities, beforeLogout, restoreTarget };
+    global.PortalNotifications = { render, capabilities, beforeLogout, restoreTarget, resumeAfterLogin, clearResumeNotice };
 })(window);

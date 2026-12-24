@@ -181,7 +181,23 @@ async function enterPortal(options = {}) {
         catch { showAlert('通知の対象画面を開けませんでした。メニューから開いてください。', 'warning'); }
     }
 
-    if ((appState.portalAuthTransition || 0) === startedTransition) await openEventDirectLink();
+    if ((appState.portalAuthTransition || 0) === startedTransition) {
+        try {
+            const paused = JSON.parse(localStorage.getItem('portalPushPausedByLogout') || 'null');
+            const memberId = appState.currentUserMemberId;
+            if (memberId && paused && typeof paused === 'object' && !Array.isArray(paused)
+                && Object.hasOwn(paused, String(memberId))) {
+                void ensureNotificationsLoaded().then(() => {
+                    if ((appState.portalAuthTransition || 0) === startedTransition) {
+                        return window.PortalNotifications.resumeAfterLogin();
+                    }
+                }).catch(() => console.warn('Notification resume module could not be loaded'));
+            }
+        } catch {
+            console.warn('Notification pause record could not be read');
+        }
+        await openEventDirectLink();
+    }
 }
 
 function settleVisiblePerformanceSelections() {

@@ -11,28 +11,148 @@ var baseSetupPortalHomeForNotices = setupPortalHome;
 var baseRenderMenuGroupsForNotices = renderMenuGroups;
 var baseRenderPortalHomeForNotices = renderPortalHome;
 
+const PORTAL_NOTICES_REFRESH_MAX_AGE_MS = 60 * 1000;
 let portalNoticesLoaded = false;
 let portalNoticesLoadFailed = false;
 let portalNoticesLoadPromise = null;
+let portalNoticesFetchedAt = 0;
+let portalNoticesGeneration = 0;
+let portalNoticesMutationSeq = 0;
+let portalNoticesRevalidatePromise = null;
+let portalNoticesNotificationLoadUsed = false;
+let portalNoticesNotificationLoadSucceeded = false;
+
+function portalNoticeContextChanged() {
+    return Object.assign(new Error('Portal notice context changed'), { portalContextChanged: true });
+}
 
 async function ensurePortalNoticesLoaded(options = {}) {
     if (portalNoticesLoaded) return appState.notices || [];
+    if (!portalNoticesLoadPromise && portalNoticesRevalidatePromise) {
+        const generation = portalNoticesGeneration;
+        await portalNoticesRevalidatePromise;
+        if (generation !== portalNoticesGeneration) throw portalNoticeContextChanged();
+        if (portalNoticesLoaded) return appState.notices || [];
+    }
     if (!portalNoticesLoadPromise) {
+        const generation = portalNoticesGeneration;
+        const mutationSeq = portalNoticesMutationSeq;
+        const fromNotification = !portalNoticesNotificationLoadUsed && window.location?.href
+            && new URL(window.location.href).searchParams.get('notification') === 'notice-history';
+        if (fromNotification) portalNoticesNotificationLoadUsed = true;
+        let usedCacheFallback = false;
         portalNoticesLoadFailed = false;
-        portalNoticesLoadPromise = request('/api/notices', options)
-            .then((items) => {
-                appState.notices = Array.isArray(items) ? items : [];
-                portalNoticesLoaded = true;
-                syncEvaNoticeCount();
-                return appState.notices;
-            })
-            .catch((error) => {
-                portalNoticesLoadFailed = true;
-                portalNoticesLoadPromise = null;
-                throw error;
-            });
+        const pending = request('/api/notices', {
+            ...options,
+            ...(fromNotification ? { _forceRevalidate: true, _allowCacheFallback: false } : {}),
+            _onCacheFallback: () => { usedCacheFallback = true; },
+        }).then((items) => {
+            if (generation !== portalNoticesGeneration) throw portalNoticeContextChanged();
+            if (mutationSeq !== portalNoticesMutationSeq) return appState.notices;
+            appState.notices = Array.isArray(items) ? items : [];
+            portalNoticesLoaded = true;
+            if (!usedCacheFallback) {
+                portalNoticesFetchedAt = Date.now();
+                if (fromNotification) portalNoticesNotificationLoadSucceeded = true;
+            }
+            syncEvaNoticeCount();
+            return appState.notices;
+        }).catch((error) => {
+            if (generation !== portalNoticesGeneration) throw portalNoticeContextChanged();
+            if (mutationSeq !== portalNoticesMutationSeq) return appState.notices;
+            portalNoticesLoadFailed = true;
+            throw error;
+        }).finally(() => {
+            if (portalNoticesLoadPromise === pending) portalNoticesLoadPromise = null;
+        });
+        pending.fromNotification = fromNotification;
+        portalNoticesLoadPromise = pending;
     }
     return portalNoticesLoadPromise;
+}
+
+function renderVisiblePortalNoticeHistory() {
+    const historyTab = $('notice-historyTab');
+    if (historyTab && !historyTab.hidden && !$('memberPanel')?.hidden) renderPortalNoticeHistory();
+}
+
+function revalidatePortalNotices({ reason }) {
+    if (appState.portalAuthVerified !== true) return;
+    if (reason === 'resume' && appState.essentialDataLoaded !== true) return;
+    if (reason !== 'history' && (portalNoticesLoadPromise || (portalNoticesFetchedAt > 0
+        && Date.now() - portalNoticesFetchedAt < PORTAL_NOTICES_REFRESH_MAX_AGE_MS))) return;
+    if (portalNoticesRevalidatePromise) return portalNoticesRevalidatePromise;
+
+    const generation = portalNoticesGeneration;
+    const initialLoad = portalNoticesLoadPromise;
+    const discarded = { status: 'discarded' };
+    const pending = Promise.resolve().then(async () => {
+        if (initialLoad) {
+            try { await initialLoad; } catch { /* Try a fresh request after an unsuccessful initial load. */ }
+            if (generation !== portalNoticesGeneration) return discarded;
+            if (portalNoticesFetchedAt > 0) {
+                renderVisiblePortalNoticeHistory();
+                return { status: 'success' };
+            }
+        }
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+            if (generation !== portalNoticesGeneration || appState.portalAuthVerified !== true) return discarded;
+            const mutationSeq = portalNoticesMutationSeq;
+            let items;
+            try {
+                // Keep the visible list on failure: a saved response would hide a failed refresh.
+                items = await request('/api/notices', {
+                    _forceRevalidate: true,
+                    _allowCacheFallback: false,
+                    _suppressErrorAlert: true,
+                    _requestOrigin: reason === 'history' ? 'manual' : 'automatic',
+                });
+            } catch (error) {
+                // A previous member's response must never affect the current member's view.
+                if (generation !== portalNoticesGeneration) return discarded;
+                if (mutationSeq !== portalNoticesMutationSeq || error?.portalContextChanged) continue;
+                console.warn('Portal notice refresh failed', error);
+                return { status: 'failed', noticeShown: error?.portalRetryWait?.noticeShown === true || error?.status === 401 };
+            }
+            // A read started before a save can contain data older than the local edit.
+            if (generation !== portalNoticesGeneration) return discarded;
+            if (mutationSeq !== portalNoticesMutationSeq) continue;
+            appState.notices = Array.isArray(items) ? items : [];
+            portalNoticesLoaded = true;
+            portalNoticesLoadFailed = false;
+            portalNoticesFetchedAt = Date.now();
+            const home = $('portalHomeAnnouncements');
+            if (home) renderPortalNoticeHome(home, undefined, false);
+            renderVisiblePortalNoticeHistory();
+            return { status: 'success' };
+        }
+        return discarded;
+    }).finally(() => {
+        if (portalNoticesRevalidatePromise === pending) portalNoticesRevalidatePromise = null;
+    });
+    portalNoticesRevalidatePromise = pending;
+    return pending;
+}
+
+function resetPortalNoticesForAccountChange() {
+    portalNoticesGeneration += 1;
+    portalNoticesMutationSeq = 0;
+    portalNoticesFetchedAt = 0;
+    portalNoticesLoadPromise = null;
+    portalNoticesRevalidatePromise = null;
+    portalNoticesLoaded = false;
+    portalNoticesLoadFailed = false;
+    portalNoticesNotificationLoadSucceeded = false;
+    appState.notices = [];
+    appState.selectedPortalNoticeId = null;
+    appState.noticeEditingId = null;
+    for (const id of ['noticeHistoryList', 'noticeDetailHeader', 'noticeDetailContent']) {
+        const element = $(id);
+        if (element) element.textContent = '';
+    }
+    const home = $('portalHomeAnnouncements');
+    if (home) renderPortalNoticeHome(home, undefined, false);
+    else syncEvaNoticeCount();
 }
 
 function canRegisterPortalNotice() {
@@ -352,12 +472,20 @@ function renderPortalNoticeHome(container, options = { _requestOrigin: 'automati
         if (!load && portalNoticesLoadFailed) {
             container.innerHTML = '<p class="text-danger mb-0">お知らせを取得できませんでした</p>';
         }
-        if (load) ensurePortalNoticesLoaded(options)
-            .then(() => { if (container.isConnected) renderPortalNoticeHome(container, options); })
-            .catch((error) => {
-                console.warn('Portal notice load failed', error);
-                if (container.isConnected) container.innerHTML = '<p class="text-danger mb-0">お知らせを取得できませんでした</p>';
-            });
+        if (load) {
+            const generation = portalNoticesGeneration;
+            ensurePortalNoticesLoaded(options)
+                .then(() => {
+                    if (generation === portalNoticesGeneration && container.isConnected) {
+                        renderPortalNoticeHome(container, options);
+                    }
+                })
+                .catch((error) => {
+                    if (generation !== portalNoticesGeneration) return;
+                    console.warn('Portal notice load failed', error);
+                    if (container.isConnected) container.innerHTML = '<p class="text-danger mb-0">お知らせを取得できませんでした</p>';
+                });
+        }
     } else {
         const items = sortedPortalNotices().slice(0, 5);
         if (items.length && eva) {
@@ -388,20 +516,47 @@ function renderPortalNoticeHome(container, options = { _requestOrigin: 'automati
         registerButton.onclick = canRegisterPortalNotice() ? () => openPortalNoticeForm() : null;
     }
     const historyButton = $('portalNoticeHistoryBtn');
-    if (historyButton) historyButton.onclick = openPortalNoticeHistory;
+    if (historyButton) historyButton.onclick = () => openPortalNoticeHistory();
 }
 
-async function openPortalNoticeHistory() {
-    try {
-        await ensurePortalNoticesLoaded();
-    } catch (error) {
-        console.warn('Portal notice history load failed', error);
-        showAlert('お知らせを取得できませんでした', 'danger');
-        return;
+async function openPortalNoticeHistory({ refresh = true, fromNotification = false } = {}) {
+    const generation = portalNoticesGeneration;
+    const waitedForInitialLoad = !portalNoticesLoaded;
+    if (waitedForInitialLoad) {
+        try {
+            const load = ensurePortalNoticesLoaded();
+            const retryNotificationLoad = fromNotification && portalNoticesLoadPromise?.fromNotification;
+            try {
+                await load;
+            } catch (error) {
+                if (!retryNotificationLoad || generation !== portalNoticesGeneration) throw error;
+                await ensurePortalNoticesLoaded();
+            }
+        } catch (error) {
+            if (generation !== portalNoticesGeneration) return;
+            console.warn('Portal notice history load failed', error);
+            showAlert('お知らせを取得できませんでした', 'danger');
+            return;
+        }
     }
+    if (generation !== portalNoticesGeneration) return;
     renderPortalNoticeHistory();
-    showMemberTab('notice-history', false);
+    const navigation = showMemberTab('notice-history', false, { waitForTab: true });
     window.scrollTo({ top: 0, behavior: 'auto' });
+
+    if (refresh && !(waitedForInitialLoad && portalNoticesFetchedAt > 0)
+        && !(fromNotification && portalNoticesNotificationLoadSucceeded)) {
+        void revalidatePortalNotices({ reason: 'history' })?.then((result) => {
+            if (generation !== portalNoticesGeneration) return;
+            // The tab may still be waiting on authentication when the refresh finishes.
+            if (result.status === 'success') renderPortalNoticeHistory();
+            if (result.status === 'failed' && !result.noticeShown) {
+                result.noticeShown = true;
+                showAlert('お知らせを取得できませんでした', 'warning');
+            }
+        });
+    }
+    await navigation;
 }
 
 function renderPortalNoticeHistory() {
@@ -485,6 +640,7 @@ function openPortalNoticeForm(notice = null) {
 }
 
 async function savePortalNotice() {
+    const generation = portalNoticesGeneration;
     const payload = {
         date: $('noticeDate')?.value || '',
         title: $('noticeTitle')?.value.trim() || '',
@@ -499,6 +655,8 @@ async function savePortalNotice() {
         editingId ? `/api/notices/${encodeURIComponent(editingId)}` : '/api/notices',
         jsonOptions(editingId ? 'PUT' : 'POST', payload)
     );
+    if (generation !== portalNoticesGeneration) return;
+    portalNoticesMutationSeq += 1;
     const items = [...(appState.notices || [])];
     const index = items.findIndex((item) => String(item.id) === String(updated.id));
     if (index >= 0) items[index] = updated;
@@ -513,18 +671,21 @@ async function savePortalNotice() {
 }
 
 async function deletePortalNotice(notice) {
+    const generation = portalNoticesGeneration;
     if (!canEditPortalNotice(notice)) {
         showAlert('このお知らせを削除する権限がありません', 'warning');
         return;
     }
     if (!confirmDelete()) return;
     await request(`/api/notices/${encodeURIComponent(notice.id)}`, { method: 'DELETE' });
+    if (generation !== portalNoticesGeneration) return;
+    portalNoticesMutationSeq += 1;
     appState.notices = (appState.notices || []).filter((item) => String(item.id) !== String(notice.id));
     portalNoticesLoaded = true;
     appState.selectedPortalNoticeId = null;
     renderPortalHome();
     showAlert('お知らせを削除しました', 'success');
-    if (appState.noticeDetailReturnTab === 'notice-history') openPortalNoticeHistory();
+    if (appState.noticeDetailReturnTab === 'notice-history') openPortalNoticeHistory({ refresh: false });
     else showMemberTab('member-home');
 }
 

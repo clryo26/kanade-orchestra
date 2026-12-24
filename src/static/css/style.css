@@ -1281,3 +1281,28 @@ html:not([data-portal-theme="eva"]) .recording-file-name:has(> .portal-new-row-b
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+.portal-push-resume-notice {
+    order: -1;
+    background: #fff8d8;
+    border: 1px solid #f1c40f;
+    border-radius: 8px;
+    color: #8a5d00;
+    padding: 1rem;
+    min-width: 0;
+}
+
+.portal-push-resume-notice h2 {
+    font-size: 1.05rem;
+    font-weight: 700;
+}
+
+.portal-push-resume-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.portal-push-resume-actions button {
+    min-height: 44px;
+}
