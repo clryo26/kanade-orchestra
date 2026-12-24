@@ -376,21 +376,23 @@ test('a failed notification-launch read retries as a normal initial read', async
     expect(ctx.showAlert).not.toHaveBeenCalled();
 });
 
-test.each(['resume', 'home'])('A-11: %s refreshes the initial network fallback before 60 seconds', async reason => {
+test.each([
+    ['resume', 'network'], ['resume', 'timeout'], ['home', 'network'], ['home', 'timeout'],
+])('A-11: %s refreshes the initial %s fallback before 60 seconds', async (reason, mode) => {
     let online = false;
-    const { ctx, cache, calls, dom, home } = noticesHarness({ respond: () => {
-        if (!online) throw new Error('offline');
+    const { ctx, cache, calls, dom, home } = noticesHarness({ respond: (_url, options) => {
+        if (!online) return networkResponse(mode, options);
         return jsonResponse([updated]);
     } });
     cache.set(url, { data: [original], timestamp: Date.now() - 120000, validatedAt: Date.now() - 120000 });
     ctx.renderPortalNoticeHome(home);
-    await advanceReadFailure(ctx, 'network');
+    await advanceReadFailure(ctx, mode);
     expect(dom.portalHomeNoticeList.innerHTML).toContain(original.title);
     expect(ctx.showAlert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('保存済みデータ'), 'warning');
     online = true;
     vi.advanceTimersByTime(1);
     await ctx.revalidatePortalNotices({ reason });
-    expect(calls).toHaveLength(4);
+    expect(calls).toHaveLength(mode === 'network' ? 4 : 2);
     expect(dom.portalHomeNoticeList.innerHTML).toContain(updated.title);
 });
 
@@ -449,7 +451,7 @@ test.each(['detail', 'new form', 'edit form'])('A-14: refresh preserves the open
     }
 });
 
-test('initial failures retain their display text, and registration is hidden for extras', async () => {
+test('an initial failure retains the loading and error text and leaves history closed', async () => {
     const { ctx, state, dom, home } = noticesHarness();
     state.currentUserPermission = 'エキストラ';
     ctx.request.mockRejectedValue(new Error('offline'));
@@ -460,4 +462,15 @@ test('initial failures retain their display text, and registration is hidden for
     expect(home.innerHTML).toContain('お知らせを取得できませんでした');
     expect(ctx.showAlert).toHaveBeenCalledExactlyOnceWith('お知らせを取得できませんでした', 'danger');
     expect(ctx.showMemberTab).not.toHaveBeenCalled();
+});
+
+test.each([
+    ['一般', true], ['管理者', true], ['システム管理者', true], ['エキストラ', false],
+])('the empty home keeps its text and registration access for %s', async (permission, canRegister) => {
+    const { state, dom, home, initial } = noticesHarness();
+    state.currentUserPermission = permission;
+    await initial([]);
+    expect(home.innerHTML).toContain('お知らせはまだありません');
+    expect(dom.portalNoticeRegisterBtn.hidden).toBe(!canRegister);
+    expect(typeof dom.portalNoticeRegisterBtn.onclick === 'function').toBe(canRegister);
 });

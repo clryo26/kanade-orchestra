@@ -1286,6 +1286,7 @@ test('EVA distinguishes failed notice loading from an empty received collection'
 });
 
 test('A-13: EVA notice count and rows reflect an updated server list', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(fixedToday));
   const notices = [{ id: 1, date: '2026-12-16', title: '当初の通知情報', content: '本文' }];
   const state = await prepare(page, { theme: 'eva', notices });
   await login(page);
@@ -1299,7 +1300,12 @@ test('A-13: EVA notice count and rows reflect an updated server list', async ({ 
   await page.locator('#portalNoticeHistoryBtn').click();
   await expect(page.locator('#noticeHistoryList')).toContainText('最新の通知情報');
   await expect(count).toHaveText('2件');
-  await expect(rows.getByRole('button')).toHaveText(['最新の通知情報', '追加した通知情報']);
+  // The home tab is hidden while the history tab is open.
+  await expect(rows.getByRole('button', { includeHidden: true })).toHaveText(['最新の通知情報', '追加した通知情報']);
+  await page.locator('.navbar-brand').click();
+  await expect(count).toBeVisible();
+  await expect(rows.getByRole('button', { name: '最新の通知情報' })).toBeVisible();
+  await expect(rows.getByRole('button', { name: '追加した通知情報' })).toBeVisible();
   expect(state.apiRequests.filter(request => request === 'GET /api/notices')).toHaveLength(2);
 });
 
