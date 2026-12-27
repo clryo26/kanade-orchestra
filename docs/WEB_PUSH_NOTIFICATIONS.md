@@ -35,6 +35,7 @@ Worker配信はルートスコープ、JavaScript MIME、`Cache-Control: no-stor
 | promotions | 宣伝 | promotion_service.mutate | 新規・実変更（操作IDの再送では通知しない） | member-promotion |
 | events | イベント調整 | event_service.create_event | 新規のみ | member-event |
 | maintenance | メンテナンス情報 | announcement_service.create_announcement | 新規のみ | maintenance-history |
+| password_resets | パスワードリセットの依頼 | password_reset_service.request_reset | 新規・再依頼。団員と団体の上限内 | admin-member |
 | improvements | 改善要望受付 | improvement_suggestion_serviceの団員・管理者向けcreate | 新規のみ | system-improvement-suggestion |
 | bowings | ボウイング | bowing_operations の成功記録を起点とする通知走査 | 登録・差し替えを集約 | member-bowing |
 
@@ -47,7 +48,13 @@ Worker配信はルートスコープ、JavaScript MIME、`Cache-Control: no-stor
 更新時刻だけの差、時刻表記の差（13:00/13:00:00）、保存されない追加項目は通知対象にしない。
 保存失敗・削除・その他種別の更新ではイベントを作成しない。
 GCSアップロードセッションの発行だけでは通知せず、オブジェクト検証とメタデータ保存後に通知する。
-既存8種類の通知本文には保存結果の日付と種別を使う。ボウイングの本文には曲名（60文字まで）、パート、追加・差し替えの区別、件数を含める。通知に自由記述本文・登録者名・保存先・認証情報は含めない。
+既存8種類の通知本文には保存結果の日付と種別を使う。ボウイングの本文には曲名（60文字まで）、パート、追加・差し替えの区別、件数を含める。自由記述本文・保存先・認証情報は配信しない。
+
+`password_resets` だけは依頼者の名前とパートを含める。題名は「パスワードリセットの依頼」、本文は「○○さん（パート）から依頼が届きました。」。
+配信先と通知設定の表示・更新はシステム管理者に限る。タップすると権限を確認して団員情報を開く。
+団員IDは通知回数を数えるために保存側の `audience` に入れ、配信前に除く。
+依頼確定後に別トランザクションで団体ごとのロックを取り、直近30分で同じ団員のイベントが0件、直近1時間で団体のイベントが20件未満の場合に登録する。
+依頼日時を通知の版にし、取消後の再依頼は日時で区別する。配信予約や通知登録に失敗しても依頼は有効。
 
 ## DBとAPI
 

@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from ..core.auth_dependencies import get_device_auth
 from ..repositories.notification_repository import NotificationRepository
 from ..services import notification_service as service
-from ..services.notification_types import DEFAULT_PREFERENCES, NOTIFICATION_TYPES
+from ..services.notification_types import DEFAULT_PREFERENCES, NOTIFICATION_TYPES, SYSTEM_ADMIN_TYPES
 
 
 def no_store(response: Response) -> None:
@@ -50,7 +50,7 @@ def settings(device: dict[str, Any] = Depends(get_device_auth)):
     preferences = {**DEFAULT_PREFERENCES, **_repo.preferences(org, member_id)}
     categories = dict(NOTIFICATION_TYPES)
     if device.get("permission") != "システム管理者":
-        categories.pop("improvements")
+        categories = {key: value for key, value in categories.items() if key not in SYSTEM_ADMIN_TYPES}
     service.schedule_retry_scan()
     return {
         "preferences": {key: preferences[key] for key in categories},
@@ -69,13 +69,13 @@ def save_settings(body: PreferencesInput, device: dict[str, Any] = Depends(get_d
     patch = {key: value for key, value in body.preferences.items() if key not in {"recordings", "sheets"}}
     if set(patch) - set(NOTIFICATION_TYPES):
         raise HTTPException(422, "通知種別が不正です")
-    if "improvements" in body.preferences and device.get("permission") != "システム管理者":
+    if SYSTEM_ADMIN_TYPES.intersection(patch) and device.get("permission") != "システム管理者":
         raise HTTPException(403, "システム管理者権限が必要です")
     _repo.preferences(org, member_id)
     stored = _repo.save_preferences(org, member_id, patch)
     result = {key: stored.get(key, default) for key, default in DEFAULT_PREFERENCES.items()}
     if device.get("permission") != "システム管理者":
-        result = {key: value for key, value in result.items() if key != "improvements"}
+        result = {key: value for key, value in result.items() if key not in SYSTEM_ADMIN_TYPES}
     return {"preferences": result}
 
 

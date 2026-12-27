@@ -12,7 +12,7 @@ function settingsContext({ target = '', permission = '一般', verified = true, 
     const sandbox = {
         window, URL, navigator: { userAgent: ios ? 'iPhone' : 'Chrome', serviceWorker: {} },
         document: { getElementById: vi.fn(), querySelector: vi.fn(() => ({ click: vi.fn() })) },
-        showMemberTab: vi.fn(), openPortalNoticeHistory: vi.fn(), openMaintenanceHistory: vi.fn(), showSystemPanel: vi.fn(),
+        showMemberTab: vi.fn(), openPortalNoticeHistory: vi.fn(), openMaintenanceHistory: vi.fn(), showSystemPanel: vi.fn(), showAdminPanel: vi.fn(), switchTab: vi.fn(),
         localStorage: { getItem: vi.fn(), removeItem: vi.fn(), setItem: vi.fn() }
     };
     vm.createContext(sandbox);
@@ -89,6 +89,36 @@ describe('notification target routing', () => {
         const ctx = settingsContext({ target: 'system-improvement-suggestion', permission: 'システム管理者' });
         await ctx.window.PortalNotifications.restoreTarget();
         expect(ctx.showSystemPanel).toHaveBeenCalledOnce();
+    });
+    it.each(['管理者', 'システム管理者'])('opens member administration for %s', async (permission) => {
+        const ctx = settingsContext({ target: 'admin-member', permission });
+        ctx.document.getElementById.mockReturnValue({ hidden: false });
+        await ctx.window.PortalNotifications.restoreTarget();
+        expect(ctx.showAdminPanel).toHaveBeenCalledOnce();
+        expect(ctx.switchTab).toHaveBeenCalledWith('adminPanel', 'member');
+    });
+    it('rejects member administration for a general member', async () => {
+        const ctx = settingsContext({ target: 'admin-member' });
+        await ctx.window.PortalNotifications.restoreTarget();
+        expect(ctx.showAdminPanel).not.toHaveBeenCalled();
+        expect(ctx.switchTab).not.toHaveBeenCalled();
+    });
+    it.each(['一般', '管理者', 'システム管理者'])('filters password reset settings for %s', async permission => {
+        const ctx = settingsContext({ permission });
+        const elements = Object.fromEntries(['notificationSettingsTab', 'notificationCategories', 'notificationSaveBtn',
+            'notificationEnableBtn', 'notificationDisableBtn', 'notificationStatus'].map(id => [id, {
+            replaceChildren: vi.fn(), append: vi.fn(),
+        }]));
+        ctx.document.getElementById.mockImplementation(id => elements[id]);
+        ctx.document.createElement = () => ({ dataset: {}, append(...children) { this.children = children; } });
+        ctx.request = vi.fn().mockResolvedValue({
+            categories: { notices: 'お知らせ', password_resets: 'パスワードリセットの依頼' },
+            preferences: { notices: true, password_resets: true },
+        });
+        await ctx.window.PortalNotifications.render();
+        const controls = elements.notificationCategories.append.mock.calls.map(([row]) => row.children[0].id);
+        expect(controls).toEqual(permission === 'システム管理者'
+            ? ['notification-notices', 'notification-password_resets'] : ['notification-notices']);
     });
     it('explains the iPhone Home Screen requirement', () => {
         expect(settingsContext({ ios: true }).window.PortalNotifications.capabilities()).toContain('ホーム画面');

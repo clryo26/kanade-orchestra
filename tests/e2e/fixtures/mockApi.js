@@ -42,6 +42,7 @@ async function fulfillJson(route, payload, status = 200) {
 
 async function installPortalApiMocks(page, options = {}) {
   const permission = options.permission || '一般';
+  const recovery = options.passwordReset || {};
   const bootstrapData = deepMerge(JSON.parse(JSON.stringify(BOOTSTRAP_DATA)), options.bootstrapOverrides || {});
 
   await page.route('**/api/**', async (route) => {
@@ -67,6 +68,29 @@ async function installPortalApiMocks(page, options = {}) {
 
     if (path === '/api/auth/portal-login' && method === 'POST') {
       return fulfillJson(route, authResponse(permission));
+    }
+
+    if (path === '/api/auth/password-reset/status') {
+      return fulfillJson(route, recovery.status?.(request.postDataJSON()) || { state: 'none', requests_available: true });
+    }
+
+    if (path === '/api/auth/password-reset/requests') {
+      return fulfillJson(route, method === 'GET'
+        ? { available: true, requests: recovery.list?.() || [] }
+        : recovery.submit?.(request.postDataJSON()) || { state: 'requested', requests_available: true });
+    }
+
+    if (path === '/api/auth/password-reset/complete') {
+      recovery.complete?.(request.postDataJSON());
+      return fulfillJson(route, authResponse(permission));
+    }
+
+    if (/^\/api\/members\/\d+\/reset-password$/.test(path)) {
+      return fulfillJson(route, recovery.approve?.(request.postDataJSON()) || {});
+    }
+
+    if (/^\/api\/members\/\d+$/.test(path) && method === 'GET' && recovery.list) {
+      return fulfillJson(route, (bootstrapData.members || []).find(member => String(member.id) === path.split('/').at(-1)) || {});
     }
 
     if (path.startsWith('/api/auth/devices/')) {

@@ -1306,3 +1306,43 @@ html:not([data-portal-theme="eva"]) .recording-file-name:has(> .portal-new-row-b
 .portal-push-resume-actions button {
     min-height: 44px;
 }
+
+/* Password recovery */
+.member-reset-badge,
+.member-reset-request {
+    background-color: #fff8d8;
+    border: 1px solid #f1c40f;
+    color: #5f4100;
+}
+.member-reset-request,
+.member-reset-success {
+    border-radius: .375rem;
+    padding: .75rem;
+    overflow-wrap: anywhere;
+}
+.member-reset-request-list {
+    display: grid;
+    gap: .375rem;
+}
+.member-reset-request-list label {
+    display: flex;
+    align-items: baseline;
+    gap: .5rem;
+}
+.member-reset-success {
+    background-color: #e6f4ea;
+    border: 1px solid #2f855a;
+    color: #1d5c3b;
+}
+#resetMemberPasswordBtn[aria-disabled="true"] {
+    opacity: .65;
+}
+#portalPasswordResetView .btn {
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+html[data-portal-theme="eva"] .badge.member-reset-badge {
+    background: #fff8d8 !important;
+    border-color: #f1c40f !important;
+    color: #5f4100 !important;
+}

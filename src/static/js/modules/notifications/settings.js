@@ -19,9 +19,11 @@
     let resumeSettings = null;
     let resumeNoticeDismissed = false;
     const targets = new Set(['notice-history', 'member-schedule', 'member-practice-instruction', 'member-piece-info',
-        'member-promotion', 'member-event', 'maintenance-history', 'system-improvement-suggestion', 'member-bowing',
+        'member-promotion', 'member-event', 'maintenance-history', 'system-improvement-suggestion', 'member-bowing', 'admin-member',
         // Already delivered notifications remain usable; the server no longer sends these categories.
         'member-recording', 'member-sheet']);
+
+    const systemAdminTypes = new Set(['improvements', 'password_resets']);
 
     function capabilities() {
         const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -87,7 +89,7 @@
             if (version !== renderVersion || memberId !== state().currentUserMemberId) return;
             savedSettings = result;
             for (const [key, label] of Object.entries(result.categories)) {
-                if (key === 'improvements' && state().currentUserPermission !== 'システム管理者') continue;
+                if (systemAdminTypes.has(key) && state().currentUserPermission !== 'システム管理者') continue;
                 const row = document.createElement('div');
                 row.className = 'form-check form-switch mb-3';
                 const input = document.createElement('input');
@@ -475,7 +477,15 @@
         if (!target || !state().portalAuthVerified || !targets.has(target)) return;
         // Recheck current account access; an external URL can never become a navigation target.
         if (target === 'member-event' && state().currentUserPermission === 'エキストラ') return;
-        if (target === 'system-improvement-suggestion') {
+        if (target === 'admin-member') {
+            if (!['管理者', 'システム管理者'].includes(state().currentUserPermission)) return;
+            const { portalAuthTransition, portalAuthGeneration } = state();
+            await showAdminPanel();
+            if (portalAuthTransition !== state().portalAuthTransition || portalAuthGeneration !== state().portalAuthGeneration
+                || !state().portalAuthVerified || !['管理者', 'システム管理者'].includes(state().currentUserPermission)
+                || document.getElementById('adminPanel')?.hidden !== false) return;
+            await switchTab('adminPanel', 'member');
+        } else if (target === 'system-improvement-suggestion') {
             if (state().currentUserPermission !== 'システム管理者') return;
             await showSystemPanel();
             const button = document.querySelector('[data-tab="system-improvement-suggestion"]');

@@ -20,7 +20,7 @@ from ..core.tenant_context import get_current_tenant_id
 from ..repositories.db_row_repository import db_item_value, db_json_value, db_write_value
 from ..utils.datetime_utils import format_instant, instant_or_none
 from ..repositories.notification_repository import NotificationRepository
-from .notification_types import NOTIFICATION_TYPES
+from .notification_types import NOTIFICATION_TYPES, SYSTEM_ADMIN_TYPES
 
 logger = logging.getLogger(__name__)
 _repo = NotificationRepository()
@@ -160,6 +160,9 @@ def emit(kind: str, item: dict[str, Any], operation: str = "created", *, cursor=
         payload = {"title": title, "body": body, "target": target, "tag": event_id}
         if kind == "bowings":
             payload.update(_bowing_payload(item), title=label)
+        if kind == "password_resets":
+            payload.update(title=label, body=f'{item["member_name"]}さん（{item["member_part"]}）から依頼が届きました。',
+                           audience={"member_id": item["member_id"]})
         if cursor is not None:
             _repo.enqueue(event_id, org, kind, payload, cursor=cursor)
             return
@@ -182,7 +185,7 @@ def eligible(recipient: dict[str, Any], kind: str, audience: dict[str, Any] | No
         return False
     if permission not in {"一般", "管理者", "システム管理者", "エキストラ"}:
         return False
-    if kind == "improvements":
+    if kind in SYSTEM_ADMIN_TYPES:
         return permission == "システム管理者"
     if kind == "bowings":
         from .bowing_service import notification_parts

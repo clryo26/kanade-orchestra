@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Protocol, cast
 
-from fastapi import APIRouter, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict
 
 from .auth_helpers import (
@@ -12,8 +12,16 @@ from .auth_helpers import (
     member_display_name,
     member_part,
 )
-from .core.auth_dependencies import get_device_auth
-from .models.schemas import MemberPasswordSetupRequest, PortalLoginRequest
+from .core.auth_dependencies import get_admin_device_auth, get_device_auth
+from .core.http_cache import PasswordResetRoute
+from .models.schemas import (
+    MemberPasswordSetupRequest,
+    PasswordResetCompletion,
+    PasswordResetStatusRequest,
+    PasswordResetSubmission,
+    PortalLoginRequest,
+)
+from .services import password_reset_service as reset_service
 from .services.auth_session_fallback import fallback_auth_device, forget_auth_device, remember_auth_device
 from .services.auth_session_fallback import list_fallback_auth_devices
 from .services.auth_service import normalized_permission
@@ -22,6 +30,7 @@ from .services.user_theme_service import save_device_theme, theme_for_device
 from .utils.datetime_utils import format_instant, instant_sort_key, jst_now
 
 router = APIRouter(prefix="/api/auth")
+reset_router = APIRouter(prefix="/password-reset", route_class=PasswordResetRoute)
 
 
 class AuthPersistenceGateway(Protocol):
@@ -146,22 +155,27 @@ async def portal_login(login: PortalLoginRequest, request: Request) -> dict[str,
             # Row-level and conditional (JST spec R05/R08, N04): only this
             # member's password column, and only while it still holds the
             # value that was verified. Other members' rows are never rewritten.
-            persistence_api().row_store().update_columns(
+            migrated = persistence_api().row_store().update_columns(
                 "members",
                 member.get("id"),
                 {"password": hash_password(login.password)},
                 where={"password": member_password},
             )
+            if migrated is not None:
+                member_password = str(migrated.get("password") or "")
+    device_id = reset_service.device_id(login.device_id)
+    if not member.get("hidden_user"):
+        reset_service.confirm_login(lambda: persistence_api().row_store(), member["id"], member_password, login.password)
+    return login_with_device(login_device_payload(member, device_id, login.device_name,
+                                                   login.user_agent or request.headers.get("user-agent", "")))
 
-    device_id = login.device_id.strip()
-    if not device_id:
-        raise HTTPException(status_code=400, detail="device_id is required")
 
+def login_device_payload(member: dict[str, Any], device_id: str, device_name: str, user_agent: str) -> dict[str, Any]:
     # Aware app time for the fallback path; the DB row is stamped from the DB clock.
     now = format_instant(jst_now())
-    payload = {
+    return {
         "device_id": device_id,
-        "device_name": login.device_name or "Unknown device",
+        "device_name": device_name or "Unknown device",
         "member_id": member.get("id"),
         "member_name": member_display_name(member),
         "member_part": member_part(member),
@@ -170,19 +184,23 @@ async def portal_login(login: PortalLoginRequest, request: Request) -> dict[str,
         "is_recording_manager": bool(member.get("is_recording_manager")),
         "is_sheet_manager": bool(member.get("is_sheet_manager")),
         "hidden_user": bool(member.get("hidden_user")),
-        "user_agent": login.user_agent or request.headers.get("user-agent", ""),
+        "user_agent": user_agent,
         "authenticated_at": now,
         "last_seen_at": now,
     }
+
+
+def login_with_device(payload: dict[str, Any], *, saved: bool = False) -> dict[str, Any]:
     used_fallback_session = False
-    try:
-        payload = save_auth_device(payload, login=True)
-    except Exception:
-        remember_auth_device(payload)
-        used_fallback_session = True
+    if not saved:
+        try:
+            payload = save_auth_device(payload, login=True)
+        except Exception:
+            remember_auth_device(payload)
+            used_fallback_session = True
     return {
         "authenticated": True,
-        "device_id": device_id,
+        "device_id": payload["device_id"],
         "member_id": payload["member_id"],
         "member_name": payload["member_name"],
         "member_part": payload["member_part"],
@@ -209,15 +227,45 @@ async def set_member_password(payload: MemberPasswordSetupRequest) -> dict[str, 
     if member.get("password"):
         raise HTTPException(status_code=409, detail="Member password is already set")
     # Conditional row update: a password set concurrently is not overwritten.
-    saved = persistence_api().row_store().update_columns(
-        "members",
-        member.get("id"),
-        {"password": hash_password(password)},
-        where={"password": member.get("password")},
+    saved = reset_service.setup_password(
+        persistence_api().row_store(), member["id"], member.get("password"), hash_password(password),
     )
     if saved is None:
         raise HTTPException(status_code=409, detail="Member password is already set")
     return {"password_registered": True, "member_id": member.get("id")}
+
+
+@reset_router.post("/status")
+def password_reset_status(payload: PasswordResetStatusRequest) -> dict[str, Any]:
+    return reset_service.status(persistence_api().row_store(), reset_service.device_id(payload.device_id))
+
+
+@reset_router.post("/requests")
+def submit_password_reset(payload: PasswordResetSubmission, request: Request) -> dict[str, Any]:
+    return reset_service.request_reset(
+        persistence_api().row_store(), reset_service.device_id(payload.device_id), payload.name, payload.part,
+        payload.user_agent or request.headers.get("user-agent", ""),
+    )
+
+
+@reset_router.post("/complete")
+def complete_password_reset(payload: PasswordResetCompletion, request: Request) -> dict[str, Any]:
+    key = reset_service.device_id(payload.device_id)
+    device, saved = reset_service.complete(
+        persistence_api().row_store(), key, payload.method, payload.version, payload.password,
+        lambda member: login_device_payload(
+            member, key, payload.device_name, payload.user_agent or request.headers.get("user-agent", ""),
+        ),
+    )
+    return login_with_device(device, saved=saved)
+
+
+@reset_router.get("/requests")
+def list_password_resets(_admin: dict[str, Any] = Depends(get_admin_device_auth)) -> dict[str, Any]:
+    return reset_service.list_requests(persistence_api().row_store())
+
+
+router.include_router(reset_router)
 
 
 class ThemeUpdate(BaseModel):

@@ -37,6 +37,7 @@ async function selectMember(id) {
     if ($('memberPastOrchestras')) $('memberPastOrchestras').value = detail.past_orchestras || '';
     $('memberComment').value = detail.comment || '';
     syncMemberPermissionFields();
+    renderAdminPasswordResetDetail();
 }
 
 function clearMemberForm() {
@@ -61,6 +62,40 @@ function clearMemberForm() {
     if ($('memberPastOrchestras')) $('memberPastOrchestras').value = '';
     $('memberComment').value = '';
     syncMemberPermissionFields();
+    renderAdminPasswordResetDetail();
+}
+
+function renderAdminPasswordResetDetail() {
+    const detail = $('memberResetRequestDetail');
+    if (!detail || typeof currentAdminPasswordResetRequests !== 'function') return;
+    const rows = currentAdminPasswordResetRequests().filter(row => String(row.member_id) === $('memberId')?.value);
+    const success = $('memberResetSuccess');
+    if (success) success.hidden = true;
+    const reset = $('resetMemberPasswordBtn');
+    reset?.removeAttribute('aria-disabled');
+    detail.replaceChildren();
+    detail.hidden = !rows.length;
+    if (!rows.length) return;
+    const title = document.createElement('strong');
+    title.textContent = 'リセットの依頼あり';
+    detail.append(title);
+    const list = document.createElement('div');
+    list.className = 'member-reset-request-list';
+    detail.append(list);
+    for (const row of rows) {
+        const label = document.createElement(rows.length > 1 ? 'label' : 'div');
+        if (rows.length > 1) {
+            const input = document.createElement('input');
+            input.type = 'radio';
+            input.name = 'member-password-reset-request';
+            input.value = String(row.id);
+            input.addEventListener('change', () => reset?.removeAttribute('aria-disabled'));
+            label.append(input);
+        }
+        label.append(`${formatDateTimeLabel(row.requested_at)}　${row.device_type}`);
+        list.append(label);
+    }
+    if (rows.length > 1) reset?.setAttribute('aria-disabled', 'true');
 }
 
 function syncMemberPermissionFields() {

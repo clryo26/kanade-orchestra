@@ -12,6 +12,7 @@ EXCLUDED_DB_TABLES = (
     "portal_data_generation",
     "portal_collection_versions",
     "auth_devices",
+    "password_reset_requests",
     "access_logs",
     "audit_logs",
     "portal_json_collections",

@@ -39,6 +39,7 @@ async function _runAuthAndStart(options = {}) {
         } else if (authResult.status === 'unauthenticated') {
             showPortalLogin();
             loadPartSettingsForLogin(options);
+            if (typeof checkPortalPasswordResetOnStartup === 'function') checkPortalPasswordResetOnStartup();
             if (window.portalStartup) window.portalStartup.ready();
         } else {
             // unavailable: 通信不可のためログイン画面へ移行
@@ -96,6 +97,7 @@ async function syncPortalSessionOnResume() {
             : await isPortalAuthenticated({ forceVerify: true, _requestOrigin: 'automatic' });
 
         if (authResult.status === 'authenticated') {
+            if (typeof currentAdminPasswordResetRequests === 'function') currentAdminPasswordResetRequests();
             if (typeof revalidatePortalNotices === 'function') void revalidatePortalNotices({ reason: 'resume' });
             if (appState.portalAuthVerified && (!essentialDataIsFresh || appState.essentialDataLoaded !== true)) {
                 await loadEssentialData({ _requestOrigin: 'automatic' });
@@ -176,13 +178,20 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
+            if (typeof checkPortalPasswordResetOnResume === 'function') checkPortalPasswordResetOnResume();
             syncPortalSessionOnResume();
         }
     });
     window.addEventListener('offline', () => {
         portalWasOffline = true;
     });
-    window.addEventListener('pageshow', () => { refreshPortalCalendarDay(); syncPortalSessionOnResume(); });
+    window.addEventListener('pageshow', (event) => {
+        if (event.persisted && document.visibilityState === 'visible' && typeof checkPortalPasswordResetOnResume === 'function') {
+            checkPortalPasswordResetOnResume();
+        }
+        refreshPortalCalendarDay();
+        syncPortalSessionOnResume();
+    });
     // A visible page also crosses midnight without a lifecycle event.
     window.setInterval(refreshPortalCalendarDay, 30000);
     window.addEventListener('online', () => {

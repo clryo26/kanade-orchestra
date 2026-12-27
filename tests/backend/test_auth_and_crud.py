@@ -616,6 +616,7 @@ def test_member_password_reset_clears_hash_and_requires_setup(
     )
 
     assert reset.status_code == 200
+    assert reset.headers["cache-control"] == "no-store"
     assert reset.json()["password"] == ""
     assert reset.json()["password_set"] is False
     assert backend_env.load_json_data("members")[0]["password"] == ""
@@ -634,6 +635,19 @@ def test_member_password_reset_clears_hash_and_requires_setup(
     assert login.status_code == 200
     assert login.json()["authenticated"] is False
     assert login.json()["needs_password_setup"] is True
+    setup = client.post("/api/auth/member-password", json={
+        "name": "奏次郎", "part": "Cl", "password": "after-reset",
+    })
+    assert setup.status_code == 200
+    assert setup.json() == {"password_registered": True, "member_id": 1}
+    assert client.post("/api/auth/member-password", json={
+        "name": "奏次郎", "part": "Cl", "password": "replacement",
+    }).status_code == 409
+    login = client.post("/api/auth/portal-login", json={
+        "name": "奏次郎", "part": "Cl", "password": "after-reset", "device_id": "after-reset-device",
+    })
+    assert login.status_code == 200 and login.json()["authenticated"] is True
+
 
 def test_recording_delete_forbidden_for_general(client, seed_device_fn):
     seed_device_fn(device_id="dev-general", permission="一般")

@@ -3,15 +3,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
-    from ..repositories.db_item_repository import ListRowStore, PostgresRowStore
+    from ..repositories.db_item_repository import ListRowStore
 
 from fastapi import HTTPException, UploadFile
 from fastapi.responses import Response
 
 from ..models.schemas import Member
+from ..repositories.db_item_repository import PostgresRowStore
 from ..repositories.member_repository import MemberRepository
 from . import portal_file_asset_service as file_assets
-from . import member_photo_service
+from . import member_photo_service, password_reset_service
 from ..utils.datetime_utils import require_input_dates
 from ..utils.concurrency import ensure_expected_updated_at
 from .auth_service import (
@@ -171,7 +172,13 @@ async def _update_with_photo(
             updated["photo_url"] = latest.get("photo_url") or ""
             return updated
 
-        return public_member_payload(_repo.update(member_id, keep_photo))
+        store = _store()
+        if not isinstance(store, PostgresRowStore) or view_scope != "admin":
+            return public_member_payload(_repo.update(member_id, keep_photo))
+        return public_member_payload(store._run(None, lambda ctx: store.update(
+            "members", member_id, lambda latest: _cancel_if_password_changed(ctx, latest, keep_photo(latest)),
+            ctx=ctx,
+        )))
     file = await _photo_file(source)
 
     def validate(tx: Any) -> None:
@@ -189,7 +196,7 @@ async def _update_with_photo(
                 updated["photo_url"] = ""
             else:
                 updated["photo_url"] = latest.get("photo_url") or ""
-            return updated
+            return _cancel_if_password_changed(tx.ctx, latest, updated)
 
         saved = _store().update("members", member_id, with_photo, expected_updated_at=member_payload.get("expected_updated_at"), ctx=tx.ctx)
         if action == "replace":
@@ -274,13 +281,15 @@ async def update_member_profile(
     )
 
 
-def reset_member_password(member_id: int) -> dict[str, Any]:
-    def _mutate(current: dict[str, Any]) -> dict[str, Any]:
-        updated = dict(current)
-        updated["password"] = ""
-        return updated
+def _cancel_if_password_changed(ctx: Any, current: dict[str, Any], updated: dict[str, Any]) -> dict[str, Any]:
+    if (current.get("password") or "") != (updated.get("password") or ""):
+        password_reset_service.cancel_member(ctx, current["id"])
+    return updated
 
-    updated = _repo.update(member_id, _mutate)
+
+def reset_member_password(member_id: int, request_id: int | None = None,
+                          requested_at: str | None = None) -> dict[str, Any]:
+    updated = password_reset_service.approve_or_reset(_store(), member_id, request_id, requested_at)
     return public_member_payload(updated)
 
 
@@ -296,7 +305,8 @@ async def delete_member(member_id: int, *, device: dict[str, Any] | None = None,
                 raise HTTPException(status_code=404, detail="Data not found")
 
         def apply(tx: Any, applied: Any) -> tuple[int, dict[str, Any]]:
-            _store().delete("members", member_id, lambda current: None, ctx=tx.ctx)
+            _store().delete("members", member_id,
+                            lambda _: password_reset_service.cancel_member(tx.ctx, member_id), ctx=tx.ctx)
             applied.retire_reference(tx, member_id)
             return 200, {"message": "Deleted"}
 
@@ -312,7 +322,13 @@ async def delete_member(member_id: int, *, device: dict[str, Any] | None = None,
         if status != 200:
             return result
     else:
-        _repo.delete(member_id)
+        store = _store()
+        if isinstance(store, PostgresRowStore):
+            store._run(None, lambda ctx: store.delete(
+                "members", member_id, lambda _: password_reset_service.cancel_member(ctx, member_id), ctx=ctx,
+            ))
+        else:
+            _repo.delete(member_id)
     # The tuner history of this member is revoked and deleted (the DB trigger
     # does the same; this call covers databases where it is missing).
     from .tuner_service import revoke_member
