@@ -68,8 +68,11 @@ test('C makes a request, resumes after approval, and completes on the same devic
   await page.goto('/');
   await fillLogin(page);
   await page.getByRole('button', { name: 'パスワードを忘れた方' }).click();
+  const requestView = page.locator('#portalPasswordResetView');
+  await expect(page.getByRole('heading', { name: 'パスワードを忘れた方', exact: true })).toBeVisible();
+  await expect(requestView.getByLabel('名前', { exact: true }).and(page.locator('#portalResetName'))).toHaveValue('団員テスト');
+  await expect(requestView.getByLabel('パート', { exact: true }).and(page.locator('#portalResetPart'))).toHaveValue('Violin');
   await expect(page.getByText('この端末では確認できないため、管理者にリセットを依頼します。')).toBeVisible();
-  await expect(page.locator('#portalResetName')).toHaveValue('団員テスト');
   await page.getByRole('button', { name: '管理者にリセットを依頼する' }).click();
   await expect(page.getByRole('heading', { name: '依頼しました' })).toBeVisible();
   await expect(page.getByText('管理者がリセットすると、この端末で新しいパスワードを決められます。')).toBeVisible();
