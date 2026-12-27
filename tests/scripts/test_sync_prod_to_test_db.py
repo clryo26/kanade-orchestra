@@ -103,6 +103,7 @@ def test_approved_table_policy_is_used_without_expansion() -> None:
     assert set(TARGET_DB_TABLES).isdisjoint(EXCLUDED_DB_TABLES)
     assert "members" in TARGET_DB_TABLES
     assert "auth_devices" in EXCLUDED_DB_TABLES
+    assert "password_reset_requests" in EXCLUDED_DB_TABLES
     assert "access_logs" in EXCLUDED_DB_TABLES
     assert "audit_logs" in EXCLUDED_DB_TABLES
     assert "portal_json_collections" in EXCLUDED_DB_TABLES

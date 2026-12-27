@@ -10,6 +10,7 @@ function joinedAtMonthLabel(value) {
 }
 
 function renderMembers(options = {}) {
+    const requests = typeof currentAdminPasswordResetRequests === 'function' ? currentAdminPasswordResetRequests() : [];
     const list = $('memberListItems');
     if (list) {
         list.innerHTML = emptyText(appState.members, '団員情報はまだありません');
@@ -21,6 +22,7 @@ function renderMembers(options = {}) {
                 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
                     <strong>${escapeHtml(memberDisplayName(member))}</strong>
                     <span class="d-flex flex-wrap gap-2">
+                        ${requests.some(row => String(row.member_id) === String(member.id)) ? '<span class="badge member-reset-badge">リセットの依頼あり</span>' : ''}
                         <span class="badge text-bg-secondary">${escapeHtml(member.permission || '一般')}</span>
                         ${member.permission === 'エキストラ' ? `<span class="badge text-bg-info">利用終了: ${escapeHtml(member.system_access_until || '未設定')}</span>` : ''}
                         <span class="badge ${member.password_set ? 'text-bg-success' : 'text-bg-warning'}">パスワード: ${member.password_set ? '設定済み' : '未設定'}</span>

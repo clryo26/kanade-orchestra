@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -191,6 +191,29 @@ class MemberPasswordSetupRequest(BaseModel):
     name: str
     part: str = ""
     password: str
+
+
+class PasswordResetStatusRequest(BaseModel):
+    device_id: str
+
+
+class PasswordResetSubmission(PasswordResetStatusRequest):
+    name: str
+    part: str = ""
+    user_agent: str = ""
+
+
+class PasswordResetCompletion(PasswordResetStatusRequest):
+    method: Literal["device", "request"]
+    version: str
+    password: str
+    device_name: str = ""
+    user_agent: str = ""
+
+
+class PasswordResetApproval(BaseModel):
+    request_id: int | None = None
+    requested_at: str | None = None
 
 
 class ExtraUpsertRequest(BaseModel):

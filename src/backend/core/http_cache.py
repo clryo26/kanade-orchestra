@@ -6,14 +6,18 @@ shortcuts belong to stage 3; the route wrapper must preserve existing bodies.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 
-from fastapi import Request
+from fastapi import HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from .tenant_context import get_current_tenant_id
-from ..utils.datetime_utils import API_DATETIME_FORMAT_VERSION
+from ..utils.datetime_utils import API_DATETIME_FORMAT_VERSION, FutureVersionAnomaly, InvalidDateTimeValue
+
+logger = logging.getLogger(__name__)
 
 LIST_CACHE_PATHS = frozenset({
     "/api/performances", "/api/schedules", "/api/announcements", "/api/events", "/api/members",
@@ -85,7 +89,42 @@ class PortalCacheRoute(APIRoute):
         return handler
 
 
+class PasswordResetRoute(APIRoute):
+    def get_route_handler(self):
+        original = super().get_route_handler()
+
+        async def handler(request: Request) -> Response:
+            headers = {"Cache-Control": "no-store"}
+            try:
+                response = await original(request)
+            except HTTPException as exc:
+                logger.info("password reset %s %s", self.name, type(exc).__name__)
+                exc.headers = {**(exc.headers or {}), **headers}
+                raise
+            except (RequestValidationError, InvalidDateTimeValue, FutureVersionAnomaly) as exc:
+                logger.info("password reset %s %s", self.name, type(exc).__name__)
+                if isinstance(exc, InvalidDateTimeValue):
+                    return JSONResponse({"detail": f"{exc.field}: {exc.reason}"}, status_code=422, headers=headers)
+                if isinstance(exc, FutureVersionAnomaly):
+                    return JSONResponse(
+                        {"detail": {"code": "version_clock_anomaly", "message": "保存できませんでした。管理者に連絡してください"}},
+                        status_code=503, headers=headers,
+                    )
+                return JSONResponse({"detail": "入力内容を確認してください。"}, status_code=422, headers=headers)
+            except Exception as exc:
+                logger.warning("password reset %s %s", self.name, type(exc).__name__)
+                return JSONResponse(
+                    {"detail": "現在、パスワードを再設定できません。もう一度お試しください。"},
+                    status_code=503, headers=headers,
+                )
+            response.headers.update(headers)
+            return response
+
+        return handler
+
+
 def no_store_api(path: str) -> bool:
-    return (path.startswith("/api/auth/") or path == "/api/bootstrap" or path == "/api/portal-file-actor"
+    return (path.startswith("/api/auth/") or re.fullmatch(r"/api/members/[^/]+/reset-password", path) is not None
+            or path == "/api/bootstrap" or path == "/api/portal-file-actor"
             or path.startswith("/api/portal-file-operations/") or path == "/api/extra/promotions"
             or path.startswith("/api/extra/promotions/") or path.startswith("/api/promotions/operations/"))

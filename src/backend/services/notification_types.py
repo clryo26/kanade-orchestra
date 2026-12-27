@@ -9,8 +9,11 @@ NOTIFICATION_TYPES = {
     "promotions": ("宣伝", "member-promotion"),
     "events": ("イベント調整", "member-event"),
     "maintenance": ("メンテナンス情報", "maintenance-history"),
+    "password_resets": ("パスワードリセットの依頼", "admin-member"),
     "improvements": ("改善要望受付", "system-improvement-suggestion"),
     "bowings": ("ボウイング", "member-bowing"),
 }
+
+SYSTEM_ADMIN_TYPES = frozenset({"improvements", "password_resets"})
 
 DEFAULT_PREFERENCES = dict.fromkeys(NOTIFICATION_TYPES, True)

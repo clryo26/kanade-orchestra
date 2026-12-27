@@ -108,7 +108,7 @@ function ensureNotificationsLoaded() {
     if (!notificationSettingsLoadPromise) {
         notificationSettingsLoadPromise = new Promise((resolve, reject) => {
             const script = document.createElement('script');
-            script.src = '/static/js/modules/notifications/settings.js?v=20261216-1';
+            script.src = '/static/js/modules/notifications/settings.js?v=20261227-password-reset';
             script.onload = () => window.PortalNotifications ? resolve() : reject(new Error('Notification module unavailable'));
             script.onerror = () => reject(new Error('Notification module failed to load'));
             document.head.appendChild(script);
@@ -1105,7 +1105,10 @@ async function switchTab(panelId, tabName, renderOnShow = true, historyMode = 'p
         renderSchedules();
     }
     if (renderOnShow && tabName === 'event') renderEvents();
-    if (renderOnShow && tabName === 'member') renderMembers();
+    if (renderOnShow && panelId === 'adminPanel' && tabName === 'member') {
+        void loadAdminPasswordResetRequests();
+        renderMembers();
+    }
     if (renderOnShow && tabName === 'member-intro') await showMemberIntroView();
     if (renderOnShow && tabName === 'sheet-admin') ensureSheetsLoaded().then(renderSheetAdmin);
     if (renderOnShow && tabName === 'payment-admin') renderPaymentAdmin();

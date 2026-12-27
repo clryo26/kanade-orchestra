@@ -41,6 +41,10 @@ Version 5.1 では、運用データの正を PostgreSQL に統一する（DB On
 
 - POST /api/auth/portal-login
 - POST /api/auth/member-password
+- POST /api/auth/password-reset/status
+- POST /api/auth/password-reset/requests
+- POST /api/auth/password-reset/complete
+- GET /api/auth/password-reset/requests（管理者）
 - GET /api/auth/devices/{device_id}
 - GET /api/auth/devices：管理者（管理者・システム管理者）だけが使えます。X-Device-Id が必要です。未認証は 401、非管理者は 403。応答は no-store。
 - DELETE /api/auth/devices/{device_id}
@@ -189,6 +193,27 @@ PUT は以下を許容:
 用途:
 
 - 初回パスワード登録
+
+### パスワード再設定
+
+| API | 入力 | 応答 |
+|---|---|---|
+| POST /api/auth/password-reset/status | `device_id` | `state` と `requests_available`。状態は `approved`、`requested`、`device`、`none` の優先順 |
+| POST /api/auth/password-reset/requests | `device_id`、`name`、`part`、`user_agent` | 状態確認と同じ形式。パスワード未設定なら `needs_password_setup` |
+| POST /api/auth/password-reset/complete | `device_id`、`method`（`device` または `request`）、`version`、`password`、`device_name`、`user_agent` | ログインと同じ応答 |
+| GET /api/auth/password-reset/requests | 管理者の認証ヘッダー | `available` と `requests`。各依頼は `id`、`member_id`、`requested_at`、`device_type` |
+| POST /api/members/{member_id}/reset-password | 管理者の認証ヘッダー、任意の `request_id` と `requested_at` | 指定時は依頼を許可。指定なしで有効な依頼・許可がないときは従来どおりパスワードを空にする |
+
+`approved` と `device` は `member_name`、`member_part`、`version` を返す。版はそれぞれ許可日時と端末認証日時。
+団員が送る端末 ID は本文に入れ、管理者一覧には含めない。再設定系の応答には `Cache-Control: no-store` を付ける。
+
+管理者は一覧の `id` と `requested_at` を同時に送る。片方だけなら400、依頼が無効または版が一致しない場合は409。
+指定なしでも有効な依頼・許可があれば409。許可によって他の依頼・許可が取り消され、現在のパスワードは決定まで有効。
+ログイン成功、初回登録、団員パスワードの変更、団員削除でも、その団員の残りの依頼・許可を取り消す。
+
+依頼は7日、許可は3日有効。同じ団員への依頼中は5件まで。
+初めての端末は許可を1回使える。以前ログインした端末は現在の団員権限、利用期限、端末の版を確認してから、パスワードと端末の行を同時に更新する。
+040適用前は以前の端末からの再設定を利用できる。管理者への依頼は040適用後に利用できる。ローカルJSON開発モードでは両方とも利用できない。
 
 ### 4.3 GET /api/auth/devices/{device_id}
 

@@ -2,12 +2,15 @@ const { test, expect } = require('@playwright/test');
 const { installPortalApiMocks } = require('./fixtures/mockApi');
 
 const categories = { notices: 'お知らせ', schedules: '練習予定', practice_instructions: '練習指示', piece_infos: '楽曲情報',
-  promotions: '宣伝', events: 'イベント調整', maintenance: 'メンテナンス情報', improvements: '改善要望受付', bowings: 'ボウイング' };
+  promotions: '宣伝', events: 'イベント調整', maintenance: 'メンテナンス情報', improvements: '改善要望受付', password_resets: 'パスワードリセットの依頼', bowings: 'ボウイング' };
 
 async function prepare(page, permission = '一般', options = {}) {
   await installPortalApiMocks(page, { permission });
   const visible = { ...categories };
-  if (permission !== 'システム管理者') delete visible.improvements;
+  if (permission !== 'システム管理者') {
+    delete visible.improvements;
+    delete visible.password_resets;
+  }
   let preferences = Object.fromEntries(Object.keys(visible).map((key) => [key, true]));
   let failSave = false;
   let subscriptions = 0;
@@ -53,17 +56,17 @@ async function prepare(page, permission = '一般', options = {}) {
     sessionStorage.setItem('pushPauseFixture', '1');
     localStorage.setItem('portalPushPausedByLogout', JSON.stringify(records));
   }, options.paused);
-  await page.goto('/');
-  await login(page);
+  await page.goto(options.url || '/');
+  await login(page, '団員テスト', options.panel);
   return { setFail: () => { failSave = true; }, subscriptions: () => subscriptions, posts, settingsReads, moduleLoads };
 }
 
-async function login(page, name = '団員テスト') {
+async function login(page, name = '団員テスト', panel = '#memberPanel') {
   await page.fill('#portalNameInput', name);
   await page.selectOption('#portalPartInput', { label: 'Violin' });
   await page.fill('#portalPasswordInput', 'dummy-pass');
   await page.click('#portalLoginBtn');
-  await expect(page.locator('#memberPanel')).toBeVisible();
+  await expect(page.locator(panel)).toBeVisible();
   await expect(page.locator('#portalStartupPanel')).toBeHidden();
 }
 
@@ -80,7 +83,7 @@ test('notification preferences persist, default ON and never subscribe automatic
   await expect(page.locator('#notificationCategories input')).toHaveCount(8);
   await expect(page.locator('#notification-improvements')).toHaveCount(0);
   await expect(page.locator('#notification-recordings, #notification-sheets')).toHaveCount(0);
-  for (const key of Object.keys(categories).filter((key) => key !== 'improvements')) {
+  for (const key of Object.keys(categories).filter((key) => !['improvements', 'password_resets'].includes(key))) {
     await expect(page.locator(`#notification-${key}`)).toBeChecked();
   }
   await page.locator('#notification-schedules').uncheck();
@@ -110,11 +113,12 @@ test('failed save is visible and does not change the saved preferences', async (
   await expect(page.locator('#notification-schedules')).toBeChecked();
 });
 
-test('system administrators see all nine notification categories', async ({ page }) => {
+test('system administrators see all ten notification categories', async ({ page }) => {
   await prepare(page, 'システム管理者');
   await openSettings(page);
-  await expect(page.locator('#notificationCategories input')).toHaveCount(9);
+  await expect(page.locator('#notificationCategories input')).toHaveCount(10);
   await expect(page.locator('#notification-improvements')).toBeChecked();
+  await expect(page.locator('#notification-password_resets')).toBeChecked();
 });
 
 test('notification launch survives login and opens the existing schedule tab', async ({ page }) => {
@@ -122,6 +126,15 @@ test('notification launch survives login and opens the existing schedule tab', a
   await page.goto('/?notification=member-schedule');
   await expect(page.locator('#memberScheduleTab')).toBeVisible();
   await expect(page).not.toHaveURL(/notification=/);
+});
+
+test('external browser parameter preserves password reset notification navigation', async ({ page }) => {
+  await prepare(page, 'システム管理者', {
+    url: '/?openExternalBrowser=1&notification=admin-member', panel: '#adminPanel',
+  });
+  await expect(page.locator('#memberTab')).toBeVisible();
+  await expect(page).not.toHaveURL(/notification=/);
+  await expect(page).toHaveURL(/openExternalBrowser=1/);
 });
 
 async function mockBrowserPush(page, permission, { rejectFirstSubscribe = false, permissionResult = 'granted', unsupported = false } = {}) {

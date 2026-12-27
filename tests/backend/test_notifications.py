@@ -129,7 +129,7 @@ def recipient(sub_id="a", permission="一般", enabled="true", until=""):
 
 
 def test_all_categories_persist_defaults_and_only_expose_admin_category_to_admin(repo):
-    assert len(DEFAULT_PREFERENCES) == 9 and all(DEFAULT_PREFERENCES.values())
+    assert len(DEFAULT_PREFERENCES) == 10 and all(DEFAULT_PREFERENCES.values())
     device = {"device_id": "device", "member_id": 3, "permission": "一般"}
     app = FastAPI()
     app.include_router(notifications.router)
@@ -144,7 +144,7 @@ def test_all_categories_persist_defaults_and_only_expose_admin_category_to_admin
         assert result.json()["categories"]["promotions"] == "宣伝"
         assert result.json()["categories"]["bowings"] == "ボウイング"
         assert result.json()["preferences"]["bowings"] is True
-        assert len(repo.settings[("default", 3)]) == 9
+        assert len(repo.settings[("default", 3)]) == 10
         assert (
             client.put(
                 "/api/notifications/settings", json={"preferences": {"improvements": False}}
@@ -160,7 +160,12 @@ def test_all_categories_persist_defaults_and_only_expose_admin_category_to_admin
         assert client.get("/api/notifications/settings").json()["preferences"]["schedules"] is False
         device["permission"] = "システム管理者"
         repo.permission = "システム管理者"
-        assert len(client.get("/api/notifications/settings").json()["categories"]) == 9
+        result = client.get("/api/notifications/settings").json()
+        assert len(result["categories"]) == 10
+        assert result["categories"]["password_resets"] == "パスワードリセットの依頼"
+        saved = client.put("/api/notifications/settings", json={"preferences": {"password_resets": False}})
+        assert saved.status_code == 200
+        assert saved.json()["preferences"]["password_resets"] is False
         assert (
             client.put(
                 "/api/notifications/settings", json={"preferences": {"bogus": True}}
@@ -272,7 +277,7 @@ def test_subscription_blocks_untrusted_endpoints(endpoint):
     assert error.value.status_code == 422
 
 
-@pytest.mark.parametrize("kind", [kind for kind in NOTIFICATION_TYPES if kind != "bowings"])
+@pytest.mark.parametrize("kind", [kind for kind in NOTIFICATION_TYPES if kind not in {"bowings", "password_resets"}])
 def test_eight_kinds_deduplicate_and_keep_payloads_private(repo, kind):
     item = {
         "id": 6,
@@ -313,17 +318,17 @@ def test_old_preferences_preserve_other_choices_and_new_categories_can_be_saved(
         assert result["schedules"] is False
         assert result["bowings"] is True
         assert result["practice_instructions"] is True and result["promotions"] is True
-        assert {"recordings", "sheets", "improvements"}.isdisjoint(result)
+        assert {"recordings", "sheets", "improvements", "password_resets"}.isdisjoint(result)
         response = client.put("/api/notifications/settings", json={"preferences": {
             "recordings": True, "sheets": True, "practice_instructions": False, "promotions": False
         }})
         assert response.status_code == 200
-        assert {"recordings", "sheets", "improvements"}.isdisjoint(response.json()["preferences"])
+        assert {"recordings", "sheets", "improvements", "password_resets"}.isdisjoint(response.json()["preferences"])
         saved = client.get("/api/notifications/settings").json()["preferences"]
         assert not saved["practice_instructions"] and not saved["promotions"] and not saved["schedules"]
 
 
-@pytest.mark.parametrize("kind", [kind for kind in NOTIFICATION_TYPES if kind != "bowings"])
+@pytest.mark.parametrize("kind", [kind for kind in NOTIFICATION_TYPES if kind not in {"bowings", "password_resets"}])
 def test_server_filters_off_users_and_multidevice_delivery(repo, monkeypatch, kind):
     repo.targets = [
         recipient("a", "システム管理者"),
@@ -337,6 +342,25 @@ def test_server_filters_off_users_and_multidevice_delivery(repo, monkeypatch, ki
     service.dispatch_pending("default")
     service.dispatch_pending("default")
     assert len(calls) == 2
+
+
+def test_password_reset_push_has_only_system_admin_recipients(repo, monkeypatch):
+    repo.targets = [
+        recipient("general"),
+        recipient("admin", "管理者"),
+        recipient("system", "システム管理者"),
+    ]
+    calls = []
+    monkeypatch.setattr(service, "send_push", lambda _, payload: calls.append(payload) or 201)
+    service.emit("password_resets", {"id": 1, "member_id": 3, "member_name": "団員",
+                                    "member_part": "Vn", "created_at": "2026-12-27T12:00:00+09:00"})
+    service.dispatch_pending("default")
+    assert [sub for _, sub in repo.deliveries] == ["system"]
+    assert len(calls) == 1
+    assert calls[0]["title"] == "パスワードリセットの依頼"
+    assert calls[0]["body"] == "団員さん（Vn）から依頼が届きました。"
+    assert calls[0]["target"] == "admin-member"
+    assert "audience" not in calls[0]
 
 
 def test_admin_only_and_extra_permissions(repo, monkeypatch):
@@ -599,6 +623,7 @@ def test_asgi_background_receives_post_save_events(repo, monkeypatch):
         ("PUT", "/api/notifications/settings", {"preferences": {}}, False, False, 401, {"detail": "X-Device-Id is required"}),
         ("POST", "/api/notifications/subscriptions", "valid", False, False, 401, {"detail": "X-Device-Id is required"}),
         ("DELETE", "/api/notifications/subscriptions", None, False, False, 401, {"detail": "X-Device-Id is required"}),
+        ("PUT", "/api/notifications/settings", {"preferences": {"password_resets": False}}, True, False, 403, {"detail": "システム管理者権限が必要です"}),
         ("PUT", "/api/notifications/settings", {"preferences": {"improvements": False}}, True, False, 403, {"detail": "システム管理者権限が必要です"}),
         ("PUT", "/api/notifications/settings", {"preferences": {"bogus": True}}, True, False, 422, {"detail": "通知種別が不正です"}),
         ("PUT", "/api/notifications/settings", {"preferences": {"notices": "true"}}, True, False, 422, None),

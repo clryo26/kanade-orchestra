@@ -221,6 +221,26 @@
   - created_at TIMESTAMPTZ NOT NULL DEFAULT NOW() （必須）
   - updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW() （必須）
 
+### 2.7.2 password_reset_requests
+
+`db/migrations/040_password_reset_requests.sql` で追加する。
+
+| 列 | 型と制約 |
+|---|---|
+| `id` | BIGINT IDENTITY PRIMARY KEY |
+| `organization_id` | TEXT NOT NULL |
+| `member_id` | BIGINT NOT NULL |
+| `device_id` | TEXT NOT NULL |
+| `device_type` | TEXT NOT NULL |
+| `status` | TEXT NOT NULL。requested、approved、used、cancelled |
+| `requested_at` | TIMESTAMPTZ NOT NULL |
+| `approved_at`、`used_at` | TIMESTAMPTZ NULL |
+
+`(organization_id, member_id, device_id)` を一意にし、`(organization_id, device_id)` に索引を作る。
+日時を `clock_timestamp()` で記録し、依頼から7日、許可から3日の有効期限を読み取り時にDBの時計で判定する。
+`requested_at` が現在の団員レコードの `created_at` 以降の行だけが有効。本番からテストへの同期ではこの表を除外する。
+外部キーと団員トリガーは設けず、団員のパスワード変更や削除時にアプリケーションが同じトランザクションで依頼を取り消す。
+
 ### 2.8 absences
 - 用途: 出欠回答（練習）
 - PK: id

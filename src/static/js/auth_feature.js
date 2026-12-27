@@ -137,6 +137,7 @@ function applyPortalTheme(state, theme, fonts) {
 }
 
 function receivePortalTheme(theme, revision, metronomeDisplay) {
+    if (typeof currentAdminPasswordResetRequests === 'function') currentAdminPasswordResetRequests();
     if (appState.portalThemeSuspended) return;
     const state = portalThemeState();
     if (revision !== undefined && (revision !== state.revision || state.saving)) return;
@@ -362,6 +363,7 @@ async function isPortalAuthenticated(options = {}) {
 
 function showPortalLogin() {
     resetPortalTheme();
+    if (typeof clearAdminPasswordResetRequests === 'function') clearAdminPasswordResetRequests();
     // Panels are hidden directly here (also on session expiry): release the tuner's microphone first.
     if (typeof window.portalTunerLeave === 'function') window.portalTunerLeave('login');
     closePortalDrawer();
@@ -375,32 +377,34 @@ function showPortalLogin() {
         main.insertAdjacentHTML('afterbegin', `
             <section id="portalLoginPanel" class="panel portal-login-panel">
                 <div class="portal-login-box">
-                    <div id="portalLoginForm">
+                    <form id="portalLoginForm" method="post">
                         <h1 id="portalLoginTitle">${escapeHtml(portalTitleText())}</h1>
                         <label class="form-label" for="portalNameInput">名前</label>
-                        <input class="form-control" id="portalNameInput" type="text" autocomplete="name" placeholder="漢字またはふりがな">
+                        <input class="form-control" id="portalNameInput" type="text" name="username" autocomplete="username" placeholder="漢字またはふりがな">
                         <label class="form-label mt-3" for="portalPartInput">パート</label>
                         <select class="form-select" id="portalPartInput"></select>
                         <label class="form-label mt-3" for="portalPasswordInput">パスワード</label>
-                        <input class="form-control" id="portalPasswordInput" type="password" autocomplete="current-password" inputmode="latin" autocapitalize="off" autocorrect="off" spellcheck="false">
-                        <button class="btn btn-primary w-100 mt-3" id="portalLoginBtn" type="button">ログイン</button>
+                        <input class="form-control" id="portalPasswordInput" type="password" name="password" autocomplete="current-password" inputmode="latin" autocapitalize="off" autocorrect="off" spellcheck="false">
+                        <button class="btn btn-primary w-100 mt-3" id="portalLoginBtn" type="submit">ログイン</button>
+                        <button class="btn btn-link w-100" id="portalForgotPasswordBtn" type="button">パスワードを忘れた方</button>
                         <div class="portal-login-actions mt-3">
                             <button class="btn btn-outline-success btn-sm" id="portalLoginReloadBtn" type="button">更新</button>
                             <span class="revision-inline">Rev. <span data-revision-number>${escapeHtml(currentRevisionText())}</span></span>
                         </div>
-                    </div>
-                    <div id="portalPasswordSetupForm" hidden>
+                    </form>
+                    <form id="portalPasswordSetupForm" method="post" hidden>
                         <h1>パスワード登録</h1>
                         <p class="text-muted small mb-3">団員情報に名前が見つかりました。個人用パスワードを登録してください。</p>
-                        <input type="hidden" id="portalSetupName">
+                        <input type="text" id="portalSetupName" class="visually-hidden" tabindex="-1" aria-label="名前" name="username" autocomplete="username">
                         <input type="hidden" id="portalSetupPart">
                         <label class="form-label" for="portalNewPasswordInput">新しいパスワード</label>
-                        <input class="form-control" id="portalNewPasswordInput" type="password" autocomplete="new-password" inputmode="latin" autocapitalize="off" autocorrect="off" spellcheck="false">
+                        <input class="form-control" id="portalNewPasswordInput" type="password" name="password" autocomplete="new-password" inputmode="latin" autocapitalize="off" autocorrect="off" spellcheck="false">
                         <label class="form-label mt-3" for="portalNewPasswordConfirmInput">新しいパスワード（確認）</label>
-                        <input class="form-control" id="portalNewPasswordConfirmInput" type="password" autocomplete="new-password" inputmode="latin" autocapitalize="off" autocorrect="off" spellcheck="false">
-                        <button class="btn btn-primary w-100 mt-3" id="portalPasswordSetupBtn" type="button">登録</button>
+                        <input class="form-control" id="portalNewPasswordConfirmInput" type="password" name="password_confirmation" autocomplete="new-password" inputmode="latin" autocapitalize="off" autocorrect="off" spellcheck="false">
+                        <button class="btn btn-primary w-100 mt-3" id="portalPasswordSetupBtn" type="submit">登録</button>
                         <button class="btn btn-outline-secondary w-100 mt-2" id="portalBackToLoginBtn" type="button">ログインに戻る</button>
-                    </div>
+                    </form>
+                    <div id="portalPasswordResetView" hidden></div>
                 </div>
             </section>
         `);
@@ -408,26 +412,22 @@ function showPortalLogin() {
         refreshPartSelectOptions();
         applyOrgSettings();
         updateCloudRunRevision();
-        $('portalLoginBtn').addEventListener('click', (event) => withButtonStatus(event.currentTarget, '確認中...', handlePortalLogin));
+        bindPortalForm('portalLoginForm', 'portalLoginBtn', '確認中...', handlePortalLogin);
+        $('portalForgotPasswordBtn').addEventListener('click', (event) => {
+            if ($('portalLoginBtn').disabled || appState.portalAuthVerified) return;
+            portalResetInteraction++;
+            void withButtonStatus(event.currentTarget, '確認中...', () => checkPortalPasswordReset('manual'));
+        });
+        for (const event of ['input', 'change', 'pointerdown', 'keydown', 'submit']) {
+            $('portalLoginForm').addEventListener(event, notePortalLoginInteraction);
+        }
         $('portalLoginReloadBtn').addEventListener('click', () => {
             setLoadingBar('更新中...');
             window.location.reload();
         });
-        $('portalPasswordSetupBtn').addEventListener('click', (event) => withButtonStatus(event.currentTarget, '登録中...', handleMemberPasswordSetup));
+        bindPortalForm('portalPasswordSetupForm', 'portalPasswordSetupBtn', '登録中...', handleMemberPasswordSetup);
         $('portalBackToLoginBtn').addEventListener('click', showPortalLoginForm);
         ['portalPasswordInput', 'portalNewPasswordInput', 'portalNewPasswordConfirmInput'].forEach((id) => bindPortalPasswordNormalization($(id)));
-        ['portalNameInput', 'portalPasswordInput'].forEach((id) => $(id).addEventListener('keydown', (event) => {
-            if (event.key === 'Enter') {
-                event.preventDefault();
-                $('portalLoginBtn').click();
-            }
-        }));
-        ['portalNewPasswordInput', 'portalNewPasswordConfirmInput'].forEach((id) => $(id).addEventListener('keydown', (event) => {
-            if (event.key === 'Enter') {
-                event.preventDefault();
-                $('portalPasswordSetupBtn').click();
-            }
-        }));
     }
     loginPanel.hidden = false;
     showPortalLoginForm();
@@ -450,14 +450,21 @@ async function handlePortalLogin() {
     }
     advancePortalAuthTransition();
     const transition = appState.portalAuthTransition;
-    const response = await fetchWithTimeout('/api/auth/portal-login', jsonOptions('POST', {
-        name,
-        part,
-        password,
-        device_id: portalDeviceId(),
-        device_name: portalDeviceName(),
-        user_agent: navigator.userAgent || ''
-    }), PORTAL_TIMEOUT_MUTATION);
+    let response;
+    try {
+        response = await fetchWithTimeout('/api/auth/portal-login', jsonOptions('POST', {
+            name,
+            part,
+            password,
+            device_id: portalDeviceId(),
+            device_name: portalDeviceName(),
+            user_agent: navigator.userAgent || ''
+        }), PORTAL_TIMEOUT_MUTATION);
+    } catch (error) {
+        if (transition !== appState.portalAuthTransition) return;
+        passwordInput.value = '';
+        throw error;
+    }
     const result = await response.json().catch(() => ({}));
     if (transition !== appState.portalAuthTransition) return;
     if (!response.ok) {
@@ -471,6 +478,12 @@ async function handlePortalLogin() {
         showMemberPasswordSetup(name, part);
         return;
     }
+    await finishPortalLogin(result, part);
+}
+
+async function finishPortalLogin(result, part = '') {
+    localStorage.removeItem(PORTAL_RESET_MARK);
+    if (typeof clearAdminPasswordResetRequests === 'function') clearAdminPasswordResetRequests();
     appState.portalAuthGeneration = result.authenticated_at || '';
     appState.currentUserPermission = result.permission || '';
     appState.currentUserMemberId = result.member_id ?? null;
@@ -489,14 +502,16 @@ async function handlePortalLogin() {
     } catch (e) {
         console.error('enterPortal failed after login:', e);
         showAlert(e.message || 'データの読み込みに失敗しました。もう一度試行してください。', 'danger');
+    } finally {
+        if ($('portalLoginPanel')?.hidden) clearPortalPasswordInputs();
     }
 }
 
 function showPortalLoginForm() {
     if ($('portalLoginForm')) $('portalLoginForm').hidden = false;
     if ($('portalPasswordSetupForm')) $('portalPasswordSetupForm').hidden = true;
-    if ($('portalPasswordInput')) $('portalPasswordInput').value = '';
-    if ($('portalPartInput')) $('portalPartInput').value = '';
+    portalResetInteraction++;
+    if ($('portalPasswordResetView')) $('portalPasswordResetView').hidden = true;
     $('portalNameInput')?.focus();
 }
 
@@ -505,8 +520,7 @@ function showMemberPasswordSetup(name, part = '') {
     if ($('portalPasswordSetupForm')) $('portalPasswordSetupForm').hidden = false;
     if ($('portalSetupName')) $('portalSetupName').value = name;
     if ($('portalSetupPart')) $('portalSetupPart').value = part;
-    if ($('portalNewPasswordInput')) $('portalNewPasswordInput').value = '';
-    if ($('portalNewPasswordConfirmInput')) $('portalNewPasswordConfirmInput').value = '';
+    if ($('portalPasswordResetView')) $('portalPasswordResetView').hidden = true;
     $('portalNewPasswordInput')?.focus();
 }
 
@@ -524,8 +538,217 @@ async function handleMemberPasswordSetup() {
         return;
     }
     await request('/api/auth/member-password', jsonOptions('POST', { name, part, password }));
+    clearPortalPasswordInputs();
     showAlert('パスワードを登録しました。もう一度ログインしてください。', 'success');
     showPortalLoginForm();
+}
+
+const PORTAL_RESET_MARK = 'portalPasswordResetPending';
+const PORTAL_RESET_NETWORK_ERROR = '通信に失敗しました。もう一度お試しください。';
+const PORTAL_RESET_UNAVAILABLE = '現在、管理者への依頼は使えません。システム管理者に直接ご連絡ください。';
+let portalResetInteraction = 0;
+let portalResetSubmission = 0;
+let portalResetStartupChecked = false;
+let portalResetResumePending = null;
+
+function notePortalLoginInteraction() {
+    portalResetInteraction++;
+}
+
+function bindPortalForm(formId, buttonId, label, submit) {
+    $(formId).addEventListener('submit', (event) => {
+        event.preventDefault();
+        const button = $(buttonId);
+        if (!button.disabled) {
+            void withButtonStatus(button, label, submit).finally(() => {
+                if (button.dataset.unavailable === 'true') button.disabled = true;
+            });
+        }
+    });
+}
+
+function clearPortalPasswordInputs() {
+    for (const id of ['portalPasswordInput', 'portalNewPasswordInput', 'portalNewPasswordConfirmInput',
+        'portalResetPassword', 'portalResetPasswordConfirm']) {
+        const input = window.portalRuntimeContext.getById?.(id);
+        if (input) input.value = '';
+    }
+}
+
+async function fetchPortalPasswordReset(action, fields = {}) {
+    const response = await fetchWithTimeout('/api/auth/password-reset/' + action,
+        jsonOptions('POST', { device_id: portalDeviceId(), ...fields }), PORTAL_TIMEOUT_MUTATION);
+    return { response, data: await response.json() };
+}
+
+function rememberPortalResetState(state) {
+    if (state === 'requested' || state === 'approved') localStorage.setItem(PORTAL_RESET_MARK, '1');
+    else if (state === 'none' || state === 'device') localStorage.removeItem(PORTAL_RESET_MARK);
+}
+
+function portalResetViewIsWaiting() {
+    const view = $('portalPasswordResetView');
+    return Boolean(view && !view.hidden && !$('portalLoginPanel')?.hidden && view.dataset.state === 'requested');
+}
+
+function checkPortalPasswordResetOnStartup() {
+    if (portalResetStartupChecked || !localStorage.getItem(PORTAL_RESET_MARK)) return;
+    portalResetStartupChecked = true;
+    void checkPortalPasswordReset('startup');
+}
+
+function checkPortalPasswordResetOnResume() {
+    if (!portalResetViewIsWaiting() || portalResetResumePending) return;
+    portalResetResumePending = checkPortalPasswordReset('resume').finally(() => { portalResetResumePending = null; });
+}
+
+async function checkPortalPasswordReset(origin) {
+    const transition = appState.portalAuthTransition;
+    const interaction = portalResetInteraction;
+    const fields = ['portalNameInput', 'portalPartInput', 'portalPasswordInput'];
+    const inputs = fields.map(id => $(id)?.value);
+    const current = () => transition === appState.portalAuthTransition && interaction === portalResetInteraction;
+    try {
+        const { response, data } = await fetchPortalPasswordReset('status');
+        if (!current()) return;
+        if (!response.ok) throw new Error('Password reset status unavailable');
+        rememberPortalResetState(data.state);
+        if (origin === 'startup' && inputs.some((value, i) =>
+            value !== $(fields[i])?.value)) return;
+        if (data.state === 'approved' || (data.state === 'requested' && origin !== 'resume')) {
+            showPortalPasswordResetView(data);
+        } else if (origin === 'manual') {
+            showPortalPasswordResetView(data);
+        } else if (origin === 'resume' && data.state !== 'requested') {
+            showPortalLoginForm();
+        }
+    } catch {
+        if (origin === 'manual' && current()) showAlert(PORTAL_RESET_NETWORK_ERROR, 'danger');
+    }
+}
+
+function showPortalPasswordResetView({ state, requests_available, member_name, member_part, version }) {
+    const view = $('portalPasswordResetView');
+    const isDevice = state === 'device';
+    const isDecision = isDevice || state === 'approved';
+    $('portalLoginForm').hidden = true;
+    $('portalPasswordSetupForm').hidden = true;
+    view.hidden = false;
+    view.dataset.state = state;
+    const back = '<button class="btn btn-outline-secondary w-100 mt-2" id="portalResetBack" type="button">ログイン画面に戻る</button>';
+    if (isDecision) {
+        const person = escapeHtml(member_name) + 'さん（' + escapeHtml(member_part) + '）';
+        view.innerHTML = '<form id="portalResetCompleteForm" method="post">' +
+            '<h1>新しいパスワードを決める</h1><p>' +
+            (isDevice ? 'この端末で最後にログインした方：<br>' : '') + '<strong>' + person + '</strong></p>' +
+            '<input type="text" class="visually-hidden" tabindex="-1" aria-label="名前" name="username" autocomplete="username">' +
+            '<label class="form-label" for="portalResetPassword">新しいパスワード</label>' +
+            '<input class="form-control" id="portalResetPassword" type="password" name="password" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false">' +
+            '<label class="form-label mt-3" for="portalResetPasswordConfirm">新しいパスワード（確認）</label>' +
+            '<input class="form-control" id="portalResetPasswordConfirm" type="password" name="password_confirmation" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false">' +
+            '<button class="btn btn-primary w-100 mt-3" id="portalResetComplete" type="submit">決定してログイン</button>' +
+            (isDevice ? '<button class="btn btn-link w-100" id="portalResetDifferentMember" type="button">' +
+                escapeHtml(member_name) + 'さんではない方</button>' : '') + back + '</form>';
+        view.querySelector('[name="username"]').value = member_name;
+        $('portalResetDifferentMember')?.addEventListener('click', () => {
+            portalResetInteraction++;
+            showPortalPasswordResetView({ state: 'none', requests_available });
+        });
+        for (const id of ['portalResetPassword', 'portalResetPasswordConfirm']) bindPortalPasswordNormalization($(id));
+        bindPortalForm('portalResetCompleteForm', 'portalResetComplete', '確認中...',
+            () => completePortalPasswordReset(isDevice ? 'device' : 'request', version));
+    } else if (state === 'requested') {
+        view.innerHTML = '<h1>依頼しました</h1>' +
+            '<p>管理者がリセットすると、この端末で新しいパスワードを決められます。</p>' +
+            '<p class="small text-muted">画面を閉じても大丈夫です。あとで、同じ端末でもう一度開いてください。</p>' + back;
+    } else {
+        view.innerHTML = '<form id="portalResetRequestForm" method="post">' +
+            '<h1>パスワードを忘れた方</h1><p>この端末では確認できないため、管理者にリセットを依頼します。</p>' +
+            '<label class="form-label" for="portalResetName">名前</label>' +
+            '<input class="form-control" id="portalResetName" type="text" name="username" autocomplete="username">' +
+            '<label class="form-label mt-3" for="portalResetPart">パート</label>' +
+            '<select class="form-select" id="portalResetPart"></select>' +
+            '<p id="portalResetUnavailable" class="small mt-2" role="status" hidden></p>' +
+            '<button class="btn btn-primary w-100 mt-3" id="portalResetRequest" type="submit">管理者にリセットを依頼する</button>' +
+            back + '</form>';
+        $('portalResetName').value = $('portalNameInput').value;
+        const part = $('portalPartInput');
+        $('portalResetPart').replaceChildren(...Array.from(part.options, option => option.cloneNode(true)));
+        $('portalResetPart').value = part.value;
+        if (!requests_available) disablePortalResetRequest();
+        bindPortalForm('portalResetRequestForm', 'portalResetRequest', '確認中...', submitPortalPasswordReset);
+    }
+    $('portalResetBack').addEventListener('click', showPortalLoginForm);
+}
+
+function disablePortalResetRequest() {
+    $('portalResetUnavailable').textContent = PORTAL_RESET_UNAVAILABLE;
+    $('portalResetUnavailable').hidden = false;
+    $('portalResetRequest').dataset.unavailable = 'true';
+    $('portalResetRequest').disabled = true;
+}
+
+async function submitPortalPasswordReset() {
+    const name = $('portalResetName').value.trim();
+    const part = $('portalResetPart').value;
+    if (!name || !part) {
+        showAlert('名前とパートを入力してください', 'warning');
+        return;
+    }
+    const transition = appState.portalAuthTransition;
+    const interaction = portalResetInteraction;
+    const current = () => transition === appState.portalAuthTransition && interaction === portalResetInteraction;
+    const submission = ++portalResetSubmission;
+    const hadMarker = Boolean(localStorage.getItem(PORTAL_RESET_MARK));
+    localStorage.setItem(PORTAL_RESET_MARK, '1');
+    try {
+        const { response, data } = await fetchPortalPasswordReset('requests', { name, part, user_agent: navigator.userAgent || '' });
+        if (transition !== appState.portalAuthTransition || submission !== portalResetSubmission) return;
+        const unavailable = data.detail === PORTAL_RESET_UNAVAILABLE;
+        if (([403, 404, 409].includes(response.status) || unavailable || data.needs_password_setup) && !hadMarker) {
+            localStorage.removeItem(PORTAL_RESET_MARK);
+        }
+        if (response.ok && !data.needs_password_setup) rememberPortalResetState(data.state);
+        if (!current()) return;
+        if (data.needs_password_setup) {
+            showMemberPasswordSetup(name, part);
+        } else if (response.ok) {
+            showPortalPasswordResetView(data);
+        } else if (unavailable) {
+            disablePortalResetRequest();
+        } else {
+            showAlert(typeof data.detail === 'string' ? data.detail : PORTAL_RESET_NETWORK_ERROR, 'danger');
+        }
+    } catch {
+        if (current()) showAlert(PORTAL_RESET_NETWORK_ERROR, 'danger');
+    }
+}
+
+async function completePortalPasswordReset(method, version) {
+    const password = normalizePortalPasswordInput($('portalResetPassword'));
+    const confirmation = normalizePortalPasswordInput($('portalResetPasswordConfirm'));
+    if (!password || password !== confirmation) {
+        showAlert(password ? '確認用パスワードが一致しません' : '新しいパスワードを入力してください', 'warning');
+        return;
+    }
+    advancePortalAuthTransition();
+    const transition = appState.portalAuthTransition;
+    const interaction = portalResetInteraction;
+    const current = () => transition === appState.portalAuthTransition && interaction === portalResetInteraction;
+    try {
+        const { response, data } = await fetchPortalPasswordReset('complete', {
+            method, version, password, device_name: portalDeviceName(), user_agent: navigator.userAgent || '',
+        });
+        if (!current()) return;
+        if (response.ok) {
+            await finishPortalLogin(data);
+        } else {
+            showAlert(typeof data.detail === 'string' ? data.detail : PORTAL_RESET_NETWORK_ERROR, 'danger');
+            if (response.status === 409) showPortalLoginForm();
+        }
+    } catch {
+        if (current()) showAlert(PORTAL_RESET_NETWORK_ERROR, 'danger');
+    }
 }
 
 async function logoutPortal() {
@@ -559,6 +782,9 @@ async function logoutPortal() {
     appState.currentUserIsSheetManager = false;
     closePortalDrawer();
     if (typeof resetPortalDataForAccountChange === 'function') resetPortalDataForAccountChange();
+    clearPortalPasswordInputs();
+    const partInput = window.portalRuntimeContext.getById?.('portalPartInput');
+    if (partInput) partInput.value = '';
     showPortalLogin();
     appState.portalThemeSuspended = false;
 }

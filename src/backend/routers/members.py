@@ -6,13 +6,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 
 from ..core.auth_dependencies import get_admin_device_auth, get_device_auth
-from ..core.http_cache import PortalCacheRoute
-from ..models.schemas import Member, MemberSummary
+from ..core.http_cache import PasswordResetRoute, PortalCacheRoute
+from ..models.schemas import Member, MemberSummary, PasswordResetApproval
 from ..services import member_service
 from ..services import member_introduction_service
 from ..services.extra_collection_helpers import read_json_body
 
 router = APIRouter(route_class=PortalCacheRoute)
+reset_router = APIRouter(route_class=PasswordResetRoute)
 
 
 def _as_bool(value: Any) -> bool:
@@ -131,12 +132,17 @@ def get_member_photo(member_id: int, asset: str = "") -> Response:
     return member_service.member_photo_response(member_id, asset or None)
 
 
-@router.post("/api/members/{member_id}/reset-password", response_model=Member)
-async def reset_member_password(
+@reset_router.post("/api/members/{member_id}/reset-password", response_model=Member)
+def reset_member_password(
     member_id: int,
+    payload: PasswordResetApproval | None = None,
     _admin_device: dict[str, Any] = Depends(get_admin_device_auth),
 ) -> dict[str, Any]:
-    return member_service.reset_member_password(member_id)
+    approval = payload or PasswordResetApproval()
+    return member_service.reset_member_password(member_id, approval.request_id, approval.requested_at)
+
+
+router.include_router(reset_router)
 
 
 @router.delete("/api/members/{member_id}")
