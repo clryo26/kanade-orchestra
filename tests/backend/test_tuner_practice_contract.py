@@ -109,6 +109,7 @@ def test_member_deletion_calls_the_tuner_revoke_hook(monkeypatch):
     seen = []
     # A member without a confirmed photo is deleted row level (no file operation).
     monkeypatch.setattr(member_service.file_assets, "has_active_asset", lambda kind, owner_id: False)
+    monkeypatch.setattr(member_service, '_store', lambda: object())
     monkeypatch.setattr(member_service._repo, "delete", lambda member_id, authorize=None: None)
     monkeypatch.setattr(tuner_service, "revoke_member", lambda member_id: seen.append(member_id))
     asyncio.run(member_service.delete_member(42))

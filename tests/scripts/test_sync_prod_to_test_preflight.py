@@ -91,6 +91,7 @@ def test_preflight_generates_fixed_backup_path_and_policy_lists():
         "portal_data_generation",
         "portal_collection_versions",
         "auth_devices",
+        "password_reset_requests",
         "access_logs",
         "audit_logs",
         "portal_json_collections",
