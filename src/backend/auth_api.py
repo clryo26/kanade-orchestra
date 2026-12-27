@@ -127,6 +127,7 @@ def delete_auth_device_record(device_id: str) -> None:
 
 @router.post("/portal-login")
 async def portal_login(login: PortalLoginRequest, request: Request) -> dict[str, Any]:
+    member: dict[str, Any]
     if is_hidden_system_admin_login(login):
         member = {
             "id": None,

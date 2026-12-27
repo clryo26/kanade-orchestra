@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from src.backend import auth_api
 from src.backend.core.auth_dependencies import get_admin_device_auth
 from src.backend.services import password_reset_service as service
+from src.backend.services.security_service import hash_password
 
 
 BASE = "/api/auth/password-reset"
@@ -98,9 +99,12 @@ def test_c_completion_uses_existing_session_fallback(client, monkeypatch):
     assert remembered[0]["device_id"] == "browser"
 
 
-def test_admin_approval_requires_both_fields(client, seed_device_fn, admin_headers_fixture):
+@pytest.mark.parametrize("body", [
+    {"request_id": 1}, {"requested_at": "2026-12-27T12:00:00+09:00"},
+])
+def test_admin_approval_requires_both_fields(client, seed_device_fn, admin_headers_fixture, body):
     seed_device_fn(device_id="dev-admin", permission="管理者")
-    response = client.post("/api/members/1/reset-password", headers=admin_headers_fixture, json={"request_id": 1})
+    response = client.post("/api/members/1/reset-password", headers=admin_headers_fixture, json=body)
     assert response.status_code == 400
     assert response.headers["cache-control"] == "no-store"
 
@@ -133,6 +137,38 @@ def test_approval_validation_redacts_input(client, seed_device_fn, admin_headers
     assert response.status_code == 422
     assert response.headers["cache-control"] == "no-store"
     assert PRIVATE_INPUT not in response.text
+    assert PRIVATE_INPUT not in caplog.text
+
+
+def test_approval_rejects_invalid_timestamp_without_echoing_it(client, seed_device_fn, admin_headers_fixture, caplog):
+    seed_device_fn(device_id="dev-admin", permission="管理者")
+    response = client.post("/api/members/1/reset-password", headers=admin_headers_fixture, json={
+        "request_id": 1, "requested_at": PRIVATE_INPUT,
+    })
+    assert response.status_code == 422
+    assert response.json() == {"detail": "requested_at: invalid datetime format"}
+    assert response.headers["cache-control"] == "no-store"
+    assert PRIVATE_INPUT not in caplog.text
+
+
+def test_login_continues_when_cancellation_cannot_open_its_transaction(client, backend_env, monkeypatch, caplog):
+    backend_env.save_json_data("members", [{
+        "id": 1, "name": "Member", "part": "Vn", "permission": "一般", "password": hash_password("old"),
+    }])
+    store = service.PostgresRowStore()
+
+    def unavailable():
+        raise RuntimeError(PRIVATE_INPUT)
+
+    monkeypatch.setattr(store, "transaction", unavailable)
+    monkeypatch.setattr(backend_env, "row_store", lambda: store)
+    response = client.post("/api/auth/portal-login", json={
+        "device_id": "browser", "name": "Member", "part": "Vn", "password": " old ",
+    })
+    assert response.status_code == 200
+    assert response.json()["authenticated"] is True
+    assert response.json()["auth_device_fallback"] is False
+    assert "portal-login password reset RuntimeError" in caplog.text
     assert PRIVATE_INPUT not in caplog.text
 
 

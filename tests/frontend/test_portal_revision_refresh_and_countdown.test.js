@@ -147,7 +147,7 @@ describe('changed asset versions', () => {
         '/static/js/modules/bootstrap_loader.js?v=20261221-portal-new',
         '/static/js/modules/navigation/helpers.js?v=20261220-r1',
         '/static/js/modules/common_helpers/api_runtime.js?v=20261220-r2',
-        '/static/js/auth_feature.js?v=20261227-password-reset',
+        '/static/js/auth_feature.js?v=20261227-password-reset-r2',
         '/static/js/modules/navigation/menu.js?v=20261222-portal-row-new',
         '/static/js/modules/navigation/events.js?v=20261221-portal-new',
         '/static/js/modules/navigation/routes.js?v=20261227-password-reset',
@@ -157,7 +157,7 @@ describe('changed asset versions', () => {
         '/static/js/modules/members/render.js?v=20261227-password-reset',
         '/static/js/modules/members/form.js?v=20261227-password-reset',
         '/static/js/modules/members/api.js?v=20261227-password-reset-2',
-        '/static/js/modules/common_helpers/bootstrap_init.js?v=20261227-password-reset',
+        '/static/js/modules/common_helpers/bootstrap_init.js?v=20261227-password-reset-r2',
         '/static/js/modules/members/events.js?v=20261222-portal-row-new',
     ])('includes %s', (assetUrl) => {
         expect(indexHtml).toContain(assetUrl);

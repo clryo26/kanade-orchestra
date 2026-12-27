@@ -19,6 +19,7 @@ psycopg = pytest.importorskip("psycopg")
 from src.backend import auth_api  # noqa: E402
 from src.backend.auth_api import login_device_payload  # noqa: E402
 from src.backend.core.db_schema import PORTAL_DB_TABLES  # noqa: E402
+from src.backend.models.schemas import Member  # noqa: E402
 from src.backend.repositories import password_reset_repository as reset_repo  # noqa: E402
 from src.backend.repositories.db_item_repository import PostgresRowStore  # noqa: E402
 from src.backend.routers import members  # noqa: E402
@@ -26,7 +27,7 @@ from src.backend.services import member_service, notification_service, password_
 from src.backend.services.auth_session_fallback import forget_auth_device, remember_auth_device  # noqa: E402
 from src.backend.services.security_service import hash_password, verify_password  # noqa: E402
 
-from src.backend.core import db_runtime  # noqa: E402
+from src.backend.core import db_runtime, tenant_context  # noqa: E402
 from src.backend.core.tenant_context import reset_current_tenant_id, set_current_tenant_id  # noqa: E402
 from src.backend.repositories import db_json_repository as repo  # noqa: E402
 from src.backend.repositories.db_row_repository import _ORG_COLUMN_CACHE  # noqa: E402
@@ -117,6 +118,7 @@ def recovery_db(monkeypatch, request):
     monkeypatch.setattr(notification_service, "configured", lambda: False)
     monkeypatch.setattr(notification_service, "send_push", lambda *_: pytest.fail("Unexpected real push"))
     tenant = set_current_tenant_id("tenant-reset")
+    principal = tenant_context.set_portal_principal_context()
 
     def connect():
         return psycopg.connect(dsn)
@@ -138,14 +140,20 @@ def recovery_db(monkeypatch, request):
             monkeypatch.setattr(member_service, "_store", lambda: store)
             yield store, connect
         finally:
+            tenant_context.reset_portal_principal_context(principal)
             reset_current_tenant_id(tenant)
             admin.execute(psycopg.sql.SQL("DROP SCHEMA {} CASCADE").format(identifier))
 
 
 def _add_member(store, name="A", **fields):
-    return store.insert("members", lambda _: {
-        "name": name, "part": "Vn", "permission": "一般", "password": hash_password("old"), **fields,
-    })
+    payload = _member_payload(name, **{"password": hash_password("old"), **fields})
+    return store.insert("members", lambda _: payload)
+
+
+def _member_payload(name="A", **fields):
+    return Member.model_validate({
+        "name": name, "part": "Vn", "permission": "一般", **fields,
+    }).model_dump()
 
 
 def _submit(store, key="fresh-device", name="A"):
@@ -175,6 +183,13 @@ def _new_records(conn):
         conn.execute("SELECT to_jsonb(r) FROM portal_screen_updates r ORDER BY to_jsonb(r)::text").fetchall(),
         conn.execute("SELECT to_jsonb(r) FROM portal_row_updates r ORDER BY to_jsonb(r)::text").fetchall(),
     )
+
+
+def _track_member_introduction(store, member):
+    tenant_context.register_portal_principal(tenant_context.PortalPrincipal(
+        member["id"], member["created_at"], False,
+    ))
+    store.update("members", member["id"], lambda current: {**current, "name": "A updated"})
 
 
 @pytest.fixture
@@ -231,6 +246,7 @@ def test_b_http_uses_last_login_and_ignores_supplied_identity(recovery_db, recov
 def test_b_is_atomic_and_keeps_other_devices_and_member_version(recovery_db):
     store, connect = recovery_db
     member = _add_member(store)
+    _track_member_introduction(store, member)
     repo.record_login(_device(member["id"], "A"))
     repo.record_login({**_device(member["id"], "A"), "device_id": "other-browser"})
     other = repo.load_auth_device_by_device_id("other-browser")
@@ -239,6 +255,7 @@ def test_b_is_atomic_and_keeps_other_devices_and_member_version(recovery_db):
     before = store.get("members", member["id"])
     with connect() as conn:
         changes = _new_records(conn)
+    assert all(changes)
     payload, saved = _complete(store, "browser-1", "device", previous["version"])
     assert saved and payload["member_id"] == member["id"]
     assert payload["authenticated_at"] != previous["version"]
@@ -262,6 +279,8 @@ def test_b_uses_the_original_device_row(recovery_db, recovery_client, monkeypatc
     elif change == "delete":
         repo.delete_auth_device("browser-1")
     else:
+        _submit(store, "pending-device")
+
         def fail(*args):
             raise RuntimeError("stamped device update failed")
 
@@ -278,6 +297,7 @@ def test_b_uses_the_original_device_row(recovery_db, recovery_client, monkeypatc
     if change == "save-error":
         assert repo.load_auth_device_by_device_id("browser-1")["authenticated_at"] == version
         assert reset.status(store, "browser-1")["state"] == "device"
+        assert reset.status(store, "pending-device")["state"] == "requested"
 
 
 @pytest.mark.parametrize("condition", [
@@ -305,7 +325,7 @@ def test_b_rejects_ineligible_owners(recovery_db, condition):
         forget_auth_device("browser-1")
 
 
-def test_c_request_approval_completion_and_other_devices(recovery_db):
+def test_c_request_approval_completion_and_other_devices(recovery_db, recovery_client):
     store, connect = recovery_db
     member = _add_member(store)
     repo.record_login({**_device(member["id"], "A"), "device_id": "other-browser"})
@@ -323,14 +343,26 @@ def test_c_request_approval_completion_and_other_devices(recovery_db):
     _assert_conflict(lambda: reset.approve_or_reset(store, member["id"], None, None))
     assert reset.list_requests(store)["requests"] == []
     approved = reset.status(store, "fresh-device")
-    assert _submit(store) == approved
-    assert approved["member_name"] == "A"
+    submitted = recovery_client.post("/api/auth/password-reset/requests", json={
+        "device_id": "fresh-device", "name": "A", "part": "Vn",
+    })
+    assert submitted.status_code == 200
+    assert submitted.json() == approved
+    assert (approved["state"], approved["member_name"], approved["member_part"]) == ("approved", "A", "Vn")
     _assert_conflict(lambda: _complete(store, "second", "request", approved["version"]))
+    _track_member_introduction(store, member)
     before = store.get("members", member["id"])
     with connect() as conn:
         changes = _new_records(conn)
-    payload, saved = _complete(store, "fresh-device", "request", approved["version"])
-    assert not saved and payload["member_id"] == member["id"]
+    assert all(changes)
+    completed = recovery_client.post("/api/auth/password-reset/complete", json={
+        "device_id": "fresh-device", "method": "request", "version": approved["version"], "password": "new",
+    })
+    assert completed.status_code == 200
+    assert completed.headers["cache-control"] == "no-store"
+    assert completed.json()["authenticated"] is True
+    assert completed.json()["auth_device_fallback"] is False
+    assert repo.load_auth_device_by_device_id("fresh-device")["member_id"] == member["id"]
     assert verify_password("new", _password(store, member))
     assert store.get("members", member["id"])["updated_at"] == before["updated_at"]
     assert repo.load_auth_device_by_device_id("other-browser") == other
@@ -342,9 +374,9 @@ def test_c_request_approval_completion_and_other_devices(recovery_db):
     _assert_conflict(lambda: _complete(store, "fresh-device", "request", approved["version"]))
 
 
-def test_c_expiration_and_stale_approval(recovery_db):
+def test_c_expiration_and_stale_approval(recovery_db, recovery_client):
     store, connect = recovery_db
-    _add_member(store)
+    member = _add_member(store)
     _submit(store)
     first = reset.list_requests(store)["requests"][0]
     with connect() as conn:
@@ -354,7 +386,13 @@ def test_c_expiration_and_stale_approval(recovery_db):
     _submit(store)
     second = reset.list_requests(store)["requests"][0]
     assert second["id"] == first["id"] and second["requested_at"] != first["requested_at"]
-    _assert_conflict(lambda: _approve(store, first))
+    stale = recovery_client.post(f"/api/members/{member['id']}/reset-password", json={
+        "request_id": first["id"], "requested_at": first["requested_at"],
+    })
+    assert stale.status_code == 409
+    assert stale.headers["cache-control"] == "no-store"
+    assert reset.list_requests(store)["requests"] == [second]
+    assert _password(store, member) == member["password"]
     _approve(store, second)
     version = reset.status(store, "fresh-device")["version"]
     with connect() as conn:
@@ -372,6 +410,22 @@ def test_c_limits_requests_and_skips_unset_password(recovery_db):
     assert _submit(store, "0")["state"] == "requested"
     assert _submit(store, "sixth", "B")["needs_password_setup"] is True
     assert len(reset.list_requests(store)["requests"]) == 5
+
+
+def test_legacy_reset_without_a_body_ignores_expired_requests(recovery_db, recovery_client):
+    store, connect = recovery_db
+    member = _add_member(store)
+    _submit(store)
+    with connect() as conn:
+        conn.execute("UPDATE members SET created_at = clock_timestamp() - INTERVAL '30 days'")
+        conn.execute("UPDATE password_reset_requests SET requested_at = clock_timestamp() - INTERVAL '8 days'")
+
+    response = recovery_client.post(f"/api/members/{member['id']}/reset-password")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["password_set"] is False
+    assert _password(store, member) == ""
 
 
 def test_c_request_api_matches_login_errors_and_initial_registration(recovery_db, recovery_client):
@@ -473,10 +527,11 @@ def test_member_edits_invalidate_only_on_change_or_delete(recovery_db, monkeypat
         monkeypatch.setattr(tuner_service, "revoke_member", lambda _: None)
         asyncio.run(member_service.delete_member(member["id"]))
     else:
-        asyncio.run(member_service.update_member(member["id"], {
-            "name": "A", "part": "Vn", "permission": "一般",
-            "password": "changed" if action == "new-password" else "",
-        }))
+        fields = {"password": "changed"} if action == "new-password" else {"comment": "updated profile"}
+        payload = _member_payload(**fields)
+        if action == "same-password":
+            payload.pop("password")
+        asyncio.run(member_service.update_member(member["id"], payload))
     expected = action == "same-password"
     assert (reset.status(store, "fresh-device")["state"] == "approved") is expected
     assert bool(reset.list_requests(store)["requests"]) is expected
@@ -495,7 +550,7 @@ def test_before_migration_c_is_unavailable_and_member_operations_still_work(
         _submit(store)
     assert exc.value.detail == reset.UNAVAILABLE
     assert _login(recovery_client, "browser-1").json()["authenticated"] is True
-    asyncio.run(member_service.update_member(member["id"], {"name": "A", "part": "Vn", "permission": "一般"}))
+    asyncio.run(member_service.update_member(member["id"], _member_payload()))
     reset.approve_or_reset(store, member["id"], None, None)
     assert _password(store, member) == ""
     status = reset.status(store, "browser-1")
@@ -674,12 +729,14 @@ def test_notification_failure_preserves_committed_request(recovery_db, monkeypat
 
 def test_recreated_member_cannot_use_old_approval(recovery_db):
     store, connect = recovery_db
-    _add_member(store)
+    member = _add_member(store)
     _submit(store)
     _approve(store, reset.list_requests(store)["requests"][0])
     version = reset.status(store, "fresh-device")["version"]
     with connect() as conn:
-        conn.execute("UPDATE members SET created_at = clock_timestamp() + INTERVAL '1 second'")
+        conn.execute("DELETE FROM members WHERE id = %s", (member["id"],))
+    replacement = _add_member(store)
+    assert replacement["id"] == member["id"]
     assert reset.status(store, "fresh-device")["state"] == "none"
     _assert_conflict(lambda: _complete(store, "fresh-device", "request", version))
 
@@ -690,6 +747,7 @@ def test_c_fallback_login_keeps_used_approval_and_new_password(recovery_db, reco
     _submit(store)
     _approve(store, reset.list_requests(store)["requests"][0])
     version = reset.status(store, "fresh-device")["version"]
+
     def fail(*args, **kwargs):
         raise RuntimeError("device storage unavailable")
 
@@ -730,9 +788,9 @@ def test_photo_operation_transaction_invalidates_requests(recovery_db, monkeypat
 
     monkeypatch.setattr(member_service.file_assets, "run", run_in_transaction)
     if action == "update":
-        asyncio.run(member_service.update_member(member["id"], {
-            "name": "A", "part": "Vn", "permission": "一般", "password": "change", "photo_url": "",
-        }, idempotency_key="fixture"))
+        asyncio.run(member_service.update_member(
+            member["id"], _member_payload(password="change", photo_url=""), idempotency_key="fixture",
+        ))
     else:
         monkeypatch.setattr(tuner_service, "revoke_member", lambda _: None)
         asyncio.run(member_service.delete_member(member["id"], idempotency_key="fixture"))

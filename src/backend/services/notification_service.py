@@ -157,7 +157,7 @@ def emit(kind: str, item: dict[str, Any], operation: str = "created", *, cursor=
                 [org, kind, str(identity), str(version), operation], ensure_ascii=False
             ).encode()
         ).hexdigest()
-        payload = {"title": title, "body": body, "target": target, "tag": event_id}
+        payload: dict[str, Any] = {"title": title, "body": body, "target": target, "tag": event_id}
         if kind == "bowings":
             payload.update(_bowing_payload(item), title=label)
         if kind == "password_resets":

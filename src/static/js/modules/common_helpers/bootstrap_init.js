@@ -186,7 +186,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         portalWasOffline = true;
     });
     window.addEventListener('pageshow', (event) => {
-        if (event.persisted && document.visibilityState === 'visible' && typeof checkPortalPasswordResetOnResume === 'function') {
+        if (event?.persisted && document.visibilityState === 'visible' && typeof checkPortalPasswordResetOnResume === 'function') {
             checkPortalPasswordResetOnResume();
         }
         refreshPortalCalendarDay();

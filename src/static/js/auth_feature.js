@@ -570,7 +570,8 @@ function bindPortalForm(formId, buttonId, label, submit) {
 function clearPortalPasswordInputs() {
     for (const id of ['portalPasswordInput', 'portalNewPasswordInput', 'portalNewPasswordConfirmInput',
         'portalResetPassword', 'portalResetPasswordConfirm']) {
-        if ($(id)) $(id).value = '';
+        const input = window.portalRuntimeContext.getById?.(id);
+        if (input) input.value = '';
     }
 }
 
@@ -782,7 +783,8 @@ async function logoutPortal() {
     closePortalDrawer();
     if (typeof resetPortalDataForAccountChange === 'function') resetPortalDataForAccountChange();
     clearPortalPasswordInputs();
-    if ($('portalPartInput')) $('portalPartInput').value = '';
+    const partInput = window.portalRuntimeContext.getById?.('portalPartInput');
+    if (partInput) partInput.value = '';
     showPortalLogin();
     appState.portalThemeSuspended = false;
 }

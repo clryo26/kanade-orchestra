@@ -78,10 +78,11 @@ def status(store, key: str) -> dict[str, Any]:
             member = store.get("members", row["member_id"], ctx=ctx)
             if member and row["requested_at"] >= parse_instant(member["created_at"]):
                 return _result("approved", True, member, row["approved_at"])
-        row = repo.device(ctx, key)
-        member = store.get("members", row["member_id"], ctx=ctx) if row and row["member_id"] is not None else None
-        if _match_device(row, member, key):
-            return _result("device", present, member, row["authenticated_at"])
+        session = repo.device(ctx, key)
+        if session is not None and session["member_id"] is not None:
+            member = store.get("members", session["member_id"], ctx=ctx)
+            if _match_device(session, member, key):
+                return _result("device", present, member, session["authenticated_at"])
         return _result("none", present)
 
 
@@ -157,6 +158,7 @@ def complete(store, key: str, method: str, version: str, password: str,
     encoded = hash_password(password)
 
     with store.transaction() as ctx:
+        session = None
         if on_device:
             session = repo.device(ctx, key, lock=True)
             if not session or session["authenticated_at"] != generation or session["member_id"] is None:
@@ -176,7 +178,7 @@ def complete(store, key: str, method: str, version: str, password: str,
         present = repo.available(ctx)
         if present:
             repo.lock_requests(ctx, member_id)
-        if on_device:
+        if session is not None:
             if not _match_device(session, member, key):
                 raise HTTPException(409, STALE)
         else:
@@ -192,7 +194,7 @@ def complete(store, key: str, method: str, version: str, password: str,
         if present:
             repo.cancel(ctx, member_id)
         payload = device_payload(member)
-        if on_device:
+        if session is not None:
             stamp = format_instant(repo.refresh_device(ctx, session["id"], payload))
             payload.update(authenticated_at=stamp, last_seen_at=stamp)
     return payload, on_device
@@ -202,9 +204,10 @@ def _device_status(store: PostgresRowStore, key: str):
     # B can still be finished if a request appears after the B screen was opened.
     with store.transaction() as ctx:
         row = repo.device(ctx, key)
-        member = store.get("members", row["member_id"], ctx=ctx) if row and row["member_id"] is not None else None
-        if _match_device(row, member, key):
-            return row["authenticated_at"]
+        if row is not None and row["member_id"] is not None:
+            member = store.get("members", row["member_id"], ctx=ctx)
+            if _match_device(row, member, key):
+                return row["authenticated_at"]
         return None
 
 

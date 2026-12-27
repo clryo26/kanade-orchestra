@@ -141,8 +141,14 @@ test('Enter submits once, keeps login values on redisplay, and preserves externa
   await page.goto('/?openExternalBrowser=1#/event/2');
   await fillLogin(page);
   await page.evaluate(() => showPortalLogin());
+  await expect(page.locator('form#portalLoginForm')).toHaveAttribute('method', 'post');
+  await expect(page.locator('#portalNameInput')).toHaveValue('団員テスト');
+  await expect(page.locator('#portalPartInput option:checked')).toHaveText('Violin');
   await expect(page.locator('#portalPasswordInput')).toHaveValue('fixture-password');
   await expect(page.locator('#portalNameInput')).toHaveAttribute('autocomplete', 'username');
+  await expect(page.locator('#portalNameInput')).toHaveAttribute('name', 'username');
+  await expect(page.locator('#portalPasswordInput')).toHaveAttribute('autocomplete', 'current-password');
+  await expect(page.locator('#portalPasswordInput')).toHaveAttribute('name', 'password');
   try {
     await page.locator('#portalPasswordInput').press('Enter');
     await expect(page.locator('#portalLoginBtn')).toHaveText('確認中...');
@@ -156,6 +162,42 @@ test('Enter submits once, keeps login values on redisplay, and preserves externa
   expect(attempts).toBe(1);
 });
 
+test('login button and Enter share the same in-flight submission', async ({ page }) => {
+  await installPortalApiMocks(page);
+  let attempts = 0;
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/auth/portal-login', async route => {
+    attempts++;
+    await held;
+    await route.fallback();
+  });
+  await page.goto('/');
+  await fillLogin(page);
+  const button = page.locator('#portalLoginBtn');
+  try {
+    await button.click();
+    await expect(button).toHaveText('確認中...');
+    await expect(button).toBeDisabled();
+    await page.locator('#portalPasswordInput').press('Enter');
+  } finally {
+    release();
+  }
+  await expect(page.locator('#memberPanel')).toBeVisible();
+  expect(attempts).toBe(1);
+});
+
+test('a failed forgot-password check leaves the login inputs available', async ({ page }) => {
+  await installPortalApiMocks(page);
+  await page.route('**/api/auth/password-reset/status', route => route.abort('failed'));
+  await page.goto('/');
+  await fillLogin(page);
+  await page.locator('#portalForgotPasswordBtn').click();
+  await expect(page.getByText('通信に失敗しました。もう一度お試しください。')).toBeVisible();
+  await expect(page.locator('#portalLoginForm')).toBeVisible();
+  await expect(page.locator('#portalPasswordInput')).toHaveValue('fixture-password');
+  await expect(page.locator('#portalForgotPasswordBtn')).toBeEnabled();
+});
 
 test('B can switch to C, and an unavailable request stays disabled', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

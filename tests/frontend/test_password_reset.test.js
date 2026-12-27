@@ -10,9 +10,9 @@ function context(fixture = {}) {
     for (const id of ['portalLoginPanel', 'portalLoginForm', 'portalPasswordSetupForm', 'portalPasswordResetView',
         'portalNameInput', 'portalPartInput', 'portalPasswordInput', 'portalResetPassword', 'portalResetPasswordConfirm',
         'portalResetBack', 'portalResetName', 'portalResetPart', 'portalResetUnavailable',
-        'portalResetRequestForm', 'portalResetRequest']) {
+        'portalResetRequestForm', 'portalResetRequest', 'portalResetCompleteForm', 'portalResetComplete']) {
         nodes[id] = { hidden: false, value: '', dataset: {}, options: [], focus: vi.fn(), addEventListener: vi.fn(),
-            querySelector: () => ({}), replaceChildren: vi.fn() };
+            querySelector: () => ({}), replaceChildren: vi.fn(), setAttribute: vi.fn() };
     }
     const appState = { portalAuthTransition: 1, portalAuthGeneration: 'first', currentUserPermission: '管理者' };
     const storage = new Map();
@@ -97,6 +97,19 @@ it.each(['none', 'device'])('clears the marker for %s at startup without opening
     expect(nodes.portalLoginForm.hidden).toBe(false);
 });
 
+it('keeps the login usable and retains the marker when the startup status request fails', async () => {
+    const { ctx, nodes, storage } = context();
+    storage.set(mark, '1');
+    ctx.fetchWithTimeout.mockRejectedValue(new Error('offline'));
+    await loadStartup(ctx)();
+    await settle();
+    expect(ctx.fetchWithTimeout).toHaveBeenCalledOnce();
+    expect(ctx.window.portalStartup.ready).toHaveBeenCalledOnce();
+    expect(nodes.portalLoginForm.hidden).toBe(false);
+    expect(ctx.showAlert).not.toHaveBeenCalled();
+    expect(storage.get(mark)).toBe('1');
+});
+
 it('shares a resume check while waiting, preserves its marker after failure, and retries next time', async () => {
     const { ctx, nodes, storage } = context();
     const first = deferred();
@@ -139,8 +152,7 @@ it('opens the C decision directly from an approved submission and sends its vers
     nodes.portalResetName.value = '団員';
     nodes.portalResetPart.value = 'Violin';
     const version = '2026-12-27T12:00:00+09:00';
-    const bind = vi.fn();
-    ctx.bindPortalForm = bind;
+    ctx.withButtonStatus = vi.fn(async (_button, _label, submit) => submit());
     ctx.fetchWithTimeout.mockResolvedValueOnce(reply({
         state: 'approved', member_name: '団員', member_part: 'Violin', version, requests_available: true,
     })).mockResolvedValueOnce(reply({ authenticated: true }));
@@ -156,8 +168,11 @@ it('opens the C decision directly from an approved submission and sends its vers
 
     nodes.portalResetPassword.value = 'new';
     nodes.portalResetPasswordConfirm.value = 'new';
-    const [, , , submit] = bind.mock.calls[0];
-    await submit();
+    const [, submit] = nodes.portalResetCompleteForm.addEventListener.mock.calls.find(([event]) => event === 'submit');
+    const preventDefault = vi.fn();
+    submit({ preventDefault });
+    await ctx.withButtonStatus.mock.results[0].value;
+    expect(preventDefault).toHaveBeenCalledOnce();
     expect(ctx.fetchWithTimeout.mock.calls.map(([url]) => url)).toEqual([
         '/api/auth/password-reset/requests', '/api/auth/password-reset/complete',
     ]);
@@ -165,20 +180,33 @@ it('opens the C decision directly from an approved submission and sends its vers
     expect(ctx.finishPortalLogin).toHaveBeenCalledOnce();
 });
 
+function loadStartup(ctx) {
+    Object.assign(ctx.window, {
+        portalStartup: { mark: vi.fn(), setMessage: vi.fn(), ready: vi.fn() },
+        addEventListener: vi.fn(),
+        setInterval: vi.fn(),
+    });
+    Object.assign(ctx.window.portalRuntimeContext, { today: () => '2026-12-27', dbCache: { init: vi.fn() } });
+    Object.assign(ctx.document, { addEventListener: vi.fn(), visibilityState: 'visible' });
+    for (const name of ['setDefaultDates', 'setupPortalHome', 'setupMemberManagerTabs', 'bindNavigation',
+        'bindUpload', 'bindForms', 'bindDownloadConfirmations', 'updateSavePath', 'loadCloudRunRevision',
+        'loadPartSettingsForLogin']) {
+        ctx[name] = vi.fn();
+    }
+    ctx.showPortalLogin = vi.fn(() => ctx.showPortalLoginForm());
+    ctx.isPortalAuthenticated = vi.fn().mockResolvedValue({ status: 'unauthenticated' });
+    vm.runInContext(source('modules/common_helpers/bootstrap_init.js'), ctx);
+    const [, start] = ctx.document.addEventListener.mock.calls.find(([event]) => event === 'DOMContentLoaded');
+    return start;
+}
+
 it.each([false, true])('startup finishes with the expected recovery API count (marker: %s)', async marked => {
     const { ctx, nodes, storage } = context();
-    ctx.window.portalRuntimeContext.today = () => '2026-12-27';
-    ctx.window.portalStartup = { ready: vi.fn() };
-    ctx.document.addEventListener = vi.fn();
-    ctx.isPortalAuthenticated = vi.fn().mockResolvedValue({ status: 'unauthenticated' });
-    ctx.showPortalLogin = vi.fn(() => ctx.showPortalLoginForm());
-    ctx.loadPartSettingsForLogin = vi.fn();
     const response = deferred();
     ctx.fetchWithTimeout.mockReturnValue(response.promise);
     if (marked) storage.set(mark, '1');
-    vm.runInContext(source('modules/common_helpers/bootstrap_init.js'), ctx);
 
-    await ctx._runAuthAndStart();
+    await loadStartup(ctx)();
     expect(ctx.window.portalStartup.ready).toHaveBeenCalledOnce();
     expect(ctx.loadPartSettingsForLogin).toHaveBeenCalledOnce();
     expect(ctx.fetchWithTimeout).toHaveBeenCalledTimes(Number(marked));
@@ -190,23 +218,9 @@ it.each([false, true])('startup finishes with the expected recovery API count (m
 
 it('does not poll for recovery while waiting for approval', async () => {
     const { ctx, nodes, storage } = context();
-    Object.assign(ctx.window, {
-        portalStartup: { mark: vi.fn(), setMessage: vi.fn(), ready: vi.fn() },
-        addEventListener: vi.fn(),
-        setInterval: vi.fn(),
-    });
-    Object.assign(ctx.window.portalRuntimeContext, { today: () => '2026-12-27', dbCache: { init: vi.fn() } });
-    Object.assign(ctx.document, { addEventListener: vi.fn(), visibilityState: 'visible' });
-    for (const name of ['setDefaultDates', 'setupPortalHome', 'setupMemberManagerTabs', 'bindNavigation',
-        'bindUpload', 'bindForms', 'bindDownloadConfirmations', 'updateSavePath', 'loadCloudRunRevision',
-        'showPortalLogin', 'loadPartSettingsForLogin']) {
-        ctx[name] = vi.fn();
-    }
-    ctx.isPortalAuthenticated = vi.fn().mockResolvedValue({ status: 'unauthenticated' });
     ctx.fetchWithTimeout.mockResolvedValue(reply({ state: 'requested', requests_available: true }));
     storage.set(mark, '1');
-    vm.runInContext(source('modules/common_helpers/bootstrap_init.js'), ctx);
-    const [, start] = ctx.document.addEventListener.mock.calls.find(([event]) => event === 'DOMContentLoaded');
+    const start = loadStartup(ctx);
     await start();
     await settle();
     expect(nodes.portalPasswordResetView.dataset.state).toBe('requested');
@@ -299,6 +313,9 @@ function adminResetContext() {
     vm.runInContext(source('modules/common_helpers/api_runtime.js'), ctx);
     vm.runInContext(source('modules/members/api.js'), ctx);
     ctx.fetchWithTimeout = vi.fn();
+    ctx.jsonOptions = (method, body) => ({
+        method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
     ctx.window.confirm = vi.fn(() => true);
     ctx.memberDisplayName = member => member.name;
     ctx.renderMembers = vi.fn();
@@ -329,8 +346,13 @@ it.each([false, true])('refreshes requests once after a reset conflict (approval
 
     expect(ctx.fetchWithTimeout.mock.calls.map(([url, options]) => [url, options.method || 'GET']))
         .toEqual([[resetUrl, 'POST'], [listUrl, 'GET']]);
-    expect(ctx.fetchWithTimeout.mock.calls[0][1].body)
-        .toEqual(selected ? { request_id: stale.id, requested_at: stale.requested_at } : undefined);
+    const options = ctx.fetchWithTimeout.mock.calls[0][1];
+    expect(options.headers['X-Device-Id']).toBe('admin-device');
+    if (selected) {
+        expect(JSON.parse(options.body)).toEqual({ request_id: stale.id, requested_at: stale.requested_at });
+    } else {
+        expect(options.body).toBeUndefined();
+    }
     expect(ctx.currentAdminPasswordResetRequests()).toEqual([fresh]);
     expect(ctx.showAlert).toHaveBeenCalledWith(expect.stringContaining(detail), 'danger');
     expect(ctx.window.portalRuntimeContext.dbCache.delete).not.toHaveBeenCalled();
